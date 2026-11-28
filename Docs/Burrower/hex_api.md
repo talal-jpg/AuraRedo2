@@ -498,3 +498,49 @@ Testing from Python on the server (PIE) world, after the next stub regeneration:
 `bridge.get_editor_property("whole_collapse")` / `("whole_collapse_origin")`. A client world shows the same through
 `whole_collapse` once replicated. `log LogTemp Verbose` prints "collapsing N pieces from D cm along the deck (touch
 point, both ways, debris 0/1)" on every machine.
+
+## 9. Geometric bridge touch: every piece, not only the colliders (2026-11-29)
+
+Section 8's touch used the engine overlap, so it only saw pieces with collision (the wooden deck cubes, the stone
+bridge's invisible walk colliders). This adds the bridge side of a geometric test against ALL pieces: the stone
+bridge's visible slabs, edge stones, snow and the rock layers ~18 m under the deck, and the wooden bridge's torch
+sticks (NoCollision cylinder ISM). Plain C++ (no UFUNCTION, nothing for UHT); the Burrower side
+(`CheckBridgeTouch`, `BridgeCheckLastMs` / `BridgeCheckMaxMs` / `BridgeCheckCount`) is the Burrower agent's.
+
+| What | Where | Notes |
+|---|---|---|
+| `static void GetLiveBridges(const UWorld* World, TArray<AMyHexBridge*>& Out)` | `AMyHexBridge` | Server and clients. `Out.Reset()`, then every registered bridge that `IsValid`, `!IsActorBeingDestroyed()`, `!IsCollapsingOrCollapsed()`. Keep one array and pass it every check: no allocation once it has grown. |
+| Registry | `UMyHexBridgeSubsystem::RegisterBridgeActor / UnregisterBridgeActor / GetBridgeActors` | A `TArray<TWeakObjectPtr<AMyHexBridge>>` kept on EVERY machine (the subsystem exists on clients too; its planner records stay server only). `AMyHexBridge::BeginPlay` registers right after the server's "end platform already gone" early out (before `BindToPlatforms`, which can destroy the bridge); `EndPlay` unregisters and also drops dead entries. Cleared in `Deinitialize`. No actor iterator anywhere. |
+| `const FBox& GetPiecesBounds() const` | `AMyHexBridge` | `GetComponentsBoundingBox(true)` (every registered primitive incl. the spline) plus each ISM's instance boxes, cached in `CachePieces` from `OnGraphGenerated`. Invalid (`IsValid` false) before generation and on a late-joining client that skipped the PCG. Not shrunk during a collapse (the bridge is out of `GetLiveBridges` then). Attached actors (the torch fire) are not in it. |
+| `bool FindGeometricTouch(Starts, Ends, Radii, BoxToWorld, BoxHalfExtent, OutTouchPoint) const` | `AMyHexBridge` | Capsules = world segments `Starts[i]`-`Ends[i]` with radius `Radii[i]`, padding already added by the caller; the shortest array sets the count. Box = `BoxToWorld`'s location and rotation, **scale ignored**, half size `BoxHalfExtent` in world cm (sign ignored): the same convention as `AMyHexPlatform::ActivateTilesInWorldBox`, so `RotorBox->GetComponentTransform()` + `GetScaledBoxExtent() + padding` is right as it is. Zero `BoxHalfExtent` = no box. Returns true on the first touch; `OutTouchPoint` = the point of that piece nearest the capsule's axis (inside the piece where the axis enters it), or for the box the point of the piece nearest the box centre. Pass it to `CollapseWholeFrom`. |
+| A piece | `FindGeometricTouch` | One instance of any ISM on the bridge, visible or not, any collision: its static mesh's `GetBounds().GetBox()` through instance matrix x component matrix, as an oriented box (scale in the extents). The mesh bounds box, not the mesh: a rock counts as its box. |
+| Reject order | `FindGeometricTouch` | `PiecesBounds` vs the query bounds (union of the capsule and box AABBs) -> each ISM's cached instance box (`FPieceISM::Bounds`) -> per instance the test of `UInstancedStaticMeshComponent::GetInstancesOverlappingBox` (query bounds into component space vs the mesh box through the instance matrix), done inline so there is no result array -> per capsule its AABB, then the piece's bounding sphere vs the segment, then the exact segment-box distance; the box: AABB, then the 15-axis SAT. No heap allocation up to 16 capsules (inline array). |
+| Maths | `Source/Aura/Public/Actors/MyHexGeometry.h` (new, header only, `namespace MyHexGeometry`) | `FObb` (centre, 3 unit axes, half extents), `MakeObb(FMatrix, FBox)` (false for a zero-scaled axis), `MakeObb(FTransform, HalfExtent)`, `GetBounds`, `ClosestPointOnObb`, `PointSegmentDistanceSquared`, `SegmentObbDistanceSquared` (exact: f(t) is convex and one quadratic between the <= 6 slab crossings, so the minimum of each of <= 7 pieces is a clamp, no iteration), `ObbsOverlap` (Ericson RTCD 4.4.1, epsilon 1e-6 on the rotation terms: conservative by ~0.001 cm per m of box for parallel edges). `AMyHexPlatform`'s `HexBoxTest` (box vs hex prism) is unchanged: different shapes. |
+| Generation hook | `AMyHexBridge::BeginPlay` | `OnPCGGraphGeneratedDelegate` is now bound whenever there is a PCG component (not only when BeginPlay generates), so a generation started elsewhere also fills the cache; generation itself runs under the same conditions as before. |
+
+Instance counts (from `Saved/ClaudeTools/bridge_spec.py` and `Bridge2/bridge2_spec.py` in AuraRedo3), so the
+cost scale: wooden = 2 ISMs, one cube ISM with about 12.5 pieces per metre + 42 (planks 36 cm, 2 stringers per m, 4
+rails per 60 cm, posts / diagonals / cross beams per 3 m, 2 towers of 18, 2 x 3 struts), plus 2 torch sticks: ~290
+at 20 m, ~540 at 40 m. Stone = ~13 ISMs, about 4.8 pieces per metre + 4 (span 0.6, edge stones 0.9, rock layers
+1.9 (Depth_1..4: 0.73 + 0.57 + 0.36 + 0.20), snow 0.4, walk colliders 1 per m + 2 landing boxes, 2 landings): ~100
+at 20 m, ~350 at 72 m. The "dense" rocks are ~1.9 per metre, each a few metres big.
+
+Offline test (no Unreal, scratch, not kept in git): `/tmp/claude-1000/-mnt-new-partition-UnrealProjects-AuraRedo3/785b8892-f4e7-4b7f-a00c-026f03e994a7/scratchpad/bwfx/geomtest/test_geometry.cpp` compiles the real `MyHexGeometry.h` against
+a mock `CoreMinimal.h` (`g++ -std=c++20 -O2 -Wall -Wextra -Wshadow -Werror -I mock -I <Source/Aura/Public>`), all
+pass: 200k segment-box cases (points, segments in a face plane, an end inside, along an axis) against a ternary
+search of the convex distance, max error 1e-12 cm, and the returned point is in the box at the returned distance
+from the segment; 100k box pairs against alternating projections with certificates (a common point, or a plane
+whose gap is checked on all 16 corners): 37k overlapping, 62k apart by > 1 mm (3352 separated only by a cross
+axis), 2 in the 0-1 mm band, 20 undecided, no disagreement; parallel boxes 0.05 cm apart / into each other, and a
+hand-made edge-edge case +-0.5 cm; `MakeObb` on 50k instance x component matrices (non-uniform and negative scale):
+corners exact to 5e-11 cm and its AABB = `FBox::TransformBy`. Bench of the same loop on a 40 m wooden-bridge-like ISM
+(498 cubes, scalar mock maths, this PC): 0.06 us when the ISM bounds reject the query, 12.5 us diagonal past the
+bridge corner with nothing touching (22.6 us with the box swept 30 m), 0.75-6.6 us to a touch, 7 ns per instance
+for the per-instance pre-test alone. UE's `FBox::TransformBy` and `FMatrix` product are SIMD, so expect no more
+than that per bridge per check.
+
+Compile check (no UBT): `MyHexBridge.cpp` and `MyHexBridgeSubsystem.cpp` with the SDK clang 20 and the clone's real
+`Module.Aura.1.cpp.o.rsp` (source / -MF / -o swapped to the scratchpad), the clone's UHT output from the last build:
+no errors, no warnings (-Wall -Werror -Wshadow). Nothing new for UHT: no UFUNCTION / UPROPERTY added, and every
+header line added in `MyHexBridge.h` is below its `GENERATED_BODY()` (line 99), so the generated line macros still
+match. `MyHexPlatform.cpp` is untouched.

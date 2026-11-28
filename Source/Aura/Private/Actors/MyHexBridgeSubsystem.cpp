@@ -4776,6 +4776,7 @@ void UMyHexBridgeSubsystem::Deinitialize()
 	Platforms.Empty();
 	PendingPlatforms.Empty();
 	Bridges.Empty();
+	BridgeActors.Empty();
 	TraceCache.Empty();
 	PathSpline.Reset();
 	CachedLeadPawn.Reset();
@@ -4984,6 +4985,21 @@ void UMyHexBridgeSubsystem::NotifyBridgeCollapsing(const AMyHexBridge& Bridge)
 			Entry->CollapsedEdges.Add({ Side == 0 ? Record->TileA : Record->TileB, Side == 0 ? Record->MissingA : Record->MissingB });
 		}
 	}
+}
+
+void UMyHexBridgeSubsystem::RegisterBridgeActor(AMyHexBridge& Bridge)
+{
+	BridgeActors.AddUnique(TWeakObjectPtr<AMyHexBridge>(&Bridge));
+}
+
+void UMyHexBridgeSubsystem::UnregisterBridgeActor(AMyHexBridge& Bridge)
+{
+	// Also drops entries whose bridge is already gone, so nothing stale piles up
+	BridgeActors.RemoveAllSwap([&Bridge](const TWeakObjectPtr<AMyHexBridge>& Entry)
+	{
+		const AMyHexBridge* Registered = Entry.Get(/*bEvenIfGarbage=*/true);
+		return !Registered || Registered == &Bridge;
+	});
 }
 
 bool UMyHexBridgeSubsystem::IsPlatformCollapsing(const AMyHexPlatform& Platform)

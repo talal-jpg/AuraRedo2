@@ -127,6 +127,39 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Hex Bridge")
 	bool IsCollapsingOrCollapsed() const;
 
+	/**
+	 * Server and clients: every bridge of World that exists, is not being destroyed and is not IsCollapsingOrCollapsed.
+	 * Read from UMyHexBridgeSubsystem's list of bridge actors (BeginPlay / EndPlay keep it, on every machine), so no
+	 * actor iterator. Out is reset first (Reset: keep one array to reuse its allocation).
+	 */
+	static void GetLiveBridges(const UWorld* World, TArray<AMyHexBridge*>& Out);
+
+	/**
+	 * World box of all the PCG pieces, colliding or not (the stone bridge's rock layers reach ~18 m below its deck):
+	 * GetComponentsBoundingBox(true) plus every ISM's instance boxes. Cached when the graph has generated
+	 * (OnGraphGenerated); invalid (IsValid false) before, and on a client that joined after the bridge started
+	 * collapsing (no PCG there). Not shrunk while the bridge collapses (it is out of GetLiveBridges then).
+	 */
+	const FBox& GetPiecesBounds() const { return PiecesBounds; }
+
+	/**
+	 * Exact test of capsules and one box against EVERY instance of every ISM the graph spawned, visible or not, with
+	 * collision or without (deck, walk colliders, rock layers, edge stones, snow, torch sticks). A piece is its static
+	 * mesh's bounds box through its instance's world transform (an oriented box).
+	 *
+	 * Capsules: segment CapsuleStart[i] - CapsuleEnd[i] in world space, radius CapsuleRadius[i] (the caller pads it); the
+	 * shortest of the three arrays sets the count. The box: at BoxToWorld's location and rotation (its scale is
+	 * ignored) with half size BoxHalfExtent (world cm, sign ignored), as AMyHexPlatform::ActivateTilesInWorldBox takes
+	 * it; a zero BoxHalfExtent = no box.
+	 *
+	 * Rejects first by PiecesBounds, then by each ISM's bounds, then per instance by its box against the query bounds
+	 * (GetInstancesOverlappingBox's test, inline), then exactly: segment to box distance <= radius, and box against
+	 * box by separating axes. Returns true on the first touch, OutTouchPoint = the point of that piece nearest the
+	 * capsule's axis (or nearest the box's centre). Game thread, no heap allocation up to 16 capsules. Works on any
+	 * machine that generated the graph; the pieces are tested as they are now (a collapse removes them).
+	 */
+	bool FindGeometricTouch(TConstArrayView<FVector> CapsuleStart, TConstArrayView<FVector> CapsuleEnd, TConstArrayView<float> CapsuleRadius, const FTransform& BoxToWorld, const FVector& BoxHalfExtent, FVector& OutTouchPoint) const;
+
 	/** Fires once, on every machine, when the first of the two end tiles collapses. */
 	UPROPERTY(BlueprintAssignable, Category = "Hex Bridge")
 	FOnHexBridgeEndTileCollapsedSignature OnEndTileCollapsed;
@@ -393,8 +426,28 @@ private:
 	/** True if any point of the bridge is within DebrisMaxDistance of the local player. */
 	bool IsNearLocalPlayer() const;
 
-	/** PCGComponent finished: applies MaxDrawDistance to the ISMs it spawned. */
+	/** PCGComponent finished: caches the pieces (CachePieces), applies MaxDrawDistance to the ISMs it spawned. */
 	void OnGraphGenerated(UPCGComponent* InComponent);
+
+	/** Fills PieceISMs and PiecesBounds from the ISMs the graph spawned. */
+	void CachePieces();
+
+	/** One ISM the graph spawned, for FindGeometricTouch. */
+	struct FPieceISM
+	{
+		TWeakObjectPtr<UInstancedStaticMeshComponent> ISM;
+
+		/**
+		 * World box of its instances when the graph finished, from the instance matrices (what the ISM's own Bounds
+		 * sum, but never behind them). Instances only go after that, so it stays a bound.
+		 */
+		FBox Bounds = FBox(ForceInit);
+	};
+
+	TArray<FPieceISM> PieceISMs;
+
+	/** See GetPiecesBounds. */
+	FBox PiecesBounds = FBox(ForceInit);
 
 	TArray<FCollapsePiece> CollapsePieces;
 
