@@ -19,6 +19,13 @@
 # re-imported round 2's FBX (1 UV layer). Before as_53 runs, each Interchange-imported turret's source file is pointed at
 # SourceArt/Airship/r3/<name>.fbx (scripted_add_filename, as as_91 / as_91b do) and checked; full-precision UVs also go
 # into its stored pipeline; after as_53 the source file must still be the r3 one.
+# Editor stage fix (2026-11-28): as_53's Interchange re-import branch brought both r3 meshes in rotated 90 deg about X
+# (base 1.88 m along -Y, bottom at z -42: as_53's turret_dims.json bounds checks FAILed, nothing saved). The asset's
+# stored pipeline has bake_meshes False (= the 2026-11-25 transform_vertex_to_absolute bug), and the re-import ignored
+# edits to it (setting bake_meshes True and writing it back with set_pipelines changed nothing: the stored pipeline was
+# replaced by the same False values). Patch 7 sends Interchange-imported turrets through as_53's LEGACY route instead
+# (AssetImportTask + FbxFactory + as_53's options: transform_vertex_to_absolute True, convert_scene True), the route of
+# round 2's first import (bounds 0.00 cm off; tested over the r3 FBX: [-42,-42,-1]..[43.6,42,187.68], 2 UV channels).
 # Run (clone editor, no PIE): Docs/Airship/scripts/harness/inbox.sh 91c Docs/Airship/scripts/ue/as_91c_r3_turrets.py 300
 # Report: Saved/Airship/as_91c_r3_turrets.json
 import json, os, traceback  # unreal = inbox namespace
@@ -45,6 +52,12 @@ def as91c_patched_as53():
          "    o('INFO', 'as_91c: not saved here (as_91c saves after its own steps)')\n"),
         ("'as_53_turret_import.json'", "'as_91c_as53_turret_import.json'"),
         ("print('RESULT: %s %s' % ('PASS' if not CNT['FAIL'] else 'FAIL', CNT))", "print('as_53 part: %s %s' % ('PASS' if not CNT['FAIL'] else 'FAIL', CNT))"),
+        # 7 (editor stage 2026-11-28): Interchange-imported turrets take the legacy FbxFactory route (see the header)
+        ("        elif ad is not None and type(ad).__name__ == 'InterchangeAssetImportData':\n",
+         "        elif ad is not None and type(ad).__name__ == 'InterchangeAssetImportData' and True:   # as_91c patch 7\n"
+         "            o('INFO', '%s has Interchange import data: imported with the legacy FbxFactory and this run\\'s options '\n"
+         "              '(as_91c: the Interchange re-import dropped the axis conversion)' % name)\n"
+         "        elif ad is not None and type(ad).__name__ == 'InterchangeAssetImportData':\n"),
     ]
     for old, new in patches:
         n = src.count(old)

@@ -122,13 +122,28 @@ def as93_material(eal, inp):
     except Exception as e:  # noqa: BLE001
         _o('WARN', 'statistics: %s' % e)
     look = eal.load_asset(R3_LOOK)
-    bad = []
+    # 2026-11-29 (review M2): the palette as_90 wrote (the export's colours + as_90's AS90_PALETTE overrides) comes from
+    # as_90's own report, so a tuned palette is a known state; anything else is a hand edit (WARN)
+    r90 = {}
+    try:
+        r90 = json.load(open(os.path.join(R3_SAVED, 'as_90_r3_textures_material.json'))).get('data') or {}
+    except Exception as e:  # noqa: BLE001
+        _o('WARN', 'as_90 report not readable (%s): the palette and look are compared with the export\'s values only' % e)
+    want_pal = r90.get('palette') or {}
+    ov = r90.get('palette_overrides') or {}
+    bad, bad_exp = [], []
     for i, p in enumerate(inp['palette']):
-        c = MEL.get_material_instance_vector_parameter_value(look, 'Pal_%02d_%s' % (i, p['slot']))
-        if max(abs(c.r - p['linear'][0]), abs(c.g - p['linear'][1]), abs(c.b - p['linear'][2])) > 1e-4:
-            bad.append((i, p['slot'], [round(c.r, 3), round(c.g, 3), round(c.b, 3)], p['linear']))
-    _o('PASS' if not bad else 'WARN', 'MI_AirshipR3_Look palette = the export\'s 24 colours%s' % (
-        '' if not bad else ' except %s (tuned by hand since? fine if on purpose)' % bad))
+        n = 'Pal_%02d_%s' % (i, p['slot'])
+        c = MEL.get_material_instance_vector_parameter_value(look, n)
+        got = [c.r, c.g, c.b]
+        w = want_pal.get(n) or p['linear']
+        if max(abs(got[k] - w[k]) for k in range(3)) > 1e-3:
+            bad.append((i, p['slot'], [round(x, 3) for x in got], w))
+        if max(abs(got[k] - p['linear'][k]) for k in range(3)) > 1e-4:
+            bad_exp.append(p['slot'])
+    _o('PASS' if not bad else 'WARN', 'MI_AirshipR3_Look palette = as_90\'s (the export\'s 24 colours, %d overridden by AS90_PALETTE: '
+       '%s; differs from the export in %s)%s' % (len(ov), sorted(ov), bad_exp, '' if not bad else
+                                                  ' except %s (tuned by hand since? fine if on purpose)' % bad))
     ink = dict((n, MEL.get_material_instance_scalar_parameter_value(look, n)) for n in ('InkDistMax', 'InkDistNeg', 'InkPxNear', 'InkPxFar',
                                                                                      'InkFarStart', 'InkFarEnd', 'ComicAmount', 'Roughness'))
     AS93_R['data']['ink'] = ink
@@ -140,10 +155,30 @@ def as93_material(eal, inp):
     sil = MEL.get_material_instance_static_switch_parameter_value(look, 'HasSilhouette')
     AS93_R['data']['look'] = dict(lk, HasSilhouette=sil)
     want_lk = inp.get('look') or {}
+    # 2026-11-28: as_90's AS90_LOOK_DEFAULT was tuned in the editor in StartupMap (the staged values are the offline
+    # calibration); either is a known state, anything else is a hand edit (WARN). 2026-11-29 (review M2): the tuned values
+    # come from as_90's report (data.look), not a copy here
+    tuned = dict((k, float(v)) for k, v in (r90.get('look') or {'LitMix': 0.35, 'ShadeLift': 0.95, 'LiftSat': 1.4,
+                                                                  'LiftLock': 1.0}).items())
     same_lk = all(abs(lk[n] - float(want_lk[n])) < 1e-3 for n in ('LitMix', 'ShadeLift', 'LiftSat', 'LiftLock') if n in want_lk)
-    _o('PASS' if same_lk else 'WARN', 'MI_AirshipR3_Look look %s (staged defaults %s%s), HasSilhouette %s (off = default; on = the '
-       'silhouette option)' % (lk, dict((n, want_lk.get(n)) for n in ('LitMix', 'ShadeLift', 'LiftSat', 'LiftLock')),
-                               '' if same_lk else ': tuned by hand since? fine if on purpose', sil))
+    same_tuned = all(abs(lk[n] - v) < 1e-3 for n, v in tuned.items())
+    _o('PASS' if same_lk or same_tuned else 'WARN', 'MI_AirshipR3_Look look %s (%s; staged calibration %s, editor-tuned %s), '
+       'HasSilhouette %s (the lead\'s default since 2026-11-28: on; off = no silhouette lines)' % (
+           lk, 'the editor-tuned values' if same_tuned else ('the staged calibration' if same_lk else 'tuned by hand since? fine if on purpose'),
+           dict((n, want_lk.get(n)) for n in ('LitMix', 'ShadeLift', 'LiftSat', 'LiftLock')), tuned, sil))
+    # v3 silhouette knobs (as_90 2026-11-29): the thin-part gate and the slot mask, = as_90's report
+    want_sc = r90.get('scalars') or {}
+    sk = {}
+    for n in ('SilWidthPx', 'SilMinSlope', 'SilSkipMask', 'SilThinStart', 'SilThinEnd'):
+        try:
+            sk[n] = round(MEL.get_material_instance_scalar_parameter_value(look, n), 4)
+        except Exception:  # noqa: BLE001
+            sk[n] = None
+    AS93_R['data']['silhouette'] = dict(sk, HasSilhouette=sil)
+    same_sc = all(sk.get(n) is not None and abs(sk[n] - float(want_sc[n])) < 1e-3 for n in sk if n in want_sc)
+    mask = int(sk.get('SilSkipMask') or 0)
+    _o('PASS' if same_sc and want_sc else 'WARN', 'MI_AirshipR3_Look silhouette %s = as_90\'s %s (no line on palette slots %s)' % (
+        sk, dict((n, want_sc.get(n)) for n in sk), [i for i in range(24) if mask >> i & 1]))
     setup = {'hull': ('hull', {'InkOnUV2': True, 'HasDots': True, 'HasComic': False}, True),
              'moving': ('M', {'InkOnUV2': False, 'HasDots': True, 'HasComic': False}, False),
              'hulldetail': ('H', {'InkOnUV2': False, 'HasDots': True, 'HasComic': False}, False),
@@ -272,6 +307,16 @@ def as93_hull_detail(eal, inp):
     _o('PASS' if ok else 'FAIL', 'BP_AirshipPawn.HullDetail: mesh %s, collision %s, under Mesh %s, identity %s, socket %s (none = the Hull bone, '
        'which rests at the origin)' % (r3_pkg(r3_getp(comp, 'static_mesh')), comp.get_collision_enabled(), lib.is_attached_to(d_, hs['Mesh']),
                                        ident, comp.get_attach_socket_name()))
+    # 2026-11-29 (L5): Affect Distance Field Lighting = as_91b's AS91B_AFFECT_DF (its report; default off since then)
+    want_df = None
+    try:
+        want_df = json.load(open(os.path.join(R3_SAVED, 'as_91b_r3_hull_detail.json')))['data'].get('affect_df')
+    except Exception:  # noqa: BLE001
+        pass
+    got_df = r3_getp(comp, 'affect_distance_field_lighting')
+    AS93_R['data']['hulldetail_affect_df'] = got_df
+    _o('PASS' if want_df is not None and bool(got_df) == bool(want_df) else 'WARN', 'BP_AirshipPawn.HullDetail affect distance field '
+       'lighting %s (as_91b report: %s; off = no distance field for Lumen / DFAO: -0.5 ms GPU on deck with 4 ships, Lumen on)' % (got_df, want_df))
 
 
 def as93_turrets(eal, inp):

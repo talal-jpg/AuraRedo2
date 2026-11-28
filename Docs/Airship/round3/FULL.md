@@ -138,7 +138,7 @@ tip caps on the fan blades, 3 the stair hand rails wood or steel.
 |---|---|---|
 | 1. Keel block rust: yes | The block under the bow (the base model's `Underside_Front`: islands 1147-1149, 8,381 faces) is drawn rust (`DM_Rust`'s colour, 0.50 / 0.20 / 0.12) in the "after" renders. Its geometry, UVs and material slot (`M_Airship`) are unchanged: it is a colour override, kept in a small registry like the base edits (`scripts/base_recolor/z4.json`, island ids with face and triangle guards, read by `r3_base_recolor.py`). The renders, the assembler and the bake all read it. In the full file `SM_Airship` carries it as a face attribute `r3_recolor` plus `SM_Airship['round3_base_recolor']`. In the game it is palette slot `keel_block` (EXPORT_R3.md, slot 16), default rust, a live knob. The block's own rust plates now only show by their outlines; its dark-rust and grey plates still read. | `keel_low`, `side`, `q34_fp`, `below` |
 | 2. Blade collar and tip caps: yes | On both rotors (bone `Turbine_X_Rotor`, objects `SM_AirshipDetail_Z6_Rotor_L` / `_R`): a riveted rust collar ring round the hub where the slats start (r 0.79-0.95 m, 28 rivets on its aft face, which you see from behind), a machinery-grey cuff on every slat where it leaves the collar, and a riveted steel cap on every slat end (`DM_Steel`). The slats themselves are the base model's (no twist / spinner pass). +3,920 triangles per rotor (216 -> 4,136). | `fan_close_L`, `talal_back`, `pilot_45` |
-| 3. Hand rails: steel | The top rails of both flights and the landing are a steel tube (`DM_Steel`, 5.2 cm, 10 sides, was a 6.8 cm wooden rail) sitting in a small dark saddle on every post. Posts, mid rails, stringers and treads are unchanged. The collision boxes do not change (`stairs_collision.json` has the same md5). | `stairs_close`, `deck_eye`, `top` |
+| 3. Hand rails: steel | The top rails of both flights and the landing are a steel tube (`DM_Steel`, 5.2 cm, 10 sides, was a 6.8 cm wooden rail) sitting in a small dark saddle on every post. Posts, mid rails, stringers and treads are unchanged. The collision boxes do not change (`stairs_collision.json` has the same md5; 2026-11-29: the top step and the landing boxes were moved later to remove two lips, ZONE_7.md "Lip fix"). | `stairs_close`, `deck_eye`, `top` |
 
 Choices made for you (each a knob in the zone scripts):
 
@@ -311,7 +311,7 @@ Zones 1, 2 and 3 did not change. The previous sheet is `media/full/full_sheet_pa
 * Identity: all 34 detail objects match their zone's new hash file. Zones 4, 5, 6 and 7 rebuilt twice: IDENTICAL
   GEOMETRY each time. Zone checks and zone rig checks (`z4_*` .. `z7_*.json`) pass.
 * Objects ok (after zone 1's inside-out flip), 0 floating of 12,955 pieces, 0 overlaps between zones, 0 with props or
-  turrets, 0 in the keep-clear volumes. Stairs unchanged (same hash, same `stairs_collision.json`).
+  turrets, 0 in the keep-clear volumes. Stairs unchanged (same hash, same `stairs_collision.json`; the json's top step and landing boxes changed on 2026-11-29, ZONE_7.md "Lip fix").
 * Full rig check: PASS (section 4). Reopen check: `full_verify.json`, 65 rig meshes, `SM_Airship` first, all detail
   objects ok. Fingerprint: `rig/detail/zones/full_hash.json`.
 * Walkable: free vertices only on the ChainAft (section 5, point 1) and the 12 guard-rail tip vertices (point 2).

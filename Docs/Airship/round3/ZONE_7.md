@@ -95,6 +95,18 @@ full size, rotation (pitch) and its 8 corners:
 
 The stairs are one object, `SM_AirshipDetail_Z7_Stairs`, on the Hull bone. These boxes go on PA_Airship's hull body.
 
+**Lip fix (2026-11-29, Unreal editor stage).** In PIE the mech popped about 11 cm in one frame stepping onto or off the
+turret deck: `Stairs_TopStep` ran x 1035 .. 1065 (UE cm) at its top z 655, but `Stairs_Ramp2`'s top face reaches z 655
+only at x 1050, so the step's aft edge stood 10.9 cm above the ramp. The landing had the same, smaller, lip: it started
+at x 655, 3.6 cm above `Stairs_Ramp1`'s top face, which reaches z 458.2 at x 660. Now `Stairs_TopStep` = x 1050 .. 1065
+(centre 1057.5, size 15; it still bridges the 5 cm into the platform box at 1055) and `Stairs_Landing` = x 660 .. 815
+(centre 737.5, size 155; the forward edge stays: `Stairs_Ramp2` rises out of the landing at x ~780). Same y, z and
+heights. Generator: `detail_z7_stairs.collision` (top step centred x_top + 0.075 m, half 0.075; landing centred
+(x0 + x1) / 2 + 0.025, half (x1 - x0) / 2 + 0.025) writes the same json on a re-export; `detail_assemble.S_TOP_X` reads
+the top step's aft edge (= x_top, as the old centre did). No mesh changed; only the json and PA_Airship (as_92). The
+json was rewritten with the generator's own box maths (`_AirshipWork_logs/scratch/r3fix/stairs_lipfix.py`, no Blender
+run), so its md5 changed (it was quoted as unchanged in section 00 and in FULL.md before this fix).
+
 ## 2. The rest of the zone
 
 Same language as zone 1: colour by role, three depth levels, rivets only on gussets, ribs, straps, corners and flanges.

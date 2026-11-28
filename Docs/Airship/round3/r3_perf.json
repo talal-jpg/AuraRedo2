@@ -1,0 +1,1054 @@
+{
+ "about": "Round 3 frame time, EDITOR_STAGE_R3.md 1.3 / 4.1.5. Clone editor (UE 5.8 source build, Development), PIE standalone in L_AirshipTest, no fixed frame rate, the HUD widgets removed, a TEMP camera fixed relative to the main ship (Docs/Airship/scripts/ue/as_94_r3_views.py; views in _AirshipWork_logs/scratch/r3ue/views_common.py). csvprofile with r.GPUCsvStatsEnabled 1 for 12 s per view, the first 2 s dropped; medians. GPUTime = stat unit GPU, GameThreadTime = stat unit Game. The CSV RenderThreadTime reads 0.001 ms in this editor (not recorded); render_thread_work_ms = the sum of the Exclusive/RenderThread stats without EventWait and FetchVisibilityForPrimitives (both are waits on the GPU; an estimate of stat unit Draw). RHI/PrimitivesDrawn counts only non-Nanite draws (stat rhi). PIE viewport 2987 x 1190 (the editor window), r.ScreenPercentage default (TSR), r.DynamicGlobalIlluminationMethod 0 (no Lumen: redo3 has Lumen on, see the notes).",
+ "views": {
+  "chase65": "the default chase camera: 65 m behind the ship, 15 deg down, aimed 9 m above the root, 16:9 crop FOV 85",
+  "deck_eye": "on the main deck at eye height (hull x -2.5 m, z 4 m) looking forward at the stairs and the turret deck (LOD0)",
+  "fleet4": "3 more ships (Aura.Airship.Spawn) parked 96-124 m from the camera, ahead of the main ship and to both sides"
+ },
+ "before": {
+  "when_utc": "15:51:06",
+  "run": "base_perf",
+  "map": "L_AirshipTest",
+  "views": {
+   "chase65_solo": {
+    "ships": 1,
+    "frames": 535,
+    "seconds": 10.0,
+    "frame_ms": 18.63,
+    "game_thread_ms": 9.8,
+    "gpu_ms": 18.09,
+    "gpu_ms_mean": 18.25,
+    "rhi_thread_ms": 0.13,
+    "render_thread_work_ms": 5.84,
+    "draw_calls": 280.0,
+    "primitives_drawn_non_nanite": 25671.0,
+    "gpu_passes_ms": {
+     "GPU/TemporalSuperResolution": 3.577,
+     "GPU/ShadowDepths": 2.084,
+     "GPU/VolumetricCloud": 1.802,
+     "GPU/RenderVelocities": 1.526,
+     "GPU/PostProcessing": 1.301,
+     "GPU/Basepass": 1.27,
+     "GPU/NaniteVisBuffer": 1.182,
+     "GPU/Unaccounted": 1.059,
+     "GPU/SlateUI": 0.893,
+     "GPU/NaniteReadback": 0.502,
+     "GPU/GlobalDistanceFieldUpdate": 0.358,
+     "GPU/SSAO": 0.249,
+     "GPU/ShadowProjection": 0.246,
+     "GPU/NaniteBasePass": 0.186,
+     "GPU/NaniteStreaming": 0.003
+    },
+    "csv": "/mnt/new_partition/UnrealProjects/_AirshipWork/Saved/Profiling/CSV/Profile(20261128_235124).csv"
+   },
+   "deck_eye_solo": {
+    "ships": 1,
+    "frames": 623,
+    "seconds": 10.0,
+    "frame_ms": 16.0,
+    "game_thread_ms": 9.14,
+    "gpu_ms": 15.57,
+    "gpu_ms_mean": 15.66,
+    "rhi_thread_ms": 0.12,
+    "render_thread_work_ms": 5.39,
+    "draw_calls": 205.0,
+    "primitives_drawn_non_nanite": 25031.0,
+    "gpu_passes_ms": {
+     "GPU/TemporalSuperResolution": 3.59,
+     "GPU/VolumetricCloud": 2.292,
+     "GPU/ShadowDepths": 1.842,
+     "GPU/NaniteVisBuffer": 1.242,
+     "GPU/PostProcessing": 1.218,
+     "GPU/Unaccounted": 0.983,
+     "GPU/SlateUI": 0.895,
+     "GPU/GlobalDistanceFieldUpdate": 0.583,
+     "GPU/NaniteReadback": 0.402,
+     "GPU/SSAO": 0.275,
+     "GPU/ShadowProjection": 0.218,
+     "GPU/CaptureConvolveSkyEnvMap": 0.196,
+     "GPU/NaniteBasePass": 0.195,
+     "GPU/MotionBlur": 0.184,
+     "GPU/NaniteStreaming": 0.003
+    },
+    "csv": "/mnt/new_partition/UnrealProjects/_AirshipWork/Saved/Profiling/CSV/Profile(20261128_235145).csv"
+   },
+   "chase65_fleet4": {
+    "ships": 4,
+    "frames": 518,
+    "seconds": 10.0,
+    "frame_ms": 19.33,
+    "game_thread_ms": 14.46,
+    "gpu_ms": 18.72,
+    "gpu_ms_mean": 18.59,
+    "rhi_thread_ms": 0.11,
+    "render_thread_work_ms": 6.53,
+    "draw_calls": 319.0,
+    "primitives_drawn_non_nanite": 25781.0,
+    "gpu_passes_ms": {
+     "GPU/TemporalSuperResolution": 3.589,
+     "GPU/ShadowDepths": 2.278,
+     "GPU/VolumetricCloud": 1.809,
+     "GPU/Basepass": 1.382,
+     "GPU/RenderVelocities": 1.36,
+     "GPU/PostProcessing": 1.31,
+     "GPU/NaniteVisBuffer": 1.162,
+     "GPU/Unaccounted": 1.111,
+     "GPU/SlateUI": 0.896,
+     "GPU/NaniteReadback": 0.505,
+     "GPU/GlobalDistanceFieldUpdate": 0.293,
+     "GPU/ShadowProjection": 0.267,
+     "GPU/SSAO": 0.247,
+     "GPU/GPUSceneUpdate": 0.219,
+     "GPU/NaniteStreaming": 0.004,
+     "GPU/NaniteBasePass": 0.19
+    },
+    "csv": "/mnt/new_partition/UnrealProjects/_AirshipWork/Saved/Profiling/CSV/Profile(20261128_235213).csv"
+   },
+   "deck_eye_fleet4": {
+    "ships": 4,
+    "frames": 593,
+    "seconds": 10.0,
+    "frame_ms": 16.81,
+    "game_thread_ms": 14.15,
+    "gpu_ms": 16.37,
+    "gpu_ms_mean": 16.49,
+    "rhi_thread_ms": 0.12,
+    "render_thread_work_ms": 5.98,
+    "draw_calls": 240.0,
+    "primitives_drawn_non_nanite": 25391.0,
+    "gpu_passes_ms": {
+     "GPU/TemporalSuperResolution": 3.594,
+     "GPU/ShadowDepths": 2.155,
+     "GPU/VolumetricCloud": 2.13,
+     "GPU/NaniteVisBuffer": 1.268,
+     "GPU/PostProcessing": 1.25,
+     "GPU/Unaccounted": 1.067,
+     "GPU/SlateUI": 0.892,
+     "GPU/GlobalDistanceFieldUpdate": 0.556,
+     "GPU/NaniteReadback": 0.485,
+     "GPU/ShadowProjection": 0.278,
+     "GPU/SSAO": 0.276,
+     "GPU/Basepass": 0.275,
+     "GPU/NaniteBasePass": 0.205,
+     "GPU/RenderVelocities": 0.194,
+     "GPU/NaniteStreaming": 0.003
+    },
+    "csv": "/mnt/new_partition/UnrealProjects/_AirshipWork/Saved/Profiling/CSV/Profile(20261128_235234).csv"
+   }
+  }
+ },
+ "after": {
+  "when_utc": "16:05:37",
+  "run": "after_test",
+  "map": "L_AirshipTest",
+  "views": {
+   "chase65_solo": {
+    "ships": 1,
+    "frames": 510,
+    "seconds": 10.0,
+    "frame_ms": 19.54,
+    "game_thread_ms": 11.48,
+    "gpu_ms": 18.96,
+    "gpu_ms_mean": 19.11,
+    "rhi_thread_ms": 0.1,
+    "render_thread_work_ms": 5.92,
+    "draw_calls": 346.0,
+    "primitives_drawn_non_nanite": 27287.0,
+    "gpu_passes_ms": {
+     "GPU/TemporalSuperResolution": 3.586,
+     "GPU/ShadowDepths": 2.267,
+     "GPU/VolumetricCloud": 1.824,
+     "GPU/RenderVelocities": 1.561,
+     "GPU/NaniteVisBuffer": 1.371,
+     "GPU/PostProcessing": 1.305,
+     "GPU/Basepass": 1.288,
+     "GPU/Unaccounted": 1.201,
+     "GPU/SlateUI": 1.109,
+     "GPU/NaniteReadback": 0.624,
+     "GPU/ShadowProjection": 0.252,
+     "GPU/SSAO": 0.249,
+     "GPU/GlobalDistanceFieldUpdate": 0.248,
+     "GPU/GPUSceneUpdate": 0.189,
+     "GPU/NaniteStreaming": 0.004,
+     "GPU/NaniteBasePass": 0.184
+    },
+    "csv": "/mnt/new_partition/UnrealProjects/_AirshipWork/Saved/Profiling/CSV/Profile(20261129_000627).csv"
+   },
+   "deck_eye_solo": {
+    "ships": 1,
+    "frames": 560,
+    "seconds": 10.0,
+    "frame_ms": 17.83,
+    "game_thread_ms": 11.0,
+    "gpu_ms": 17.32,
+    "gpu_ms_mean": 17.46,
+    "rhi_thread_ms": 0.1,
+    "render_thread_work_ms": 5.62,
+    "draw_calls": 271.0,
+    "primitives_drawn_non_nanite": 26933.0,
+    "gpu_passes_ms": {
+     "GPU/TemporalSuperResolution": 3.592,
+     "GPU/ShadowDepths": 2.62,
+     "GPU/VolumetricCloud": 2.165,
+     "GPU/NaniteVisBuffer": 1.546,
+     "GPU/PostProcessing": 1.22,
+     "GPU/SlateUI": 1.099,
+     "GPU/Unaccounted": 1.088,
+     "GPU/GlobalDistanceFieldUpdate": 0.799,
+     "GPU/NaniteReadback": 0.429,
+     "GPU/NaniteBasePass": 0.309,
+     "GPU/SSAO": 0.276,
+     "GPU/Basepass": 0.25,
+     "GPU/ShadowProjection": 0.239,
+     "GPU/CaptureConvolveSkyEnvMap": 0.192,
+     "GPU/NaniteStreaming": 0.003
+    },
+    "csv": "/mnt/new_partition/UnrealProjects/_AirshipWork/Saved/Profiling/CSV/Profile(20261129_000657).csv"
+   },
+   "chase65_fleet4": {
+    "ships": 4,
+    "frames": 484,
+    "seconds": 10.0,
+    "frame_ms": 20.6,
+    "game_thread_ms": 16.53,
+    "gpu_ms": 19.99,
+    "gpu_ms_mean": 20.15,
+    "rhi_thread_ms": 0.1,
+    "render_thread_work_ms": 6.5,
+    "draw_calls": 388.0,
+    "primitives_drawn_non_nanite": 27683.0,
+    "gpu_passes_ms": {
+     "GPU/TemporalSuperResolution": 3.586,
+     "GPU/ShadowDepths": 2.633,
+     "GPU/VolumetricCloud": 1.84,
+     "GPU/RenderVelocities": 1.738,
+     "GPU/Basepass": 1.482,
+     "GPU/NaniteVisBuffer": 1.439,
+     "GPU/PostProcessing": 1.312,
+     "GPU/Unaccounted": 1.222,
+     "GPU/SlateUI": 1.106,
+     "GPU/NaniteReadback": 0.582,
+     "GPU/GlobalDistanceFieldUpdate": 0.332,
+     "GPU/ShadowProjection": 0.271,
+     "GPU/SSAO": 0.248,
+     "GPU/GPUSceneUpdate": 0.2,
+     "GPU/NaniteStreaming": 0.003,
+     "GPU/NaniteBasePass": 0.189
+    },
+    "csv": "/mnt/new_partition/UnrealProjects/_AirshipWork/Saved/Profiling/CSV/Profile(20261129_000858).csv"
+   },
+   "deck_eye_fleet4": {
+    "ships": 4,
+    "frames": 509,
+    "seconds": 10.0,
+    "frame_ms": 19.63,
+    "game_thread_ms": 15.96,
+    "gpu_ms": 19.1,
+    "gpu_ms_mean": 19.23,
+    "rhi_thread_ms": 0.1,
+    "render_thread_work_ms": 5.97,
+    "draw_calls": 309.0,
+    "primitives_drawn_non_nanite": 27281.0,
+    "gpu_passes_ms": {
+     "GPU/TemporalSuperResolution": 3.62,
+     "GPU/ShadowDepths": 3.202,
+     "GPU/VolumetricCloud": 2.298,
+     "GPU/NaniteVisBuffer": 1.515,
+     "GPU/PostProcessing": 1.262,
+     "GPU/SlateUI": 1.108,
+     "GPU/GlobalDistanceFieldUpdate": 1.046,
+     "GPU/Unaccounted": 1.031,
+     "GPU/Basepass": 0.51,
+     "GPU/NaniteReadback": 0.432,
+     "GPU/NaniteBasePass": 0.367,
+     "GPU/RenderVelocities": 0.328,
+     "GPU/ShadowProjection": 0.31,
+     "GPU/SSAO": 0.272,
+     "GPU/NaniteStreaming": 0.003
+    },
+    "csv": "/mnt/new_partition/UnrealProjects/_AirshipWork/Saved/Profiling/CSV/Profile(20261129_000928).csv"
+   }
+  }
+ },
+ "before_vs_after": {
+  "format": "[before, after, % change] for GPU; [before, after] otherwise (medians, ms)",
+  "views": {
+   "chase65_solo": {
+    "gpu_ms": [
+     18.09,
+     18.96,
+     4.8
+    ],
+    "game_thread_ms": [
+     9.8,
+     11.48
+    ],
+    "render_thread_work_ms": [
+     5.84,
+     5.92
+    ],
+    "frame_ms": [
+     18.63,
+     19.54
+    ],
+    "draw_calls": [
+     280.0,
+     346.0
+    ],
+    "shadow_depths_ms": [
+     2.084,
+     2.267
+    ],
+    "global_distance_field_update_ms": [
+     0.358,
+     0.248
+    ]
+   },
+   "deck_eye_solo": {
+    "gpu_ms": [
+     15.57,
+     17.32,
+     11.2
+    ],
+    "game_thread_ms": [
+     9.14,
+     11.0
+    ],
+    "render_thread_work_ms": [
+     5.39,
+     5.62
+    ],
+    "frame_ms": [
+     16.0,
+     17.83
+    ],
+    "draw_calls": [
+     205.0,
+     271.0
+    ],
+    "shadow_depths_ms": [
+     1.842,
+     2.62
+    ],
+    "global_distance_field_update_ms": [
+     0.583,
+     0.799
+    ]
+   },
+   "chase65_fleet4": {
+    "gpu_ms": [
+     18.72,
+     19.99,
+     6.8
+    ],
+    "game_thread_ms": [
+     14.46,
+     16.53
+    ],
+    "render_thread_work_ms": [
+     6.53,
+     6.5
+    ],
+    "frame_ms": [
+     19.33,
+     20.6
+    ],
+    "draw_calls": [
+     319.0,
+     388.0
+    ],
+    "shadow_depths_ms": [
+     2.278,
+     2.633
+    ],
+    "global_distance_field_update_ms": [
+     0.293,
+     0.332
+    ]
+   },
+   "deck_eye_fleet4": {
+    "gpu_ms": [
+     16.37,
+     19.1,
+     16.7
+    ],
+    "game_thread_ms": [
+     14.15,
+     15.96
+    ],
+    "render_thread_work_ms": [
+     5.98,
+     5.97
+    ],
+    "frame_ms": [
+     16.81,
+     19.63
+    ],
+    "draw_calls": [
+     240.0,
+     309.0
+    ],
+    "shadow_depths_ms": [
+     2.155,
+     3.202
+    ],
+    "global_distance_field_update_ms": [
+     0.556,
+     1.046
+    ]
+   }
+  }
+ },
+ "flags": [
+  "deck_eye (LOD0, camera on the deck): GPU +11.2 % solo and +16.7 % with 4 ships (over the 10 % line of EDITOR_STAGE_R3.md 4.1.5). The growth is mostly ShadowDepths (+0.8 / +1.0 ms: the 238k-triangle SK LOD0 and the 258k Nanite HullDetail in the shadow cascades) and GlobalDistanceFieldUpdate (+0.2 / +0.5 ms with 4 ships: HullDetail has distance fields and moves with the ship). The LOD distances do not help here (the camera is on the ship). Candidates: HullDetail without distance fields (bAffectDistanceFieldLighting off, only Lumen / DF shadows use them; the clone has no Lumen), or the SK LOD0 out of the far shadow cascades.",
+  "chase65 (65 m, the default chase camera): GPU +4.8 % solo, +6.8 % with 4 ships: under the 10 % line.",
+  "Game thread +1.7 to +2.1 ms in every view after the import (9.8 -> 11.5 ms solo chase): not traced (stat game / Insights would say which tick); the ship count and the C++ are unchanged, so it is the new SK (3 sections x 3 LODs, bounds from the physics asset) or the HullDetail component moving with it. Worth one Insights capture.",
+  "The numbers are one editor PIE run each (2987 x 1190 viewport, TSR, no fixed frame rate): +-0.3 ms run to run (the grab-contaminated first baseline run differed from the clean one by <= 0.15 ms GPU)."
+ ],
+ "triangles": {
+  "note": "RHI/PrimitivesDrawn counts only non-Nanite draws in this build and barely moved (25.7k -> 27.3k), so the ship triangles come from the assets: SK_Airship LOD0/1/2 238,430 / 186,492 / 164,688 (round 2: 104,730, 1 LOD) + SM_AirshipR3_HullDetail Nanite 258,238 (fallback LODs 258k / 171k / 120k) + turrets 2 x ~8.4k render vertices",
+  "sk_lod_screen_sizes": [
+   2.428,
+   1.928,
+   0.723
+  ],
+  "hulldetail_lod_screen_sizes_without_nanite": [
+   2.245,
+   1.745,
+   0.654
+  ]
+ },
+ "budget_notes": {
+  "texture_memory": "about 80 MiB for the ship textures, shared by all 4 ships (3 x 21.3 MiB BC7 4096 + 5.3 MiB props + 10.7 MiB comic mask; round 2 about 16 MiB). HasComic off: the comic mask is not sampled, it is not streamed in beyond its smallest mips. DetailInk_M at 2048 would save 16 MiB.",
+  "sk_lod2_floor": "164.7k triangles, about 219k render vertices (as_91: 218,833); SM_Airship and the props are in every LOD and there is no LOD beyond 80 m: with no skin cache every far ship is skinned at ~1.6 x round 2's whole ship in each pass. If the 4-ship GPU numbers are tight, an LOD3 at about 200 m is the next step.",
+  "lod_distances": "the SK picks LODs from its component bounds (from the physics asset when bodies exist), not the imported bounds: the 30 / 80 m switches can shift a little; ShowFlag.LODColoration 1 shows them.",
+  "lumen": "the clone has r.DynamicGlobalIlluminationMethod=0; Talal's redo3 tree has 1 (Lumen, uncommitted). These numbers have no Lumen; only HullDetail (a static mesh, distance fields on) enters the Lumen scene. Measure once with redo3's setting before merging."
+ },
+ "look_final": {
+  "MI_AirshipR3_Look": {
+   "LitMix": 0.35,
+   "ShadeLift": 0.95,
+   "LiftSat": 1.4,
+   "LiftLock": 1.0,
+   "SilWidthPx": 1.4,
+   "SilMinSlope": 0.02,
+   "HasSilhouette": true
+  },
+  "note": "the after numbers were measured with HasSilhouette on and the calibration look (scalars do not change the cost)"
+ },
+ "flying": {
+  "about": "EDITOR_STAGE_R3.md 4.1.5 while flying (2026-11-29, as_95_r3_pie_solo.py phase r3_flyperf, one standalone PIE session in L_AirshipTest): the player at the helm, the ship's own chase camera (arm 65 m + the speed extra: 77 m from the ship, FOV 95 at 48-50 m/s), Classic, Aura.Airship.Input 1 0, csvprofile 10 s (first 2 s dropped, medians), the fixed frame rate off for the windows, HUD widgets removed every 2 s; fleet = 3 more ships in the as_94 FLEET slots ahead of ship 1, flown by the same input. Compared with the as_94 baseline (a TEMP camera fixed 65 m behind, FOV 85 crop, the ship parked): not the same view, the nearest like-for-like there is. Game thread includes the as_59 harness tick (Python state machine each frame), so it reads higher than the as_94 numbers.",
+  "l_airshiptest": {
+   "fly_chase_solo": {
+    "frames": 417,
+    "seconds": 8.0,
+    "frame_ms": 19.17,
+    "game_thread_ms": 12.96,
+    "gpu_ms": 18.61,
+    "gpu_ms_mean": 18.72,
+    "render_thread_work_ms": 6.23,
+    "draw_calls": 297.0,
+    "primitives_drawn_non_nanite": 27341.0,
+    "gpu_passes_ms": {
+     "GPU/TemporalSuperResolution": 3.641,
+     "GPU/ShadowDepths": 2.513,
+     "GPU/VolumetricCloud": 1.839,
+     "GPU/NaniteVisBuffer": 1.657,
+     "GPU/PostProcessing": 1.259,
+     "GPU/Unaccounted": 1.234,
+     "GPU/SlateUI": 1.105,
+     "GPU/Basepass": 0.858,
+     "GPU/RenderVelocities": 0.73,
+     "GPU/GlobalDistanceFieldUpdate": 0.601,
+     "GPU/NaniteReadback": 0.43,
+     "GPU/SSAO": 0.272,
+     "GPU/ShadowProjection": 0.266,
+     "GPU/MotionBlur": 0.237,
+     "GPU/NaniteStreaming": 0.003,
+     "GPU/NaniteBasePass": 0.222
+    },
+    "csv": "/mnt/new_partition/UnrealProjects/_AirshipWork/Saved/Profiling/CSV/Profile(20261129_010541).csv"
+   },
+   "fly_chase_fleet4": {
+    "frames": 391,
+    "seconds": 8.0,
+    "frame_ms": 20.32,
+    "game_thread_ms": 19.17,
+    "gpu_ms": 19.78,
+    "gpu_ms_mean": 19.91,
+    "render_thread_work_ms": 7.32,
+    "draw_calls": 338.0,
+    "primitives_drawn_non_nanite": 27735.0,
+    "gpu_passes_ms": {
+     "GPU/TemporalSuperResolution": 3.671,
+     "GPU/ShadowDepths": 2.984,
+     "GPU/VolumetricCloud": 1.839,
+     "GPU/NaniteVisBuffer": 1.694,
+     "GPU/PostProcessing": 1.256,
+     "GPU/Unaccounted": 1.249,
+     "GPU/SlateUI": 1.114,
+     "GPU/Basepass": 1.099,
+     "GPU/RenderVelocities": 0.908,
+     "GPU/GlobalDistanceFieldUpdate": 0.651,
+     "GPU/NaniteReadback": 0.441,
+     "GPU/ShadowProjection": 0.29,
+     "GPU/SSAO": 0.273,
+     "GPU/MotionBlur": 0.247,
+     "GPU/NaniteStreaming": 0.003,
+     "GPU/NaniteBasePass": 0.197
+    },
+    "csv": "/mnt/new_partition/UnrealProjects/_AirshipWork/Saved/Profiling/CSV/Profile(20261129_010614).csv"
+   }
+  },
+  "vs_baseline_gpu_ms": {
+   "solo": {
+    "before_static_chase65": 18.09,
+    "after_static_chase65": 18.96,
+    "flying": 18.61,
+    "flying_vs_before_pct": 2.9
+   },
+   "fleet4": {
+    "before_static_chase65": 18.72,
+    "after_static_chase65": 19.99,
+    "flying": 19.78,
+    "flying_vs_before_pct": 5.7
+   }
+  },
+  "startupmap_info": {
+   "frames": 492,
+   "seconds": 8.0,
+   "frame_ms": 16.21,
+   "game_thread_ms": 13.98,
+   "gpu_ms": 15.72,
+   "gpu_ms_mean": 15.78,
+   "render_thread_work_ms": 6.24,
+   "draw_calls": 294.0,
+   "primitives_drawn_non_nanite": 6878.0,
+   "gpu_passes_ms": {
+    "GPU/TemporalSuperResolution": 3.705,
+    "GPU/ShadowDepths": 2.523,
+    "GPU/NaniteVisBuffer": 1.862,
+    "GPU/Unaccounted": 1.466,
+    "GPU/SlateUI": 1.105,
+    "GPU/VolumetricFog": 0.865,
+    "GPU/Basepass": 0.848,
+    "GPU/RenderVelocities": 0.737,
+    "GPU/PostProcessing": 0.463,
+    "GPU/GPUSceneUpdate": 0.379,
+    "GPU/NaniteBasePass": 0.288,
+    "GPU/SSAO": 0.181,
+    "GPU/BuildRenderingCommandsDeferred": 0.162,
+    "GPU/NaniteReadback": 0.151,
+    "GPU/NaniteStreaming": 0.002
+   },
+   "csv": "/mnt/new_partition/UnrealProjects/_AirshipWork/Saved/Profiling/CSV/Profile(20261129_011644).csv",
+   "note": "StartupMap chase flight (as_94 run sm_fly_a2, throttle 0.5, 45.7 m/s, camera 76 m, FOV 94): INFO only, no StartupMap baseline exists; the ship had flown 1.2-3 km +X past the platform path, so the background is sky / void, lighter than a match view."
+  }
+ },
+ "lumen": {
+  "about": "L5a (2026-11-29): the after-state with Lumen GI on at runtime, L_AirshipTest, the as_94 views and set-up of run after_test (camera in the PIE world), csvprofile 12 s, first 2 s dropped, medians; run ltlumen (Saved/Airship/r3views/ltlumen). IMPORTANT: r.DynamicGlobalIlluminationMethod 1 alone ran no Lumen pass (run ltfix: no GPU/Lumen* stat, numbers = no Lumen): the game's own settings (MyGameUserSettings.cpp LumenAllowedForLevel) set r.Lumen.DiffuseIndirect.Allow / r.Lumen.Reflections.Allow to 1 only at GI / reflection quality >= 2, and DefaultEngine.ini [ConsoleVariables] and Talal's own GameUserSettings.ini have sg.GlobalIlluminationQuality=1 / sg.ReflectionQuality=1. So with his settings as they are, his tree also runs no Lumen GI; it runs when GI quality is set to High (2+) in the settings menu. These numbers emulate that: sg.GlobalIlluminationQuality 2, sg.ReflectionQuality 2, r.DynamicGlobalIlluminationMethod 1, r.ReflectionMethod 1, r.Lumen.DiffuseIndirect.Allow 1, r.Lumen.Reflections.Allow 1 by console. No \"before\" with Lumen exists (the old assets are gone): vs_before_no_lumen = [before without Lumen, now with Lumen, %].",
+  "views": {
+   "chase65_solo": {
+    "ships": 1,
+    "gpu_ms": 20.5,
+    "game_thread_ms": 11.87,
+    "frame_ms": 21.18,
+    "render_thread_work_ms": 7.02,
+    "draw_calls": 348.0,
+    "shadow_depths_ms": 2.303,
+    "global_distance_field_update_ms": 0.643,
+    "lumen_passes_ms": {
+     "GPU/LumenIrradianceFieldGather": 0.655,
+     "GPU/LumenSceneLighting": 0.473
+    },
+    "slate_ui_gpu_ms": 1.088,
+    "gt_ui_ms": 5.503,
+    "gt_animation_ms": 1.004,
+    "gt_syncbodies_ms": 0.653,
+    "csv": "/mnt/new_partition/UnrealProjects/_AirshipWork/Saved/Profiling/CSV/Profile(20261129_040403).csv",
+    "no_lumen_same_session_gpu_ms": 19.16,
+    "lumen_cost_ms": 1.34,
+    "vs_before_no_lumen": [
+     18.09,
+     20.5,
+     13.3
+    ]
+   },
+   "deck_eye_solo": {
+    "ships": 1,
+    "gpu_ms": 19.06,
+    "game_thread_ms": 11.28,
+    "frame_ms": 19.54,
+    "render_thread_work_ms": 6.86,
+    "draw_calls": 280.0,
+    "shadow_depths_ms": 2.419,
+    "global_distance_field_update_ms": 1.407,
+    "lumen_passes_ms": {
+     "GPU/LumenSceneLighting": 0.55,
+     "GPU/LumenIrradianceFieldGather": 0.529,
+     "GPU/LumenSceneUpdate": 0.417
+    },
+    "slate_ui_gpu_ms": 1.086,
+    "gt_ui_ms": 5.431,
+    "gt_animation_ms": 0.807,
+    "gt_syncbodies_ms": 0.647,
+    "csv": "/mnt/new_partition/UnrealProjects/_AirshipWork/Saved/Profiling/CSV/Profile(20261129_040435).csv",
+    "no_lumen_same_session_gpu_ms": 17.41,
+    "lumen_cost_ms": 1.65,
+    "vs_before_no_lumen": [
+     15.57,
+     19.06,
+     22.4
+    ]
+   },
+   "chase65_fleet4": {
+    "ships": 4,
+    "gpu_ms": 21.5,
+    "game_thread_ms": 17.32,
+    "frame_ms": 22.17,
+    "render_thread_work_ms": 7.93,
+    "draw_calls": 392.0,
+    "shadow_depths_ms": 2.66,
+    "global_distance_field_update_ms": 0.531,
+    "lumen_passes_ms": {
+     "GPU/LumenIrradianceFieldGather": 0.657,
+     "GPU/LumenSceneLighting": 0.449
+    },
+    "slate_ui_gpu_ms": 1.087,
+    "gt_ui_ms": 5.413,
+    "gt_animation_ms": 2.981,
+    "gt_syncbodies_ms": 2.659,
+    "csv": "/mnt/new_partition/UnrealProjects/_AirshipWork/Saved/Profiling/CSV/Profile(20261129_040721).csv",
+    "no_lumen_same_session_gpu_ms": 20.17,
+    "lumen_cost_ms": 1.33,
+    "vs_before_no_lumen": [
+     18.72,
+     21.5,
+     14.9
+    ]
+   },
+   "deck_eye_fleet4": {
+    "ships": 4,
+    "gpu_ms": 20.86,
+    "game_thread_ms": 16.82,
+    "frame_ms": 21.4,
+    "render_thread_work_ms": 7.38,
+    "draw_calls": 318.0,
+    "shadow_depths_ms": 3.152,
+    "global_distance_field_update_ms": 1.539,
+    "lumen_passes_ms": {
+     "GPU/LumenIrradianceFieldGather": 0.558,
+     "GPU/LumenSceneLighting": 0.493,
+     "GPU/LumenSceneUpdate": 0.38
+    },
+    "slate_ui_gpu_ms": 1.091,
+    "gt_ui_ms": 5.462,
+    "gt_animation_ms": 2.81,
+    "gt_syncbodies_ms": 2.62,
+    "csv": "/mnt/new_partition/UnrealProjects/_AirshipWork/Saved/Profiling/CSV/Profile(20261129_040752).csv",
+    "no_lumen_same_session_gpu_ms": 19.12,
+    "lumen_cost_ms": 1.74,
+    "vs_before_no_lumen": [
+     16.37,
+     20.86,
+     27.4
+    ]
+   }
+  },
+  "lumen_cost_summary": {
+   "chase65_solo": 1.34,
+   "deck_eye_solo": 1.65,
+   "chase65_fleet4": 1.33,
+   "deck_eye_fleet4": 1.74
+  }
+ },
+ "fixes": {
+  "about": "L5b / L5c (2026-11-29), L_AirshipTest, same views: HullDetail (the 258k Nanite static mesh) with Affect Distance Field Lighting off on every ship (set live with as_94 'comp'), with Lumen GI really on (ltlumen) and without (ltfix); HullDetail hidden for its whole cost; the game thread broken down by the CSV's Exclusive/GameThread stats (= stat game's groups), before (base_perf) vs after (after_test) vs today (ltfix).",
+  "hulldetail_distance_fields_off": {
+   "ab": {
+    "deck_eye_solo_lumen": {
+     "gpu_ms_df_on": 19.06,
+     "gpu_ms_df_off": 18.66,
+     "saved_ms": 0.4,
+     "gdf_update_ms": [
+      1.407,
+      0.939
+     ],
+     "lumen_passes_ms": [
+      {
+       "GPU/LumenSceneLighting": 0.55,
+       "GPU/LumenIrradianceFieldGather": 0.529,
+       "GPU/LumenSceneUpdate": 0.417
+      },
+      {
+       "GPU/LumenSceneLighting": 0.589,
+       "GPU/LumenIrradianceFieldGather": 0.488
+      }
+     ]
+    },
+    "deck_eye_fleet4_lumen": {
+     "gpu_ms_df_on": 20.86,
+     "gpu_ms_df_off": 20.35,
+     "saved_ms": 0.51,
+     "gdf_update_ms": [
+      1.539,
+      0.991
+     ],
+     "lumen_passes_ms": [
+      {
+       "GPU/LumenIrradianceFieldGather": 0.558,
+       "GPU/LumenSceneLighting": 0.493,
+       "GPU/LumenSceneUpdate": 0.38
+      },
+      {
+       "GPU/LumenSceneLighting": 0.548,
+       "GPU/LumenIrradianceFieldGather": 0.511
+      }
+     ]
+    },
+    "chase65_fleet4_lumen": {
+     "gpu_ms_df_on": 21.5,
+     "gpu_ms_df_off": 21.5,
+     "saved_ms": 0.0,
+     "gdf_update_ms": [
+      0.531,
+      0.476
+     ],
+     "lumen_passes_ms": [
+      {
+       "GPU/LumenIrradianceFieldGather": 0.657,
+       "GPU/LumenSceneLighting": 0.449
+      },
+      {
+       "GPU/LumenIrradianceFieldGather": 0.64,
+       "GPU/LumenSceneLighting": 0.452
+      }
+     ]
+    },
+    "deck_eye_fleet4_no_lumen": {
+     "gpu_ms_df_on": 19.12,
+     "gpu_ms_df_off": 19.02,
+     "saved_ms": 0.1,
+     "gdf_update_ms": [
+      0.897,
+      0.639
+     ],
+     "lumen_passes_ms": [
+      {},
+      {}
+     ]
+    }
+   },
+   "look": "per palette slot (as_94 ID-pass maps, interior pixels): at most 5 / 255 change with Lumen on (deck_eye dark metal 130 -> 133), at most 3 without; no visible change in the grabs (x_ltlumen_*_lumen_df / _nodf)",
+   "decision": "ADOPTED: saves 0.51 ms GPU on deck with 4 ships with Lumen GI on (>= the 0.3 ms rule) and 0.40 ms solo; 0.10 ms without Lumen; set in BP_AirshipPawn by as_91b (AS91B_AFFECT_DF False, AS91B_COMPONENT_ONLY run)"
+  },
+  "hulldetail_hidden": {
+   "ab": {
+    "deck_eye_solo_lumen": {
+     "gpu_ms": [
+      19.06,
+      17.98
+     ],
+     "hulldetail_gpu_cost_ms": 1.08,
+     "shadow_depths_ms": [
+      2.419,
+      2.106
+     ],
+     "game_thread_ms": [
+      11.28,
+      11.29
+     ]
+    },
+    "deck_eye_fleet4_lumen": {
+     "gpu_ms": [
+      20.86,
+      19.52
+     ],
+     "hulldetail_gpu_cost_ms": 1.34,
+     "shadow_depths_ms": [
+      3.152,
+      2.799
+     ],
+     "game_thread_ms": [
+      16.82,
+      16.99
+     ]
+    },
+    "deck_eye_fleet4_no_lumen": {
+     "gpu_ms": [
+      19.12,
+      18.24
+     ],
+     "hulldetail_gpu_cost_ms": 0.88,
+     "shadow_depths_ms": [
+      3.25,
+      2.974
+     ],
+     "game_thread_ms": [
+      16.77,
+      17.2
+     ]
+    }
+   },
+   "note": "HullDetail's whole cost (shadow depths, Nanite, distance fields); the game thread does not move when it is hidden, so it is not the game-thread growth"
+  },
+  "no_lumen_today": {
+   "views": {
+    "chase65_solo": {
+     "ships": 1,
+     "gpu_ms": 19.16,
+     "game_thread_ms": 11.79,
+     "frame_ms": 19.77,
+     "render_thread_work_ms": 6.13,
+     "draw_calls": 346.0,
+     "shadow_depths_ms": 2.317,
+     "global_distance_field_update_ms": 0.33,
+     "lumen_passes_ms": {},
+     "slate_ui_gpu_ms": 1.086,
+     "gt_ui_ms": 5.512,
+     "gt_animation_ms": 0.986,
+     "gt_syncbodies_ms": 0.652,
+     "csv": "/mnt/new_partition/UnrealProjects/_AirshipWork/Saved/Profiling/CSV/Profile(20261129_034553).csv"
+    },
+    "deck_eye_solo": {
+     "ships": 1,
+     "gpu_ms": 17.41,
+     "game_thread_ms": 11.39,
+     "frame_ms": 17.93,
+     "render_thread_work_ms": 5.94,
+     "draw_calls": 271.0,
+     "shadow_depths_ms": 2.635,
+     "global_distance_field_update_ms": 0.626,
+     "lumen_passes_ms": {},
+     "slate_ui_gpu_ms": 1.085,
+     "gt_ui_ms": 5.507,
+     "gt_animation_ms": 0.824,
+     "gt_syncbodies_ms": 0.651,
+     "csv": "/mnt/new_partition/UnrealProjects/_AirshipWork/Saved/Profiling/CSV/Profile(20261129_034613).csv"
+    },
+    "chase65_fleet4": {
+     "ships": 4,
+     "gpu_ms": 20.17,
+     "game_thread_ms": 17.27,
+     "frame_ms": 20.83,
+     "render_thread_work_ms": 6.95,
+     "draw_calls": 388.0,
+     "shadow_depths_ms": 2.669,
+     "global_distance_field_update_ms": 0.244,
+     "lumen_passes_ms": {},
+     "slate_ui_gpu_ms": 1.086,
+     "gt_ui_ms": 5.481,
+     "gt_animation_ms": 2.963,
+     "gt_syncbodies_ms": 2.699,
+     "csv": "/mnt/new_partition/UnrealProjects/_AirshipWork/Saved/Profiling/CSV/Profile(20261129_040127).csv"
+    },
+    "deck_eye_fleet4": {
+     "ships": 4,
+     "gpu_ms": 19.12,
+     "game_thread_ms": 16.77,
+     "frame_ms": 19.66,
+     "render_thread_work_ms": 6.36,
+     "draw_calls": 309.0,
+     "shadow_depths_ms": 3.25,
+     "global_distance_field_update_ms": 0.897,
+     "lumen_passes_ms": {},
+     "slate_ui_gpu_ms": 1.088,
+     "gt_ui_ms": 5.504,
+     "gt_animation_ms": 2.802,
+     "gt_syncbodies_ms": 2.604,
+     "csv": "/mnt/new_partition/UnrealProjects/_AirshipWork/Saved/Profiling/CSV/Profile(20261129_040017).csv"
+    }
+   },
+   "vs_after_test_gpu_ms": {
+    "chase65_solo": [
+     18.96,
+     19.16
+    ],
+    "deck_eye_solo": [
+     17.32,
+     17.41
+    ],
+    "chase65_fleet4": [
+     19.99,
+     20.17
+    ],
+    "deck_eye_fleet4": [
+     19.1,
+     19.12
+    ]
+   },
+   "note": "run ltfix (r.DynamicGlobalIlluminationMethod 1 was set but ran no Lumen pass: = the after state)"
+  },
+  "game_thread": {
+   "format": "[before (base_perf), after (after_test), today (ltfix)] medians, ms",
+   "views": {
+    "chase65_solo": {
+     "GameThreadTime": [
+      9.802,
+      11.475,
+      11.794
+     ],
+     "UI": [
+      3.75,
+      5.268,
+      5.512
+     ],
+     "Animation": [
+      0.866,
+      0.984,
+      0.986
+     ],
+     "SyncBodies": [
+      0.543,
+      0.648,
+      0.652
+     ],
+     "TickActors": [
+      0.521,
+      0.531,
+      0.536
+     ],
+     "EventWait": [
+      8.796,
+      8.079,
+      7.933
+     ]
+    },
+    "deck_eye_solo": {
+     "GameThreadTime": [
+      9.136,
+      11.0,
+      11.392
+     ],
+     "UI": [
+      3.692,
+      5.224,
+      5.507
+     ],
+     "Animation": [
+      0.691,
+      0.809,
+      0.824
+     ],
+     "SyncBodies": [
+      0.538,
+      0.643,
+      0.651
+     ],
+     "TickActors": [
+      0.461,
+      0.474,
+      0.488
+     ],
+     "EventWait": [
+      6.804,
+      6.801,
+      6.511
+     ]
+    },
+    "chase65_fleet4": {
+     "GameThreadTime": [
+      14.462,
+      16.529,
+      17.267
+     ],
+     "UI": [
+      3.55,
+      4.953,
+      5.481
+     ],
+     "Animation": [
+      2.516,
+      2.915,
+      2.963
+     ],
+     "SyncBodies": [
+      2.182,
+      2.595,
+      2.699
+     ],
+     "TickActors": [
+      0.938,
+      0.906,
+      0.945
+     ],
+     "EventWait": [
+      4.912,
+      4.14,
+      3.557
+     ]
+    },
+    "deck_eye_fleet4": {
+     "GameThreadTime": [
+      14.153,
+      15.955,
+      16.766
+     ],
+     "UI": [
+      3.774,
+      5.075,
+      5.504
+     ],
+     "Animation": [
+      2.335,
+      2.776,
+      2.802
+     ],
+     "SyncBodies": [
+      2.209,
+      2.547,
+      2.604
+     ],
+     "TickActors": [
+      0.845,
+      0.802,
+      0.849
+     ],
+     "EventWait": [
+      2.736,
+      3.609,
+      2.886
+     ]
+    }
+   },
+   "finding": "The +1.7 .. 2.1 ms is mostly Exclusive/GameThread/UI (+1.5 .. 1.9 ms) = FSlateApplication::Tick, the whole editor's Slate tick (every editor window, plus the harness's own Slate post-tick Python): editor-only, the same with 1 and 4 ships, unchanged when HullDetail is hidden, absent in a packaged game (GPU/SlateUI also rose 0.89 -> 1.09 ms: the editor UI drew more, N1). The ship's own share: Animation +0.12 .. 0.15 ms per ship (SK_Airship: 3 LODs x 3 sections; the anim graph is unchanged) and SyncBodies +0.10 .. 0.13 ms per ship (physics body transforms of the moving ship and its attached components): ~0.25 ms per ship, ~0.8 ms with 4 ships. No cheap flag on our assets removes them (HullDetail has no tick and no collision; hiding it changes nothing on the game thread): reported, not changed.",
+   "ship_hidden_check": {
+    "run": "ltui (after as_91b: HullDetail DF off in BP_AirshipPawn, no Lumen)",
+    "deck_eye_solo": {
+     "ships": 1,
+     "gpu_ms": 17.39,
+     "game_thread_ms": 11.3,
+     "frame_ms": 17.96,
+     "render_thread_work_ms": 5.84,
+     "draw_calls": 271.0,
+     "shadow_depths_ms": 2.601,
+     "global_distance_field_update_ms": 0.566,
+     "lumen_passes_ms": {},
+     "slate_ui_gpu_ms": 1.085,
+     "gt_ui_ms": 5.505,
+     "gt_animation_ms": 0.814,
+     "gt_syncbodies_ms": 0.647,
+     "csv": "/mnt/new_partition/UnrealProjects/_AirshipWork/Saved/Profiling/CSV/Profile(20261129_041536).csv"
+    },
+    "deck_eye_solo_ship_mesh_and_hulldetail_hidden": {
+     "ships": 1,
+     "gpu_ms": 15.73,
+     "game_thread_ms": 11.3,
+     "frame_ms": 16.19,
+     "render_thread_work_ms": 5.89,
+     "draw_calls": 268.0,
+     "shadow_depths_ms": 1.519,
+     "global_distance_field_update_ms": 0.464,
+     "lumen_passes_ms": {},
+     "slate_ui_gpu_ms": 1.086,
+     "gt_ui_ms": 5.547,
+     "gt_animation_ms": 0.792,
+     "gt_syncbodies_ms": 0.653,
+     "csv": "/mnt/new_partition/UnrealProjects/_AirshipWork/Saved/Profiling/CSV/Profile(20261129_041557).csv"
+    },
+    "finding": "UI game-thread time 5.505 -> 5.547 ms with the ship not drawn (GPU 17.39 -> 15.73): the UI growth is not the ship"
+   }
+  },
+  "shadow_note": "ShadowDepths is the largest ship cost on deck (S5): 3.25 ms with 4 ships, of which HullDetail ~0.28 ms; the SK LOD0 238k triangles are the rest. Options not taken here: HullDetail cast shadow off beyond some distance, an SK LOD3 / shadow LOD bias, fewer far cascades for the ship."
+ }
+}

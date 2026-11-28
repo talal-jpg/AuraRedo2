@@ -460,12 +460,12 @@
    "name": "Stairs_Landing",
    "kind": "walkable",
    "center": [
-    735.0,
+    737.5,
     -63.0,
     448.2
    ],
    "size": [
-    160.0,
+    155.0,
     166.0,
     20.0
    ],
@@ -475,7 +475,7 @@
     "roll": 0.0
    },
    "min": [
-    655.0,
+    660.0,
     -146.0,
     438.2
    ],
@@ -486,22 +486,22 @@
    ],
    "corners": [
     [
-     655.0,
+     660.0,
      20.0,
      438.2
     ],
     [
-     655.0,
+     660.0,
      20.0,
      458.2
     ],
     [
-     655.0,
+     660.0,
      -146.0,
      438.2
     ],
     [
-     655.0,
+     660.0,
      -146.0,
      458.2
     ],
@@ -526,7 +526,7 @@
      458.2
     ]
    ],
-   "why": "landing half way up"
+   "why": "landing half way up; starts at x0 (660) where Stairs_Ramp1's top face reaches z 458.2 (2026-11-29: began at 655, a 3.6 cm lip)"
   },
   {
    "name": "Stairs_LandingRailR",
@@ -964,12 +964,12 @@
    "name": "Stairs_TopStep",
    "kind": "walkable",
    "center": [
-    1050.0,
+    1057.5,
     -63.0,
     645.0
    ],
    "size": [
-    30.0,
+    15.0,
     160.0,
     20.0
    ],
@@ -979,7 +979,7 @@
     "roll": 0.0
    },
    "min": [
-    1035.0,
+    1050.0,
     -143.0,
     635.0
    ],
@@ -990,22 +990,22 @@
    ],
    "corners": [
     [
-     1035.0,
+     1050.0,
      17.0,
      635.0
     ],
     [
-     1035.0,
+     1050.0,
      17.0,
      655.0
     ],
     [
-     1035.0,
+     1050.0,
      -143.0,
      635.0
     ],
     [
-     1035.0,
+     1050.0,
      -143.0,
      655.0
     ],
@@ -1030,7 +1030,7 @@
      655.0
     ]
    ],
-   "why": "bridges the stairs to the platform box (Hull_Platform_00_0 starts at UE x 1055, the slab edge is at 1050)"
+   "why": "bridges the stairs to the platform box (Hull_Platform_00_0 starts at UE x 1055, the slab edge is at 1050); starts at x_top (1050) where Stairs_Ramp2's top face reaches z 655 (2026-11-29: the box began at 1035, 10.9 cm above the ramp: a lip at the top of flight 2)"
   },
   {
    "name": "Stairs_Guard_Stbd",

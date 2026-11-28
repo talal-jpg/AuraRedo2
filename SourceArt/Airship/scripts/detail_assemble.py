@@ -669,8 +669,11 @@ def stairs_check(stairs_d, scene_bvh, scene_co_sets, stairs_json):
 
 
 def S_TOP_X(S):
+    """x_top (Blender m): where the stairs arrive on the turret deck. 2026-11-29: Stairs_TopStep now STARTS at x_top
+    (UE 1050 .. 1065, the top-step lip fix) instead of being centred on it, so this reads its aft edge (min x), which
+    is the same 10.5 m the old centre gave."""
     b = [x for x in S['boxes'] if x['name'] == 'Stairs_TopStep'][0]
-    return b['center'][0] / 100.0
+    return b['min'][0] / 100.0
 
 
 # ================================================================== integration fixes

@@ -24,16 +24,29 @@
 #               StartupMap's blue moon and cyan sky light turned the plain lit yellow green and the rust slate grey;
 #               defaults LitMix 0.5, ShadeLift 0.55, LiftSat 1.3 from r3_shade_calib.py (export_shade_calib.json, = the
 #               inputs' 'look'); LitMix 1 + ShadeLift 0 = v1;
-#        silhouette  static switch HasSilhouette (default OFF, on MI_AirshipR3_Look: one switch for the whole ship): the
+#        silhouette  static switch HasSilhouette (master default off; ON on MI_AirshipR3_Look since 2026-11-28, AS90_SILHOUETTE:
+#               one switch for the whole ship): the
 #               project's material-only silhouette (icelook CN_InkSilhouette: (N.V)^2 / fwidth on the vertex normal),
-#               SilWidthPx 2.4 px (the approved renders' Freestyle width), faded out between SilFadeStart 6000 and
+#               SilWidthPx 1.4 px (2.4 = the approved renders' Freestyle width dashed the thin rails), faded out between SilFadeStart 6000 and
 #               SilFadeEnd 12000 cm, SilMinSlope 0.02 (no line where N.V changes less per pixel: the deck rim seen
 #               edge-on drew a thick jagged band);
 #        textures  the four ink textures sample TRILINEAR (AS90_INK_FILTER): TEXTUREGROUP_World is aniso + MipFilter=point
 #               (BaseDeviceProfiles.ini), which Vulkan maps to VK_SAMPLER_MIPMAP_MODE_NEAREST, so the decoded distance
 #               jumped at mip boundaries; HasComic is OFF on MI_AirshipR3_Hull (the mask is not re-baked at the base
 #               edits; turn it on together with ComicAmount > 0).
-#      A comment box carries the version (AS90_VERSION). If M_AirshipR3 exists with this version it is only checked; with
+#      v3 (2026-11-29, editor-stage fixes, EXPORT_R3.md section 15.10):
+#        silhouette  no line on thin parts: the fwidth silhouette dashed in 2 x 2 pixel quads along the thin steel stair hand
+#               rails and the pipes ("clean outlines only"). Two live knobs on MI_AirshipR3_Look: SilSkipMask (a 24-bit
+#               integer in a float: bit i = palette slot i gets no line; AS90_SIL_SKIP_SLOTS) and SilThinStart / SilThinEnd
+#               (no line where N.V changes faster than that per pixel: a cylinder only a few pixels across);
+#        palette  AS90_PALETTE (slot name -> linear RGB) overrides the export's colours AFTER the inputs are read: written into
+#               M_AirshipR3's defaults and MI_AirshipR3_Look, recorded in the report (data.palette_overrides), and as_93
+#               reads it from there (the colours tuned in StartupMap against the approved renders, AS90_PALETTE_TUNED);
+#        in place  when M_AirshipR3 already has this version, the parameter DEFAULTS (palette, scalars) are set in place and
+#               the material recompiles (no expression is deleted); the textures are re-imported only when missing or
+#               AS90_REIMPORT_TEXTURES is True (each re-save adds a 21 MB LFS object).
+#      A comment box carries the version (AS90_VERSION). If M_AirshipR3 exists with this version it is not rebuilt (v3: its
+#      parameter defaults are set in place); with
 #      another version or edits the script stops (FAIL) and says how to rebuild it (move the .uasset aside with the editor
 #      closed: deleting the expressions of a material loaded from disk is the call that crashed UE for functions).
 #   3. material instances: MI_AirshipR3_Look (child of M_AirshipR3: the palette and ink knobs, every value set explicitly so
@@ -56,11 +69,55 @@
 import json, os, traceback  # unreal = inbox namespace
 exec(open(os.path.join(os.path.abspath(unreal.Paths.project_dir()), 'Docs/Airship/scripts/ue/as_9x_r3lib.py')).read())
 
-AS90_VERSION = 'as_90 M_AirshipR3 v2 (2026-11-28 review fixes)'
+AS90_VERSION = 'as_90 M_AirshipR3 v3 (2026-11-29 thin-part silhouette mask, palette knob)'
 AS90_INK_COMPRESSION = globals().pop('AS90_INK_COMPRESSION', 'TC_BC7')
 AS90_INK_FILTER = globals().pop('AS90_INK_FILTER', 'TF_TRILINEAR')
 AS90_INK_LOD_GROUP = globals().pop('AS90_INK_LOD_GROUP', 'TEXTUREGROUP_WORLD')
-AS90_LOOK_DEFAULT = {'LitMix': 0.5, 'ShadeLift': 0.55, 'LiftSat': 1.3, 'LiftLock': 1.0}   # = inputs['look'] (checked)
+AS90_REIMPORT_TEXTURES = bool(globals().pop('AS90_REIMPORT_TEXTURES', False))
+# a re-run in the SAME editor session after a FAIL of this script that left only its own assets unsaved (the rule is a
+# restart; True backs up their files = the last saved state and overwrites every value it owns again). Default False.
+AS90_RERUN_SAME_SESSION = bool(globals().pop('AS90_RERUN_SAME_SESSION', False))
+# the offline calibration (r3_shade_calib.py, export_shade_calib.json 'chosen' = the staged inputs' 'look'; checked below)
+AS90_LOOK_CALIB = {'LitMix': 0.5, 'ShadeLift': 0.55, 'LiftSat': 1.3, 'LiftLock': 1.0}
+# tuned in the editor 2026-11-28 in StartupMap (EDITOR_STAGE_R3.md 4.1.8; as_94_r3_views.py grabs, 3 rounds): the
+# calibration's shade read too dark (hull (167,146,83), rust (124,72,46) on the shaded port wall vs the renders'
+# (208,173,97) / (160,105,82)); these give (192,171,105) / (166,106,76). M_AirshipR3's defaults and MI_AirshipR3_Look
+# carry the same values.
+AS90_LOOK_DEFAULT = {'LitMix': 0.35, 'ShadeLift': 0.95, 'LiftSat': 1.4, 'LiftLock': 1.0}
+# SilWidthPx 1.4 (was 2.4, the renders' Freestyle width; editor stage 2026-11-28): at 2.4 px the fwidth silhouette drew
+# a dashed 2 x 2 pixel-quad pattern along the thin steel stair hand rails up close (4-5 m); 1.4 px removes most of it
+# and still outlines the fans and the round parts at 50-70 m.
+# v3 silhouette knobs (2026-11-29, L3): palette slots with no silhouette line, and the thin-part gate on fwidth(N.V)
+# 2026-11-29 A/B in StartupMap (stairs at 4-5 m, 50-70 m): steel 7 = the stair hand rails (dashed in 2 x 2 quads), copper 8 /
+# brass 9 = the pipes (ragged brushy edges under the turret deck and along the hull); the fans, pods and hull keep the line
+AS90_SIL_SKIP_SLOTS = list(globals().pop('AS90_SIL_SKIP_SLOTS', [7, 8, 9]))
+AS90_SIL_THIN = tuple(globals().pop('AS90_SIL_THIN', (0.35, 0.6)))
+# v3 palette (2026-11-29, L4): slot name -> linear RGB, applied over the export's palette (r3_unreal_inputs.json); tuned in
+# StartupMap against the approved toon renders (EXPORT_R3.md 15.10). {} = the export's colours.
+# 2026-11-29: two measured rounds in StartupMap (as_94 palette ID grabs: the median screen colour of every slot over 7 views)
+# toward the approved renders (target = the palette's own sRGB x 0.85 for paints / rust / wood, x (0.75, 0.76, 0.80) for the
+# dark and grey metals, x 1.0 for the deck); per slot the measured round nearest its target in CIELAB (mean dE76 of the 14 measured slots 16.1 -> 3.8);
+# keel_block = rust_red, the prop slots = their parent slots (wood / dark_metal / machinery); steel (light hand rails),
+# paint_ochre, bolt, glass kept. Docs/Airship/round3/EXPORT_R3.md 15.10.
+AS90_PALETTE_TUNED = {   # linear RGB; 16 of 24 slots (the others keep the export's colours)
+    'paint_yellow': [0.5651, 0.3604, 0.1321],
+    'paint_orange': [0.5654, 0.285, 0.1611],
+    'rust_red': [0.3266, 0.1734, 0.1457],
+    'rust_dark': [0.2173, 0.1374, 0.1125],
+    'dark_metal': [0.1815, 0.1763, 0.1783],
+    'machinery': [0.2004, 0.2097, 0.2248],
+    'copper': [0.429, 0.2629, 0.1962],
+    'brass': [0.6838, 0.4944, 0.2215],
+    'wood': [0.2962, 0.2186, 0.16],
+    'hull_paint': [0.5416, 0.3521, 0.1539],
+    'deck': [0.3629, 0.2989, 0.2275],
+    'recess': [0.2087, 0.193, 0.1898],
+    'keel_block': [0.3266, 0.1734, 0.1457],
+    'prop_wood': [0.2962, 0.2186, 0.16],
+    'prop_metal': [0.1815, 0.1763, 0.1783],
+    'prop_gun': [0.2004, 0.2097, 0.2248],
+}
+AS90_PALETTE = dict(globals().pop('AS90_PALETTE', AS90_PALETTE_TUNED))
 AS90_R = r3_report('as_90_r3_textures_material')
 AS90_TEXFILES = {'hull': 'T_AirshipR3_HullInk.png', 'H': 'T_AirshipR3_DetailInk_H.png', 'M': 'T_AirshipR3_DetailInk_M.png',
                  'P': 'T_AirshipR3_PropsInk.png', 'comic': 'T_AirshipR3_HullComicMask.png'}
@@ -71,10 +128,14 @@ AS90_SCALARS = [('InkDistMax', 12.0, 'Ink'), ('InkDistNeg', 2.0, 'Ink'), ('InkPx
                 ('InkFadeStart', 20000.0, 'Ink'), ('InkFadeEnd', 40000.0, 'Ink'), ('InkOpacityFar', 1.0, 'Ink'),
                 ('LitMix', AS90_LOOK_DEFAULT['LitMix'], 'Look'), ('ShadeLift', AS90_LOOK_DEFAULT['ShadeLift'], 'Look'),
                 ('LiftSat', AS90_LOOK_DEFAULT['LiftSat'], 'Look'), ('LiftLock', AS90_LOOK_DEFAULT['LiftLock'], 'Look'),
-                ('SilWidthPx', 2.4, 'Silhouette'), ('SilFadeStart', 6000.0, 'Silhouette'), ('SilFadeEnd', 12000.0, 'Silhouette'),
-                ('SilMinSlope', 0.02, 'Silhouette')]
+                ('SilWidthPx', 1.4, 'Silhouette'), ('SilFadeStart', 6000.0, 'Silhouette'), ('SilFadeEnd', 12000.0, 'Silhouette'),
+                ('SilMinSlope', 0.02, 'Silhouette'),
+                ('SilSkipMask', float(sum(1 << int(i) for i in set(AS90_SIL_SKIP_SLOTS))), 'Silhouette'),
+                ('SilThinStart', float(AS90_SIL_THIN[0]), 'Silhouette'), ('SilThinEnd', float(AS90_SIL_THIN[1]), 'Silhouette')]
 AS90_SWITCHES = {'InkOnUV2': False, 'HasDots': True, 'HasComic': False, 'HasSilhouette': False}
-AS90_LOOK_SWITCHES = {'HasSilhouette': False}     # set on MI_AirshipR3_Look: the four children inherit it
+# set on MI_AirshipR3_Look: the four children inherit it. HasSilhouette ON since the editor stage (2026-11-28, the lead's
+# call, Talal may still say no): AS90_SILHOUETTE = False before the exec turns it off (one switch for the whole ship).
+AS90_LOOK_SWITCHES = {'HasSilhouette': bool(globals().pop('AS90_SILHOUETTE', True))}
 AS90_MI_SETUP = {   # key: (ink texture key, switches, two sided)
     'hull': ('hull', {'InkOnUV2': True, 'HasDots': True, 'HasComic': False}, True),
     'moving': ('M', {'InkOnUV2': False, 'HasDots': True, 'HasComic': False}, False),
@@ -100,10 +161,12 @@ def _pal_name(i, slot):
 
 def as90_textures(eal, inp):
     out = {}
+    AS90_R['data']['textures_changed'] = []
     tools = unreal.AssetToolsHelpers.get_asset_tools()
     for key, fn in AS90_TEXFILES.items():
         path = R3_TEX[key]
         png = os.path.join(R3_TEXSRC, fn)
+        reimport = True
         if eal.does_asset_exist(path):
             old = eal.load_asset(path)
             if not isinstance(old, unreal.Texture2D):
@@ -117,14 +180,20 @@ def as90_textures(eal, inp):
             if src and os.path.basename(src) != fn:
                 _o90('FAIL', '%s was imported from %s, not %s: not ours, not touched' % (path, src, fn))
                 return None
-        t = unreal.AssetImportTask()
-        for k, v in (('filename', png), ('destination_path', R3_TEXD), ('destination_name', path.rsplit('/', 1)[1]),
-                     ('automated', True), ('replace_existing', True), ('save', False)):
-            t.set_editor_property(k, v)
-        tools.import_asset_tasks([t])
+            # v3: the PNGs are md5-checked against the staged inputs; an existing texture from that file is kept
+            reimport = AS90_REIMPORT_TEXTURES or not src
+        if reimport:
+            t = unreal.AssetImportTask()
+            for k, v in (('filename', png), ('destination_path', R3_TEXD), ('destination_name', path.rsplit('/', 1)[1]),
+                         ('automated', True), ('replace_existing', True), ('save', False)):
+                t.set_editor_property(k, v)
+            tools.import_asset_tasks([t])
+            AS90_R['data']['textures_changed'].append(path)
+        else:
+            _o90('INFO', '%s exists (from %s): kept, not re-imported (AS90_REIMPORT_TEXTURES False)' % (path.rsplit('/', 1)[1], fn))
         tex = eal.load_asset(path) if eal.does_asset_exist(path) else None
         if not isinstance(tex, unreal.Texture2D):
-            _o90('FAIL', 'import of %s failed (%s)' % (fn, list(t.get_editor_property('imported_object_paths'))))
+            _o90('FAIL', 'import of %s failed' % fn)
             return None
         comp = 'TC_MASKS' if key == 'comic' else AS90_INK_COMPRESSION
         want = [('srgb', False), ('compression_settings', getattr(unreal.TextureCompressionSettings, comp)),
@@ -137,12 +206,18 @@ def as90_textures(eal, inp):
         for k, v in want:
             if str(r3_getp(tex, k)) != str(v):
                 r3_setp(AS90_R, tex, k, v, critical=k in ('srgb', 'compression_settings', 'address_x', 'address_y'))
+                if path not in AS90_R['data']['textures_changed']:
+                    AS90_R['data']['textures_changed'].append(path)
         got = dict((k, str(r3_getp(tex, k))) for k, _ in want)
         size = [tex.blueprint_get_size_x(), tex.blueprint_get_size_y()]
         want_size = (inp['textures'].get(path.rsplit('/', 1)[1]) or {}).get('size')
-        ok = all(got[k] == str(v) for k, v in want[:4]) and (want_size is None or size == [want_size, want_size]) and \
+        # v3: a kept texture still building in the background reads the 32 x 32 placeholder (seen 2026-11-29 on
+        # DetailInk_H, 4096 a minute later): the size is then checked by as_93 in a fresh editor
+        building = not reimport and size == [32, 32] and want_size not in (None, 32)
+        ok = all(got[k] == str(v) for k, v in want[:4]) and (want_size is None or size == [want_size, want_size] or building) and \
             all(got[k] == str(v) for k, v in want if k == 'filter')
-        _o90('PASS' if ok else 'FAIL', '%s from %s: %s, %s' % (path.rsplit('/', 1)[1], fn, size, got))
+        _o90('PASS' if ok else 'FAIL', '%s from %s: %s%s, %s' % (path.rsplit('/', 1)[1], fn, size,
+                                                                 ' (still building: the placeholder size; as_93 checks it)' if building else '', got))
         out[key] = tex
     return out
 
@@ -166,11 +241,18 @@ AS90_SIL_CODE = ('// the project\'s material-only silhouette (icelook outline/hl
                  'float ndv = abs(dot(normalize(N), normalize(V)));\n'
                  'float q = ndv * ndv;\n'
                  'float pxd = q / max(fwidth(q), 1e-6);\n'
+                 'float dn = fwidth(ndv);\n'
                  '// a gently curved surface seen edge-on (the deck rim at eye height) keeps N.V near 0 over many pixels and\n'
                  '// drew a thick jagged band: no line where N.V changes less than MinSlope per pixel (r3_preview mimic)\n'
-                 'float curv = smoothstep(0.5 * MinSlope, MinSlope, fwidth(ndv));\n'
+                 'float curv = smoothstep(0.5 * MinSlope, MinSlope, dn);\n'
+                 '// v3: a part only a few pixels across (thin rails, pipes far off) turns N.V from 0 to 1 within a quad or two and\n'
+                 '// the 2x2-quad derivatives dash the line: no line where N.V changes faster than ThinStart .. ThinEnd per pixel\n'
+                 'float thick = 1.0 - smoothstep(ThinStart, max(ThinEnd, ThinStart + 0.001), dn);\n'
+                 '// v3: palette slots whose bit is set in SkipMask (bit i = slot i, a 24-bit integer in a float) get no line\n'
+                 'uint si = (uint)clamp(round(Idx.x), 0.0, 23.0);\n'
+                 'float skip = (float)(((uint)clamp(SkipMask, 0.0, 16777215.0) >> si) & 1u);\n'
                  'float f = 1.0 - smoothstep(FadeStart, max(FadeEnd, FadeStart + 1.0), PixelDepth);\n'
-                 'return f > 0.0 ? saturate(WidthPx * f + 0.5 - pxd) * curv : 0.0;')
+                 'return f > 0.0 ? saturate(WidthPx * f + 0.5 - pxd) * curv * thick * (1.0 - skip) : 0.0;')
 AS90_FINAL_CODE = ('float3 c = lerp(Col, Bolt, saturate(Dot));\n'
                    'float l = saturate(max(max(Line, Comic), Sil) * Opacity);\n'
                    'return lerp(c, Ink, l);')
@@ -232,8 +314,11 @@ def as90_build_master(mat, tex, inp):
     cm.set_editor_property('text', AS90_VERSION + ': palette by UV1 + signed-distance ink (EXPORT_R3.md 2.2). Built by '
                            'Docs/Airship/scripts/ue/as_90_r3_textures_material.py: edit the MI_AirshipR3_Look values, not '
                            'this graph.')
-    cm.set_editor_property('size_x', 400)
-    cm.set_editor_property('size_y', 120)
+    for k, v in (('size_x', 400), ('size_y', 120)):
+        try:     # UE 5.8: SizeX / SizeY are not reflected for Python (cosmetic only; the text carries the version)
+            cm.set_editor_property(k, v)
+        except Exception:  # noqa: BLE001
+            pass
     # UVs
     uv = {}
     for k in (0, 1, 2):
@@ -306,9 +391,10 @@ def as90_build_master(mat, tex, inp):
     vn = _expr(mat, unreal.MaterialExpressionVertexNormalWS, -1900, 2000)
     cv = _expr(mat, unreal.MaterialExpressionCameraVectorWS, -1900, 2100)
     csil = _custom(mat, -1500, 2000, 'R3Silhouette', AS90_SIL_CODE, 'CMOT_FLOAT1', ['N', 'V', 'PixelDepth', 'WidthPx', 'FadeStart', 'FadeEnd',
-                                                                                  'MinSlope'])
+                                                                                  'MinSlope', 'Idx', 'SkipMask', 'ThinStart', 'ThinEnd'])
     for src, pin in ((vn, 'N'), (cv, 'V'), (pd, 'PixelDepth'), (sc['SilWidthPx'], 'WidthPx'), (sc['SilFadeStart'], 'FadeStart'),
-                     (sc['SilFadeEnd'], 'FadeEnd'), (sc['SilMinSlope'], 'MinSlope')):
+                     (sc['SilFadeEnd'], 'FadeEnd'), (sc['SilMinSlope'], 'MinSlope'), (uv[1], 'Idx'), (sc['SilSkipMask'], 'SkipMask'),
+                     (sc['SilThinStart'], 'ThinStart'), (sc['SilThinEnd'], 'ThinEnd')):
         _connect(src, '', csil, pin)
     sw_sil = _switch(mat, 'HasSilhouette', AS90_SWITCHES['HasSilhouette'], -1300, 2000)
     _connect(csil, '', sw_sil, 'True')
@@ -353,6 +439,29 @@ def as90_build_master(mat, tex, inp):
             _o90('WARN', 'usage %s: %s' % (u, e))
 
 
+def as90_set_defaults(mat, inp):
+    """v3: the palette (with AS90_PALETTE) and AS90_SCALARS defaults written into the existing expressions (no expression is
+    created or deleted); the caller recompiles"""
+    MEL = unreal.MaterialEditingLibrary
+    want_v = dict((_pal_name(i, p['slot']), p['linear']) for i, p in enumerate(inp['palette']))
+    want_s = dict((n, v) for n, v, _ in AS90_SCALARS)
+    nv = ns = 0
+    for e in MEL.get_material_expressions(mat):
+        if isinstance(e, unreal.MaterialExpressionVectorParameter):
+            n = str(e.get_editor_property('parameter_name'))
+            if n in want_v:
+                c = want_v[n]
+                e.set_editor_property('default_value', unreal.LinearColor(float(c[0]), float(c[1]), float(c[2]), 1.0))
+                nv += 1
+        elif isinstance(e, unreal.MaterialExpressionScalarParameter):
+            n = str(e.get_editor_property('parameter_name'))
+            if n in want_s:
+                e.set_editor_property('default_value', float(want_s[n]))
+                ns += 1
+    _o90('PASS' if nv == 24 and ns == len(AS90_SCALARS) else 'FAIL', 'in place: %d palette + %d scalar parameter defaults set '
+         '(want 24 + %d)' % (nv, ns, len(AS90_SCALARS)))
+
+
 def as90_master(eal, tex, inp):
     """returns the master material (built now or checked), or None"""
     MEL = unreal.MaterialEditingLibrary
@@ -369,7 +478,8 @@ def as90_master(eal, tex, inp):
                  'Saved/Airship/backup_r3/), start the editor, run as_90 again (the MIs keep their parent path)'
                  % (R3_MASTER, AS90_VERSION, [str(t)[:40] for t in notes]))
             return None
-        _o90('INFO', '%s exists with this version: checked, not rebuilt' % R3_MASTER)
+        _o90('INFO', '%s exists with this version: not rebuilt; parameter defaults set in place' % R3_MASTER)
+        as90_set_defaults(mat, inp)
         return mat
     tools = unreal.AssetToolsHelpers.get_asset_tools()
     mat = tools.create_asset('M_AirshipR3', R3_MATD, unreal.Material, unreal.MaterialFactoryNew())
@@ -408,19 +518,33 @@ def as90_run():
     if inp is None:
         return
     pal = inp['palette']
+    # v3: AS90_PALETTE overrides (slot name -> linear RGB) over the export's colours
+    names = [p['slot'] for p in pal]
+    unknown = [k for k in AS90_PALETTE if k not in names]
+    _o90('PASS' if not unknown else 'FAIL', 'palette overrides %d slot(s) %s%s' % (
+        len(AS90_PALETTE), sorted(AS90_PALETTE), '' if not unknown else ': unknown slots %s' % unknown))
+    AS90_R['data']['palette_export'] = dict((_pal_name(i, p['slot']), p['linear']) for i, p in enumerate(pal))
+    AS90_R['data']['palette_overrides'] = dict((k, [round(float(x), 4) for x in v[:3]]) for k, v in AS90_PALETTE.items())
+    pal = [dict(p, linear=[round(float(x), 4) for x in AS90_PALETTE[p['slot']][:3]]) if p['slot'] in AS90_PALETTE else p for p in pal]
+    inp['palette'] = pal
+    AS90_R['data']['look'] = dict(AS90_LOOK_DEFAULT)
+    AS90_R['data']['scalars'] = dict((n, v) for n, v, _ in AS90_SCALARS)
+    AS90_R['data']['sil_skip_slots'] = sorted(set(int(i) for i in AS90_SIL_SKIP_SLOTS))
     lk_in = inp.get('look')
     if lk_in is None:
         _o90('WARN', 'r3_unreal_inputs.json has no look defaults (staged before the review fixes?): using as_90\'s %s' % AS90_LOOK_DEFAULT)
     else:
-        same = all(abs(float(lk_in[n]) - v) < 1e-6 for n, v in AS90_LOOK_DEFAULT.items())
-        _o90('PASS' if same else 'FAIL', 'look defaults %s = the staged export_shade_calib.json choice %s' % (
-            AS90_LOOK_DEFAULT, dict((n, lk_in[n]) for n in AS90_LOOK_DEFAULT)))
+        same = all(abs(float(lk_in[n]) - v) < 1e-6 for n, v in AS90_LOOK_CALIB.items())
+        _o90('PASS' if same else 'FAIL', 'staged look %s = the offline calibration %s (export_shade_calib.json choice)' % (
+            dict((n, lk_in[n]) for n in AS90_LOOK_CALIB), AS90_LOOK_CALIB))
+        _o90('INFO', 'look defaults used: %s (tuned in the editor in StartupMap, 2026-11-28; the calibration was %s)' % (
+            AS90_LOOK_DEFAULT, AS90_LOOK_CALIB))
     _o90('PASS' if len(pal) == 24 and [p['index'] for p in pal] == list(range(24)) else 'FAIL', 'palette: 24 slots (%s ... %s), '
          'keel_block %s' % (pal[0]['slot'], pal[23]['slot'], pal[16]))
     talal0 = r3_talal_state()
     ours = list(R3_TEX.values()) + [R3_MASTER, R3_LOOK] + list(R3_MI.values())
     r3_close_editors(ours)
-    if r3_backup(AS90_R, ours, 'as_90') is None:
+    if r3_backup(AS90_R, ours, 'as_90', allow_dirty=list(ours) if AS90_RERUN_SAME_SESSION else [R3_LOOK]) is None:
         return
     tex = as90_textures(eal, inp)
     if tex is None:
@@ -505,11 +629,19 @@ def as90_run():
             bad.append((i, [c.r, c.g, c.b]))
     _o90('PASS' if not bad else 'FAIL', 'MI_AirshipR3_Hull sees the palette of MI_AirshipR3_Look (24 slots, keel block %s)%s'
          % (pal[16]['linear'], '' if not bad else ': %s' % bad[:5]))
+    sk = dict((n, round(MEL.get_material_instance_scalar_parameter_value(look, n), 4)) for n in ('SilWidthPx', 'SilMinSlope', 'SilSkipMask',
+                                                                                              'SilThinStart', 'SilThinEnd'))
+    _o90('PASS' if abs(sk['SilSkipMask'] - dict((n, v) for n, v, _ in AS90_SCALARS)['SilSkipMask']) < 0.5 else 'FAIL',
+         'MI_AirshipR3_Look silhouette %s (no line on slots %s)' % (sk, AS90_R['data']['sil_skip_slots']))
     AS90_R['data']['palette'] = dict((_pal_name(i, p['slot']), p['linear']) for i, p in enumerate(pal))
     if AS90_R['counts'].get('FAIL'):
         _o90('WARN', '%d FAIL: NOT saved (restart the editor before a re-run)' % AS90_R['counts']['FAIL'])
         return
-    r3_save(AS90_R, ours)
+    # v3: textures only when (re)imported or changed (each texture re-save is a new 5-21 MB LFS object)
+    tex_keep = [p for p in R3_TEX.values() if p not in AS90_R['data']['textures_changed']]
+    if tex_keep:
+        _o90('INFO', 'not re-saved (unchanged): %s' % [p.rsplit('/', 1)[1] for p in tex_keep])
+    r3_save(AS90_R, [p for p in ours if p not in tex_keep])
     r3_check_talal(AS90_R, talal0)
     _o90('INFO', 'NEXT: as_91_r3_reimport.py (SK_Airship + LODs + slots)')
 
@@ -519,3 +651,9 @@ try:
 except Exception:  # noqa: BLE001
     _o90('FAIL', 'as_90 crashed: %s' % traceback.format_exc())
 r3_finish(AS90_R)
+# the inbox keeps one namespace for the whole editor session: a knob read with globals().pop() above was then stored
+# again under its own name by the assignment, and the NEXT run in the same session read that stale value instead of this
+# file's default (2026-11-29: the tuned AS90_PALETTE / AS90_SIL_SKIP_SLOTS were ignored on a second run). Clear them.
+for _k in ('AS90_INK_COMPRESSION', 'AS90_INK_FILTER', 'AS90_INK_LOD_GROUP', 'AS90_REIMPORT_TEXTURES', 'AS90_RERUN_SAME_SESSION',
+           'AS90_SIL_SKIP_SLOTS', 'AS90_SIL_THIN', 'AS90_PALETTE'):
+    globals().pop(_k, None)

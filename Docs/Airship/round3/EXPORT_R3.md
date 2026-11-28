@@ -1032,3 +1032,116 @@ Logs: `_AirshipWork_logs/r3review/`. The pass-1 renders are in `media/export/pas
   * AirshipProps.blend: b253e788...
   * The full file 1f2b3e05... and the export blend cf3adecb... (both read only).
   * Talal's textures/ and export/: Oct 31.
+
+### 15.9 Editor stage: the look tuned in StartupMap (2026-11-28)
+
+Measured in PIE with `Docs/Airship/scripts/ue/as_94_r3_views.py` (a TEMP camera fixed to the ship, xgrab window grabs;
+the ship pinned 30 m above the player start with its bow toward the moon). Medians (sRGB) of the yellow paint and the
+rust on the shaded port wall (side view, 70 m), against the approved renders' (208,173,97) and (160,105,82):
+
+| LitMix / ShadeLift / LiftSat | hull yellow, shaded wall | rust, shaded wall | deck (eye height) |
+|---|---|---|---|
+| 0.5 / 0.55 / 1.3 (this section's calibration) | (167,146,83) | (124,72,46) | (181,180,179) |
+| 0.4 / 0.85 / 1.3 | (182,161,103) | (156,99,72) | (209,206,201) |
+| **0.35 / 0.95 / 1.4 (final)** | **(192,171,105)** | **(166,106,76)** | (214,210,204) |
+
+The calibration's shade read too dark in the editor (the model above predicted (217,198,105)), so the final values lift
+the shade and take less of the level's cyan light. Still not matched: the yellow leans a little lemon (R/G 1.12 against
+the renders' 1.20: the grade, not a knob), the deck is light grey-cream rather than beige. In L_AirshipTest (neutral
+daylight) the same values give a saturated golden yellow (192,166,70), no cream wash; v1 (LitMix 1, ShadeLift 0) is
+olive there. `SilWidthPx` 2.4 -> 1.4: at 2.4 px the fwidth silhouette drew a dashed pixel-quad pattern along the thin
+steel stair hand rails up close (`media/ue/r3ue_rails_silhouette_ab.jpg`); 1.4 px removes most of it. The values are in
+`as_90`'s `AS90_LOOK_DEFAULT` / `AS90_SCALARS`, M_AirshipR3's defaults and MI_AirshipR3_Look (HasSilhouette on, the
+lead's call). Captures: `media/ue/`; frame times: `r3_perf.json`.
+
+### 15.10 Editor-stage fixes (2026-11-29): stairs lip, thin-part silhouettes, palette, Lumen and frame time
+
+One clone-editor session (template map -> StartupMap -> L_AirshipTest, maps switched with `load_level` while no map was
+dirty; the TEMP camera now lives in the PIE world) plus a fresh editor for as_93. Grabs: `Saved/Airship/r3views/xgrab/`
+(runs smfix, smlumen, ltfix, ltlumen, ltui); sheets `media/ue/r3ue_fix_*.jpg`; numbers `r3_perf.json` (`lumen`,
+`fixes`) and `r3_pie_solo.json` (`fixes_2026_11_29`). Tools: `_AirshipWork_logs/scratch/r3fix/`.
+
+**Stairs lip (lead's call L1).** `Stairs_TopStep` x 1050 .. 1065 (was 1035 .. 1065: 10.9 cm above `Stairs_Ramp2`'s top
+face at its aft edge) and `Stairs_Landing` x 660 .. 815 (was 655: a 3.6 cm lip); same y / z / heights; the generator
+(`detail_z7_stairs.collision`, `detail_assemble.S_TOP_X`) writes the same json (ZONE_7.md "Lip fix"). as_92 PASS 12/0/0
+(corners within 0.098 cm). as_95 re-run (`r3_dismount r3_stairs r3_stairs_fly r3_fanback`): 12 PASS / 0 FAIL (1 WARN:
+T10.1, the subset sends none of the counted commands). The largest step per frame is now the ramp's own: parked 14.6 cm up
+and down (was 23.7 / 25.1, limit 22.5), flying 12.7 / 14.1 (was 21.2 / 21.4). R3.8 now PASS (the hit bone read through
+`HitResult.to_tuple()`: Turbine_L / Turbine_R, 0.0 cm from the nacelle box face). Solo total 38 PASS / 0 FAIL / 4 INFO.
+
+**Silhouette on thin parts (L3), M_AirshipR3 v3.** The fwidth silhouette dashed in 2 x 2 pixel quads along the light
+steel stair hand rails, and drew ragged, brushy edges on the pipes under the turret deck. The palette ID grabs showed the
+slots: the hand rails are `steel` (7), the pipes `copper` (8) and `brass` (9); the fans, pods and hull are paint / rust /
+hull_paint. v3 adds two live knobs on `MI_AirshipR3_Look`: `SilSkipMask` (bit i = slot i gets no line; 896 = slots 7, 8,
+9; `as_90` `AS90_SIL_SKIP_SLOTS`) and `SilThinStart` / `SilThinEnd` (no line where N.V changes faster than 0.35 .. 0.6 per
+pixel: parts a few pixels across, far lamp posts and tubes; `AS90_SIL_THIN`). HasSilhouette stays ON. Result
+(`r3ue_fix_silhouette_rails_pipes_ab.jpg`, 1:1 at 4-6 m): rails and pipes clean; `r3ue_fix_silhouette_far_ab.jpg`: the
+fans, pods and hull keep their outline at 50-70 m. The masked rails and pipes have no outline at all (like
+silhouette off): the light rails still read against the night sky and the daylight sky. The rebuild: M_AirshipR3 v2 was
+moved out of Content with the editor closed (`Saved/Airship/backup_r3/20261128_190722_r3fix_master_v2_moved/`) and as_90
+built v3; later as_90 runs set the parameter defaults in place.
+
+**Palette toward the approved renders (L4, review M1 / M2).** `as_94` `idpass` grabs (palette black / white / bits 0-4
+of the slot index, emissive only) give a slot per pixel; `idsplit.py` measures the median screen colour of every slot on
+the interior pixels of the normal grabs, pooled over 7 views (stairs, deck_eye, side70, q34, port fan, two keel views).
+Targets = the palette's own sRGB (= the renders' lit band) x 0.85 for the paints, rust, wood, brass, copper (the renders'
+shaded hull (208,173,97), rust (160,105,82) and fan housing (203,141,84) are 0.85 of the palette); x (0.75, 0.76, 0.80) for
+the dark and grey metals and recess (the renders' cool mid band: charcoal turrets and posts); x 1.0 for the deck. Steel is
+not tuned (Talal: keep the hand rails light; they read (208,210,213)). Two rounds in StartupMap (as the game runs it: GI
+quality 1, so no Lumen GI, see below), a correction on Sat(c, LiftSat) per channel (secant in round 2; channels crushed to
+0 by the saturation lift were steered additively); per slot the measured round nearest its target in CIELAB was kept;
+keel_block = rust_red, the prop slots (turrets, cannons, helm) = their parent slots (wood / dark_metal / machinery: too
+few pixels in these views to measure them alone). Look scalars unchanged (LitMix 0.35, ShadeLift 0.95, LiftSat 1.4).
+Mean dE76 of the 14 measured slots in StartupMap **16.1 -> 3.8**. Values: `as_90` `AS90_PALETTE_TUNED` (16 slots),
+saved in M_AirshipR3's defaults and MI_AirshipR3_Look; as_93 reads them from as_90's report.
+
+| Slot | Linear before -> after | StartupMap before (sRGB) | after | target | dE before -> after | daylight after | StartupMap, Lumen GI on |
+|---|---|---|---|---|---|---|---|
+| deck | 0.52, 0.46, 0.38 -> 0.3629, 0.2989, 0.2275 | (212,208,201) | (188,177,160) | (191,181,166) | 10.9 -> 1.7 | (200,187,168) | (194,183,168) |
+| rust_red | 0.5, 0.2, 0.12 -> 0.3266, 0.1734, 0.1457 | (203,117,60) | (161,101,85) | (159,105,83) | 26.7 -> 3.9 | (160,113,102) | (178,118,100) |
+| dark_metal | 0.17, 0.16, 0.16 -> 0.1815, 0.1763, 0.1783 | (82,79,82) | (86,85,90) | (86,85,89) | 2.7 -> 0.4 | (106,105,109) | (121,120,123) |
+| wood | 0.45, 0.3, 0.18 -> 0.2962, 0.2186, 0.16 | (196,163,113) | (155,127,94) | (152,127,100) | 19.0 -> 4.1 | (184,160,135) | (174,145,111) |
+| paint_orange | 0.85, 0.38, 0.12 -> 0.5654, 0.285, 0.1611 | (229,174,68) | (200,138,77) | (202,141,83) | 23.8 -> 2.1 | (182,129,88) | (221,175,120) |
+| rust_dark | 0.34, 0.14, 0.09 -> 0.2173, 0.1374, 0.1125 | (177,88,44) | (133,90,73) | (134,89,72) | 29.5 -> 1.1 | (134,102,93) | (137,94,77) |
+| hull_paint | 0.9, 0.6, 0.17 -> 0.5416, 0.3521, 0.1539 | (230,211,111) | (201,165,80) | (207,173,97) | 17.1 -> 5.8 | (202,169,91) | (220,195,123) |
+| keel_block | 0.5, 0.2, 0.12 -> = rust_red | (212,128,72) | (171,111,94) | (159,105,83) | 26.4 -> 5.0 | (158,110,100) | (178,119,101) |
+| machinery | 0.28, 0.29, 0.31 -> 0.2004, 0.2097, 0.2248 | (141,143,152) | (105,111,122) | (108,111,121) | 12.6 -> 1.5 | - | (132,138,148) |
+| paint_ochre | kept | (178,160,90) | (209,172,92) | (200,165,92) | 8.3 -> 4.4 | (219,190,51) | (229,198,124) |
+| copper | 0.7, 0.36, 0.17 -> 0.429, 0.2629, 0.1962 | (216,166,92) | (182,138,108) | (185,137,97) | 19.7 -> 6.3 | (184,147,124) | (203,167,139) |
+| paint_yellow | 0.95, 0.68, 0.21 -> 0.5651, 0.3604, 0.1321 | (231,217,129) | (206,172,82) | (212,183,107) | 13.8 -> 8.8 | (205,171,70) | (221,195,108) |
+| recess | 0.2, 0.17, 0.16 -> 0.2087, 0.193, 0.1898 | (91,79,77) | (92,87,89) | (93,87,89) | 5.0 -> 0.6 | - | (137,129,128) |
+| brass | 0.76, 0.58, 0.24 -> 0.6838, 0.4944, 0.2215 | (200,184,111) | (200,179,109) | (192,170,114) | 9.1 -> 7.3 | - | (225,209,151) |
+
+Also changed: prop_wood = wood, prop_metal = dark_metal, prop_gun = machinery. The yellow is golden, not lemon (hull hue
+50 -> 42 deg, target 41), the deck beige, the rust a muted brick, the dark metal charcoal (`r3ue_fix_vs_renders.jpg`,
+`r3ue_fix_colours_startupmap_a/b.jpg`, keel block `r3ue_fix_keel_low.jpg`). Daylight check (L_AirshipTest, no Lumen,
+`r3ue_fix_daylight_l_airshiptest.jpg`): golden yellow and brick rust, mean dE 18.0 -> 10.8 against the same targets; the
+rust leans a touch pink there (160,113,102) and the dark metal is lighter (106,105,109). The ochre (not tuned) is very
+saturated in daylight (219,190,51). Lumen GI on in StartupMap (`r3ue_fix_startupmap_lumen.jpg`) lifts everything (dark metal
+121, orange (221,175,120), mean dE 9.7): the tuning holds for the game's default GI only.
+
+**Lumen (L5a).** `r.DynamicGlobalIlluminationMethod 1` alone runs no Lumen pass here: the game's settings
+(`MyGameUserSettings.cpp` `LumenAllowedForLevel`) allow Lumen diffuse GI / reflections only at GI / reflection quality >= 2,
+and DefaultEngine.ini `[ConsoleVariables]` and Talal's own GameUserSettings.ini have quality 1. With his settings as they are,
+his tree runs no Lumen GI either; with GI "High" (emulated by console) in L_AirshipTest: chase 65 m 20.50 ms GPU solo /
+21.50 with 4 ships, deck 19.06 / 20.86 (Lumen costs +1.3 .. 1.7 ms; +13 .. 27 % over the before state without Lumen).
+
+**Distance fields off on HullDetail (L5b): adopted.** With Lumen GI on it saves 0.40 ms (deck, solo) and 0.51 ms (deck, 4
+ships; GlobalDistanceFieldUpdate 1.54 -> 0.99, LumenSceneUpdate gone), 0.10 ms without Lumen; ship colours change by at most
+5 / 255 (`r3ue_fix_hulldetail_df_ab_lumen.jpg`). `as_91b` `AS91B_AFFECT_DF = False` (run with `AS91B_COMPONENT_ONLY`: no
+re-import); as_93 checks it. HullDetail's whole GPU cost on deck with 4 ships: 0.88 ms (no Lumen), 1.34 ms (Lumen).
+
+**Game thread (L5c).** The +1.7 .. 2.1 ms is mostly `Exclusive/GameThread/UI` (+1.5 .. 1.9 ms) = `FSlateApplication::Tick`,
+the editor's own Slate tick: the same with 1 and 4 ships and unchanged with the ship not drawn (run ltui: 5.51 -> 5.55 ms),
+so editor-only. The ship's own share: Animation +0.12 .. 0.15 and SyncBodies +0.10 .. 0.13 ms per ship (~0.8 ms with 4
+ships); no cheap flag on our assets removes it (HullDetail has no tick or collision). Reported, not changed.
+
+**Also checked (review S4):** `r.Nanite 0`: HullDetail on its fallback LODs sits on the hull and looks the same at 5 m and
+50 m (`r3ue_fix_nanite0_l_airshiptest.jpg`); `Aura.Airship.Kill`: the HullDetail stays on the wreck and the fans fall with
+their own details (`r3ue_fix_wreck_l_airshiptest.jpg`). Not tested: shimmer and LOD pops in motion (stills only).
+
+**Harness lessons.** The Python inbox keeps ONE namespace for the editor session: a knob read with `globals().pop()` and
+then assigned under the same name is read back by the next run (as_90 ran once with the tuned palette ignored); as_90 and
+as_91b now clear their knobs at the end. Console variables set inside PIE stay set in the editor after PIE (the Lumen allow
+cvars leaked into the next run). A fresh editor reads the ink textures' 32 x 32 build placeholder for a minute: as_93's
+first run failed 5 texture-size lines, the re-run a minute later passed 52/0/0.

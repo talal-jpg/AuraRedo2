@@ -460,8 +460,11 @@ def collision(P, guard=None):
                               'hand rail of flight %d (keeps players on the treads)' % (i + 1)))
     for k, L_ in enumerate(P['landings']):
         (x0, x1), (y0, y1), zl = L_['x'], L_['y'], L_['z']
-        out.append(ue_box('Stairs_Landing', 'walkable', ((x0 + x1) / 2, (y0 + y1) / 2, zl - T / 2), ex, ey, ez,
-                          (x1 - x0) / 2 + 0.05, (y1 - y0) / 2, T / 2, 'landing half way up'))
+        # 2026-11-29 (editor stage, lead's call L1): the box starts at x0 (UE 660), where Stairs_Ramp1's top face reaches the
+        # landing height; it began 5 cm aft of that (x0 - 0.05), a 3.6 cm lip. The forward edge stays at x1 + 0.05.
+        out.append(ue_box('Stairs_Landing', 'walkable', ((x0 + x1) / 2 + 0.025, (y0 + y1) / 2, zl - T / 2), ex, ey, ez,
+                          (x1 - x0) / 2 + 0.025, (y1 - y0) / 2, T / 2, 'landing half way up; starts at x0 (660) where '
+                          'Stairs_Ramp1\'s top face reaches z 458.2 (2026-11-29: began at 655, a 3.6 cm lip)'))
         f = fs[0]
         yc = f['p0'][1]
         for side in (-1, 1):
@@ -475,9 +478,13 @@ def collision(P, guard=None):
                                   (zc1 - zc0) / 2, 'landing column'))
     f = fs[-1]
     xt = P['x_top']
-    out.append(ue_box('Stairs_TopStep', 'walkable', (xt, f['p0'][1], P['z_top'] - T / 2), ex, ey, ez, 0.15,
+    # 2026-11-29 (editor stage, lead's call L1): the top step runs x_top .. x_top + 0.15 (UE 1050 .. 1065): it starts where
+    # Stairs_Ramp2's top face reaches z_top. It was centred on x_top (1035 .. 1065), 10.9 cm above the ramp at its aft edge:
+    # the player popped ~11 cm in one frame there (as_95 R3.1 / R3.2). It still bridges into the platform box (x 1055).
+    out.append(ue_box('Stairs_TopStep', 'walkable', (xt + 0.075, f['p0'][1], P['z_top'] - T / 2), ex, ey, ez, 0.075,
                       f['w'] / 2 + 0.05, T / 2, 'bridges the stairs to the platform box (Hull_Platform_00_0 starts at '
-                      'UE x 1055, the slab edge is at 1050)'))
+                      'UE x 1055, the slab edge is at 1050); starts at x_top (1050) where Stairs_Ramp2\'s top face reaches '
+                      'z 655 (2026-11-29: the box began at 1035, 10.9 cm above the ramp: a lip at the top of flight 2)'))
     for g_ in (guard or []):
         (gx0, gx1), (gy0, gy1), (gz0, gz1) = g_['x'], g_['y'], g_['z']
         out.append(ue_box(g_['name'], 'blocking', ((gx0 + gx1) / 2, (gy0 + gy1) / 2, (gz0 + gz1) / 2), ex, ey, ez,

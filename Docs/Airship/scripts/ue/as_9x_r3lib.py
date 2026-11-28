@@ -173,11 +173,17 @@ def r3_close_editors(pkgs):
                 pass
 
 
-def r3_backup(R, pkgs, tag):
+def r3_backup(R, pkgs, tag, allow_dirty=()):
     """copies the files of every existing package in pkgs to Saved/Airship/backup_r3/<stamp>_<tag>/Content/...;
-    returns the folder, or None when a package has unsaved changes (FAIL) or a copy failed"""
+    returns the folder, or None when a package has unsaved changes (FAIL) or a copy failed. allow_dirty (2026-11-29):
+    packages whose in-memory edits the caller overwrites completely (as_90: MI_AirshipR3_Look after live PIE tuning):
+    their FILE is backed up (the last saved state) and an INFO line says so"""
     dirty = r3_dirty()
-    busy = [p for p in pkgs if p in dirty]
+    ok_dirty = [p for p in pkgs if p in dirty and p in allow_dirty]
+    if ok_dirty:
+        r3_o(R, 'INFO', 'unsaved in-memory edits in %s (live tuning): this run overwrites every value it owns; the backup '
+             'holds the last saved file' % ok_dirty)
+    busy = [p for p in pkgs if p in dirty and p not in allow_dirty]
     if busy:
         r3_o(R, 'FAIL', 'unsaved changes in %s: the files would not match the editor (an earlier run that did not save?): '
              'restart the editor (quit_keep_lock.sh + launch.sh) and run again' % busy)

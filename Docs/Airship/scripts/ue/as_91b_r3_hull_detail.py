@@ -22,6 +22,12 @@
 #      is owned by Hull), so the result is the same. Optional by hand: BP editor -> HullDetail -> Sockets -> Parent
 #      Socket: Hull. Re-runnable: an existing HullDetail component is reused and set again.
 #   6. compiles BP_AirshipPawn; saves SM_AirshipR3_HullDetail and BP_AirshipPawn only (explicit paths); backups first.
+#   2026-11-29 (editor-stage fixes, L5): HullDetail has Affect Distance Field Lighting OFF (AS91B_AFFECT_DF, default
+#      False). Measured in L_AirshipTest (as_94 runs ltfix / ltlumen, Docs/Airship/round3/r3_perf.json 'fixes'): with Lumen
+#      GI really on it saves 0.40 ms GPU on the deck solo and 0.51 ms with 4 ships (GlobalDistanceFieldUpdate and
+#      LumenSceneUpdate: the 258k-triangle mesh moves with the ship every frame); without Lumen 0.10 ms; ship colours
+#      change by at most 5 / 255 (the ship's own look is mostly the emissive lift). AS91B_COMPONENT_ONLY True sets the
+#      component only (no FBX re-import, SM_AirshipR3_HullDetail not re-saved: a 14 MB LFS object each time).
 # Run (clone editor, no PIE, BP_AirshipPawn editor closed):
 #   Docs/Airship/scripts/harness/inbox.sh 91b Docs/Airship/scripts/ue/as_91b_r3_hull_detail.py 900
 # Report: Saved/Airship/as_91b_r3_hull_detail.json
@@ -30,6 +36,8 @@ exec(open(os.path.join(os.path.abspath(unreal.Paths.project_dir()), 'Docs/Airshi
 
 AS91B_R = r3_report('as_91b_r3_hull_detail')
 AS91B_NANITE = globals().pop('AS91B_NANITE', True)
+AS91B_AFFECT_DF = bool(globals().pop('AS91B_AFFECT_DF', False))
+AS91B_COMPONENT_ONLY = bool(globals().pop('AS91B_COMPONENT_ONLY', False))
 AS91B_LOD_DIST_M = (30.0, 80.0)
 AS91B_FBX = {0: os.path.join(R3_SRC, 'SM_AirshipR3_HullDetail.fbx'), 1: os.path.join(R3_SRC, 'SM_AirshipR3_HullDetail_LOD1.fbx'),
              2: os.path.join(R3_SRC, 'SM_AirshipR3_HullDetail_LOD2.fbx')}
@@ -253,7 +261,8 @@ def as91b_component(eal, sm):
     comp.set_editor_property('static_mesh', sm)
     for k, v in (('relative_location', unreal.Vector(0.0, 0.0, 0.0)), ('relative_rotation', unreal.Rotator(0.0, 0.0, 0.0)),
                  ('relative_scale3d', unreal.Vector(1.0, 1.0, 1.0)), ('generate_overlap_events', False),
-                 ('can_ever_affect_navigation', False), ('cast_shadow', True)):
+                 ('can_ever_affect_navigation', False), ('cast_shadow', True),
+                 ('affect_distance_field_lighting', bool(AS91B_AFFECT_DF))):
         r3_setp(AS91B_R, comp, k, v, critical=k.startswith('relative'))
     try:
         comp.set_collision_profile_name('NoCollision')
@@ -292,13 +301,16 @@ def as91b_check_component(eal):
     info = {'static_mesh': r3_pkg(r3_getp(comp, 'static_mesh')), 'collision_profile': str(comp.get_collision_profile_name()),
             'collision_enabled': str(comp.get_collision_enabled()), 'overlaps': r3_getp(comp, 'generate_overlap_events'),
             'nav': r3_getp(comp, 'can_ever_affect_navigation'), 'cast_shadow': r3_getp(comp, 'cast_shadow'),
+            'affect_distance_field_lighting': r3_getp(comp, 'affect_distance_field_lighting'),
             'attached_to_mesh': bool(mesh_h is not None and lib.is_attached_to(found[1], mesh_h)),
             'relative': [str(r3_getp(comp, 'relative_location')), str(r3_getp(comp, 'relative_rotation')), str(r3_getp(comp, 'relative_scale3d'))]}
     AS91B_R['data']['component'] = info
     rl, rr, rs = r3_getp(comp, 'relative_location'), r3_getp(comp, 'relative_rotation'), r3_getp(comp, 'relative_scale3d')
     ident = rl.length() < 0.01 and abs(rr.pitch) + abs(rr.yaw) + abs(rr.roll) < 0.01 and abs(rs.x - 1) + abs(rs.y - 1) + abs(rs.z - 1) < 1e-4
     ok = info['static_mesh'] == R3_HD and 'NO_COLLISION' in info['collision_enabled'].upper().replace(' ', '_') and \
-        info['attached_to_mesh'] and ident and not info['overlaps'] and not info['nav']
+        info['attached_to_mesh'] and ident and not info['overlaps'] and not info['nav'] and \
+        bool(info['affect_distance_field_lighting']) == bool(AS91B_AFFECT_DF)
+    AS91B_R['data']['affect_df'] = bool(AS91B_AFFECT_DF)
     _o('PASS' if ok else 'FAIL', 'BP_AirshipPawn.%s %s' % (AS91B_COMP, info))
     # the Hull bone is where the component sits
     sk = eal.load_asset(R3_SK)
@@ -328,10 +340,17 @@ def as91b_run():
             _o('FAIL', '%s missing (run as_90 / as_91 first)' % p)
             return
     talal0 = r3_talal_state()
-    r3_close_editors([R3_HD, R3_BP])
-    if r3_backup(AS91B_R, [R3_HD, R3_BP], 'as_91b') is None:
+    ours = [R3_BP] if AS91B_COMPONENT_ONLY else [R3_HD, R3_BP]
+    r3_close_editors(ours)
+    if r3_backup(AS91B_R, ours, 'as_91b') is None:
         return
-    sm = as91b_mesh(eal, inp)
+    if AS91B_COMPONENT_ONLY:
+        sm = eal.load_asset(R3_HD)
+        _o('PASS' if isinstance(sm, unreal.StaticMesh) else 'FAIL', 'AS91B_COMPONENT_ONLY: %s kept as it is (no re-import)' % R3_HD)
+        if not isinstance(sm, unreal.StaticMesh):
+            return
+    else:
+        sm = as91b_mesh(eal, inp)
     if sm is None:
         return
     if AS91B_R['counts'].get('FAIL'):
@@ -344,7 +363,7 @@ def as91b_run():
     if AS91B_R['counts'].get('FAIL'):
         _o('WARN', '%d FAIL: NOT saved (restart the editor before a re-run)' % AS91B_R['counts']['FAIL'])
         return
-    r3_save(AS91B_R, [R3_HD, R3_BP])
+    r3_save(AS91B_R, ours)
     r3_check_talal(AS91B_R, talal0)
     _o('INFO', 'NEXT: as_91c_r3_turrets.py, then as_92_r3_pa_stairs.py')
 
@@ -354,3 +373,5 @@ try:
 except Exception:  # noqa: BLE001
     _o('FAIL', 'as_91b crashed: %s' % traceback.format_exc())
 r3_finish(AS91B_R)
+for _k in ('AS91B_NANITE', 'AS91B_AFFECT_DF', 'AS91B_COMPONENT_ONLY'):    # the inbox namespace lives for the session
+    globals().pop(_k, None)
