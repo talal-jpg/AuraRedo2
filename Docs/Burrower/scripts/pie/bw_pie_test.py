@@ -49,10 +49,17 @@
 # braked, left with Aura.Airship.Exit: q_orbit_ship), 'bridges' (a server Burrower teleported across a wooden and a stone
 # AMyHexBridge: s_bridge_collapse). Reads the server Burrower's OrbitMode / OrbitCentre / OrbitRadius / OrbitDirection
 # (fixed interface 2026-11-28); a build without them gives WARN, never a crash. README.md "Orbit variant".
+# 2026-11-29 (checks that can fail): circle windows start once the distance has settled and judge mean d/R and its
+# p5..p95 spread; the ring counts only this Burrower's cuts after the settle, with >= 180 deg coverage; the driven ship
+# is two judged windows (Galleon SLOW ~14 m/s and FULL ~48 m/s, band vs the moving hull); the client bridge copy is
+# judged on its own ISM removals (not the server's destroy); a stone bridge touched from below through the rock layers;
+# a forced planner batch (ExtendPath) for the no-rebuild check, judged per end edge (no batch: WARN "not exercised");
+# server Burrowers keep their class-default VisibilityBasedAnimTickOption (the harness forces it on the client copies
+# only) and the run records whether the C++ switches it near bridges / while circling; BridgeCheckLastMs / MaxMs / Count.
 # BW_CONFIG_OVERRIDE (optional global, popped): a dict merged over the config (the orbit wrapper's solo run).
-import json, os, time, math, traceback, glob, shutil
+import json, os, time, math, traceback, glob, shutil, re
 
-BW_SCRIPT_VERSION = 'bw_pie_test 2026-11-28'
+BW_SCRIPT_VERSION = 'bw_pie_test 2026-11-29'
 BW_DEFAULT_CONFIG = '/mnt/new_partition/UnrealProjects/_BurrowerWork/Docs/Burrower/scripts/pie/bw_pie_config.json'
 
 # Defaults; the config JSON is merged over this (so it may be partial). README.md documents every key.
@@ -139,23 +146,52 @@ BW_DEFAULTS = {
     'orbit': {'enabled': False, 'parts': ['player', 'ship', 'bridges'], 'debug_orbit': 1, 'dt': 0.1, 'approach_s': 12.0,
               # p: players hover still over a tile; r: they fly off along the lane
               'capture_timeout_s': 15.0, 'settle_s': 4.0, 'measure_min_s': 8.0, 'measure_max_s': 26.0, 'full_deg': 360.0,
-              'phase_max_s': 50.0, 'min_progress_deg': 300.0, 'band_frac': 0.25, 'band_outlier_frac': 0.05,
+              'phase_max_s': 60.0, 'min_progress_deg': 300.0, 'band_frac': 0.25, 'band_outlier_frac': 0.05,
               'mode_frac_min': 0.9, 'radius_tol_frac': 0.05, 'z_tol_mean_cm': 150.0, 'z_tol_p95_cm': 300.0,
               'centre_tol_cm': 400.0, 'client_band_frac_min': 0.9, 'ring_min_tiles': 1, 'ring_pad_cm': 250.0,
               'leave_speed': 2500.0, 'leave_s': 8.0, 'leave_max_s': 5.0, 'chase_cos_min': 0.5, 'chase_speed_frac': 0.7,
+              # every circle window (p, q): measured from settle_s after the capture once the distance stayed inside
+              # R x (1 -+ settle_band_frac) for settle_hold_s (at the latest settle_max_s after the capture: 'settled'
+              # false); judged: |mean(d) / R - 1| <= radius_mean_tol, p95 - p5 of d / R <= radius_spread_max
+              'settle_band_frac': 0.15, 'settle_hold_s': 2.0, 'settle_max_s': 14.0,
+              'radius_mean_tol': 0.08, 'radius_spread_max': 0.10,
+              # p's ring: only this Burrower's cuts after the settle, covering >= ring_cover_min_deg round the centre
+              'ring_cover_min_deg': 180.0,
               # q: an airship (placed, else ship_spawn_cmd) boarded by ship_board_index, parked, driven, braked, left
               'ship_use_placed': True, 'ship_spawn_cmd': 'Aura.Airship.Spawn', 'ship_board_index': 0, 'ship_board_wait_s': 3.0,
               'ship_capture_timeout_s': 25.0, 'ship_settle_s': 4.0, 'ship_measure_s': 10.0, 'ship_min_progress_deg': 90.0,
-              'ship_centre_tol_cm': 500.0, 'ship_radius_tol_frac': 0.15, 'ship_phase_max_s': 45.0,
-              'ship_drive_s': 6.0, 'ship_drive_throttle': 0.35, 'ship_drive_mode_frac_min': 0.5, 'ship_brake_s': 3.0,
+              'ship_centre_tol_cm': 500.0, 'ship_radius_tol_frac': 0.15, 'ship_phase_max_s': 55.0,
+              # the drives: judged circle windows round the moving hull (DebugSetInput; Galleon holds the ordered speed:
+              # throttle 0.34 = SLOW 14 m/s, 1 = FULL 48 m/s; pf_throttle if the scheme cannot be switched). A drive whose
+              # ship stays under ship_drive_speed_frac_min x speed_ms is a WARN with its would-be verdict.
+              'ship_drive_scheme': 'GALLEON',
+              'ship_drives': [{'label': 'drive_slow', 'speed_ms': 14.0, 'throttle': 0.34, 'pf_throttle': 0.3, 'settle_s': 3.0, 'measure_s': 12.0},
+                              {'label': 'drive_fast', 'speed_ms': 48.0, 'throttle': 1.0, 'pf_throttle': 1.0, 'settle_s': 5.0, 'measure_s': 12.0}],
+              'ship_drive_min_progress_deg': 100.0, 'ship_drive_speed_frac_min': 0.6, 'ship_drive_settle_max_s': 10.0,
+              'ship_drive_capture_slack_s': 3.0, 'ship_brake_s': 4.0,
               'ship_rider': True, 'ship_exit_wait_s': 4.0, 'ship_rider_settle_s': 3.0, 'ship_rider_measure_s': 8.0,
               'ship_rider_zone_cm': 400.0,
-              # s: a server Burrower teleported across one bridge of each kind
-              'bridge_kinds': ['wood', 'stone'], 'bridge_place': 'across', 'bridge_body_dz': 30.0, 'bridge_snap_cm': 300.0,
+              # server Burrowers keep their class-default VisibilityBasedAnimTickOption (force_refresh_bones only on the
+              # client copies): the bridge touch then uses the server's own pose, as in the game
+              'server_default_tick': True,
+              # s: a server Burrower teleported onto one bridge of each kind ('stone_below': under a stone deck, through
+              # its NoCollision rock layers, bridge_below_* deep, clear of the walk colliders)
+              'bridge_kinds': ['wood', 'stone', 'stone_below'], 'bridge_place': 'across', 'bridge_body_dz': 30.0, 'bridge_snap_cm': 300.0,
               'bridge_min_len_cm': 600.0, 'bridge_clear_cm': 6000.0, 'bridge_min_jump_cm': 2500.0, 'bridge_match_cm': 300.0,
               'bridge_start_s': 2.0, 'bridge_client_extra_s': 1.0, 'bridge_gone_margin_s': 1.0, 'bridge_observe_max_s': 8.0,
               'bridge_watch_s': 10.0, 'bridge_end_frac': 0.25, 'bridge_touch_frac': 0.15, 'bridge_end_gone_frac': 0.9,
-              'bridge_order_tol_s': 0.05, 'bridge_order_min_spread_s': 0.1, 'bridge_max_read': 6000},
+              'bridge_order_tol_s': 0.05, 'bridge_order_min_spread_s': 0.1, 'bridge_max_read': 6000,
+              'bridge_front_cm': 30000.0, 'bridge_client_own_min_frac': 0.5, 'bridge_edge_tol_cm': 60.0,
+              'bridge_below_depth_cm': 600.0, 'bridge_below_min_cm': 300.0, 'bridge_below_max_cm': 1000.0,
+              'bridge_below_walk_margin_cm': 100.0, 'bridge_below_search_cm': 1200.0, 'bridge_pose_track_s': 2.0,
+              # the no-rebuild check needs a planner batch after the collapse: 'extend' = AMyHexPathSpawner::ExtendPath on
+              # the lane whose end is nearest the tested bridges, 'fly' = the steered players fly their lane until a path
+              # grows (then ExtendPath if bridge_rebuild_extend_fallback), None = no forcing (WARN "not exercised")
+              'bridge_rebuild': 'extend', 'bridge_rebuild_fly_speed': 2500.0, 'bridge_rebuild_fly_max_s': 15.0,
+              'bridge_rebuild_extend_fallback': True, 'bridge_rebuild_wait_s': 25.0, 'bridge_rebuild_after_s': 3.0,
+              'bridge_rebuild_near_gap_cm': 15000.0,
+              # BridgeCheckLastMs (whole bridge pass incl. the geometric part): WARN above this p95 (None: report only)
+              'bridge_check_warn_ms': 2.0},
 }
 
 BW_CHECK_ORDER = ['setup', 'a_spawn', 'b_follow', 'c_wave', 'd_rotor', 'e_tiles', 'f_pipes', 'g_damage', 'h_death',
@@ -198,8 +234,20 @@ BW_ORBIT_CHECKS = {'player': ['p_orbit_player', 'r_orbit_leave'], 'ship': ['q_or
 BW_ORBIT_PHASES = {'orbit_approach': 'ph_orbit_approach', 'orbit': 'ph_orbit', 'orbit_leave': 'ph_orbit_leave',
                    'ship_spawn': 'ph_ship_spawn', 'ship_pilot': 'ph_ship_pilot', 'ship_drive': 'ph_ship_drive',
                    'ship_brake': 'ph_ship_brake', 'ship_exit': 'ph_ship_exit', 'ship_rider': 'ph_ship_rider',
-                   'bridge_wood': 'ph_bridge', 'bridge_stone': 'ph_bridge', 'bridge_watch': 'ph_bridge_watch'}
+                   'bridge_wood': 'ph_bridge', 'bridge_stone': 'ph_bridge', 'bridge_stone_below': 'ph_bridge',
+                   'bridge_rebuild': 'ph_bridge_rebuild', 'bridge_watch': 'ph_bridge_watch'}
+# every drive of orbit.ship_drives runs as phase 'ship_<label>' (e.g. ship_drive_slow) through ph_ship_drive
+BW_ORBIT_PHASE_PREFIXES = (('ship_drive', 'ph_ship_drive'),)
 BW_ORBIT_TILE_PHASES = ('orbit_approach', 'orbit', 'orbit_leave')
+# ABurrowerCharacter bridge-check timing (fixed interface 2026-11-29, Transient VisibleInstanceOnly BlueprintReadOnly,
+# server): the whole bridge-touch pass incl. the geometric part
+BW_BRIDGE_COST = {'last_ms': ['bridge_check_last_ms', 'BridgeCheckLastMs'], 'max_ms': ['bridge_check_max_ms', 'BridgeCheckMaxMs'],
+                  'count': ['bridge_check_count', 'BridgeCheckCount']}
+BW_REFRESH_BONES = 'ALWAYS_TICK_POSE_AND_REFRESH_BONES'
+BW_PATH_SPAWNER_CLASS = '/Script/Aura.MyHexPathSpawner'
+# 'Bridged N new platforms (T total), burst B (+R re-planned), ... | ... route R rescue S | kept K, spawned S, destroyed D/V'
+BW_BATCH_RE = re.compile(r'Bridged (\d+) new platforms \((\d+) total\), burst (\d+) \(\+(\d+) re-planned\).*?route (\d+) bypass (\d+) '
+                         r'branch (\d+) fallback (\d+) rescue (\d+) \| kept (\d+), spawned (\d+), destroyed (\d+)/(\d+)')
 # Server orbit state (fixed interface 2026-11-28: VisibleInstanceOnly BlueprintReadOnly Transient, read with
 # get_editor_property): OrbitMode uint8 0 none / 1 player / 2 ship, OrbitCentre, OrbitRadius, OrbitDirection +1/-1.
 BW_ORBIT_STATE = {'mode': ['orbit_mode', 'OrbitMode'], 'centre': ['orbit_centre', 'OrbitCentre', 'orbit_center', 'OrbitCenter'],
@@ -760,6 +808,64 @@ def bw_bridge_order(pieces0, removed, length, s_touch, end_frac, touch_frac, tol
     return out
 
 
+def bw_arc_cover(angles_deg):
+    """Degrees of the circle covered by points at these angles (deg): 360 minus the largest gap between angular
+    neighbours; 0 for fewer than 2 points."""
+    a = sorted(float(x) % 360.0 for x in angles_deg)
+    if len(a) < 2:
+        return 0.0
+    gaps = [a[i + 1] - a[i] for i in range(len(a) - 1)] + [a[0] + 360.0 - a[-1]]
+    return 360.0 - max(gaps)
+
+
+def bw_ratio_stats(d, R):
+    """Distances d over the radius R: mean, p5, p95, spread (p95 - p5), min, max; None without samples or radius."""
+    if not d or not R:
+        return None
+    x = [v / float(R) for v in d]
+    p5, p95 = bw_quantile(x, 0.05), bw_quantile(x, 0.95)
+    return {'mean': sum(x) / len(x), 'p5': p5, 'p95': p95, 'spread': p95 - p5, 'min': min(x), 'max': max(x)}
+
+
+def bw_enum_name(v):
+    """Short name of a UE Python enum value (e.g. 'ALWAYS_TICK_POSE'); None for None."""
+    if v is None:
+        return None
+    n = getattr(v, 'name', None)
+    if isinstance(n, str) and n:
+        return n
+    s = str(v).strip('<>').split(':')[0]
+    return s.split('.')[-1]
+
+
+def bw_edge_hits(ends, old_ends, tol):
+    """End edges of a new bridge that sit on a collapsed bridge's end edges. ends / old_ends: [(platform path, (q, r, s),
+    (x, y, z) = the end's Location, the edge midpoint)]. Same platform + tile + location within tol cm = the same edge
+    ('edge': blocked by NotifyBridgeCollapsing); same platform + tile on another side ('tile': allowed)."""
+    out = []
+    for e in ends or []:
+        for o in old_ends or []:
+            if e[0] is None or e[0] != o[0] or tuple(e[1]) != tuple(o[1]):
+                continue
+            d = bw_len(bw_sub(e[2], o[2])) if (e[2] is not None and o[2] is not None) else None
+            out.append({'kind': 'edge' if (d is not None and d <= tol) else 'tile', 'platform': e[0], 'tile': list(e[1]),
+                        'dist_cm': round(d, 1) if d is not None else None})
+    return out
+
+
+def bw_below_depth(deck_z, walk_bottom, body_top_extra, pad, margin, depth, dmin, dmax):
+    """J2 capsule centre z for the stone-from-below touch: depth cm under the deck point, but its padded top (centre +
+    body_top_extra + pad) at least margin under the lowest walk collider near it (walk_bottom; None = none near), and
+    between dmin and dmax under the deck. Returns (z, None) or (None, why)."""
+    z = deck_z - float(depth)
+    if walk_bottom is not None:
+        z = min(z, walk_bottom - body_top_extra - pad - margin)
+    if z < deck_z - float(dmax):
+        return None, 'the walk colliders reach %.0f cm under the deck point: the body would have to be %.0f cm deep (max %.0f)' % (
+            deck_z - (walk_bottom if walk_bottom is not None else deck_z), deck_z - z, float(dmax))
+    return min(z, deck_z - float(dmin)), None
+
+
 # =====================================================================================================================
 # Unreal helpers
 # =====================================================================================================================
@@ -1119,6 +1225,8 @@ class BwRun(object):
         self.P = {}
         self.Q = {}
         self.SB = {}
+        self.batches = []          # orbit variant: UMyHexBridgeSubsystem batch log lines ('Bridged N new platforms ...')
+        self.bcost_names = None    # BW_BRIDGE_COST key -> resolved property name or False
         self.R['check_order'] = self.check_order
         self.fly_speed = {}        # pawn path -> max_fly_speed set by ensure_flying
         self.pf_names = None       # BW_PF_PROPS key -> resolved property name or False (missing), resolved once
@@ -1501,6 +1609,8 @@ class BwRun(object):
                 rs['airship_input_cleared'] = True
             except Exception:
                 pass
+        if self.orbit_on and self.Q.get('scheme_set'):
+            rs['airship_scheme_restored'] = self.ship_scheme_restore()
         try:
             if self.orig.get('settings'):
                 rs['settings'] = bw_restore_settings(bw_settings_cdo(), self.orig['settings'])
@@ -1634,6 +1744,25 @@ class BwRun(object):
             self.err('log_read')
             return
         L = self.R['log_scan']
+        if self.orbit_on:
+            # planner batches (server only; stamped with the game time of this scan, up to log_scan_wall_s late) and the
+            # Burrower's touch lines, for s
+            for ln in text.splitlines():
+                if 'LogHexBridgeSubsystem' in ln and 'Bridged' in ln:
+                    m = BW_BATCH_RE.search(ln)
+                    b = {'t_scan': round(self.now, 2), 'phase': self.phase, 'line': ln[:400]}
+                    if m:
+                        v = [int(x) for x in m.groups()]
+                        b.update({'new': v[0], 'total': v[1], 'burst': v[2], 'replanned': v[3], 'route': v[4], 'bypass': v[5],
+                                  'branch': v[6], 'fallback': v[7], 'rescue': v[8], 'kept': v[9], 'spawned': v[10],
+                                  'destroyed_replan': v[11], 'destroyed_revalidate': v[12]})
+                    if len(self.batches) < 200:
+                        self.batches.append(b)
+                elif 'the whole bridge collapses' in ln and 'touched' in ln:
+                    e = L.setdefault('bridge_touch', {'count': 0, 'lines': []})
+                    e['count'] += 1
+                    if len(e['lines']) < 20:
+                        e['lines'].append(ln[:300])
         pats = {'user_play': 'Repeating last play command', 'burrower_spawn': 'LogBurrowerSpawn', 'burrower': 'LogBurrower:',
                 'hit_actor': 'HitActor:', 'bridged': 'Bridged', 'no_playerstart': 'NO PLAYERSTART', 'ensure': 'Ensure condition failed',
                 'assert': 'Assertion failed', 'control_rig': 'LogControlRig', 'error': 'Error:', 'python_error': 'LogPython: Error',
@@ -1722,9 +1851,15 @@ class BwRun(object):
         try:
             mesh = bw_get(b, 'mesh')
             rec['mesh'] = mesh
-            if self.cfg['force_refresh_bones'] and mesh is not None:
+            # orbit variant: the server copies keep the class default (the C++ decides when the server refreshes bones)
+            keep = self.orbit_on and role == 'server' and bool(self.O.get('server_default_tick'))
+            if keep and mesh is not None:
+                rec['tick_option_before'] = bw_enum_name(bw_get(mesh, 'visibility_based_anim_tick_option'))
+                rec['tick_forced'] = False
+            elif self.cfg['force_refresh_bones'] and mesh is not None:
                 rec['tick_option_before'] = str(bw_get(mesh, 'visibility_based_anim_tick_option'))
                 bw_set(mesh, 'visibility_based_anim_tick_option', unreal.VisibilityBasedAnimTickOption.ALWAYS_TICK_POSE_AND_REFRESH_BONES)
+                rec['tick_forced'] = True
         except Exception:
             self.err('register_mesh')
         try:
@@ -2009,9 +2144,11 @@ class BwRun(object):
 
     def step_phase(self):
         ph = self.phase
-        if self.orbit_on and ph in BW_ORBIT_PHASES:
-            getattr(self, BW_ORBIT_PHASES[ph])()
-            return
+        if self.orbit_on:
+            fn = BW_ORBIT_PHASES.get(ph) or next((f for p, f in BW_ORBIT_PHASE_PREFIXES if ph.startswith(p)), None)
+            if fn:
+                getattr(self, fn)()
+                return
         if ph == 'wait_pawns':
             self.ph_wait_pawns()
         elif ph == 'warmup':
@@ -2483,7 +2620,8 @@ class BwRun(object):
             if rb is None:
                 continue
             try:
-                h.append((self.now, bw_vec(rb.get_world_location()), rec['rotor_extent']))
+                # (time, box centre, extent, which Burrower: p's ring counts only its own cuts)
+                h.append((self.now, bw_vec(rb.get_world_location()), rec['rotor_extent'], rec['key']))
             except Exception:
                 continue
         while h and h[0][0] < self.now - 3.0:
@@ -2503,7 +2641,7 @@ class BwRun(object):
                 o, e = p.get_actor_bounds(False)
                 o = bw_vec(o)
                 e = bw_vec(e)
-                near = any(bw_len2d(bw_sub(c, o)) - math.hypot(e[0], e[1]) < rad for t, c, ex in rot[-6:])
+                near = any(bw_len2d(bw_sub(c, o)) - math.hypot(e[0], e[1]) < rad for t, c, ex, _k in rot[-6:])
                 if not near:
                     continue
                 ism = bw_get(p, 'hex_pillars_ism')
@@ -2534,12 +2672,12 @@ class BwRun(object):
                 for k in gone:
                     pos = r['tiles'][k]
                     best = None
-                    for t, c, ex in rot:
+                    for t, c, ex, bkey in rot:
                         if t < r['last_t'] - 0.2:
                             continue
                         d = bw_len2d(bw_sub(pos, c))
                         if best is None or d < best[0]:
-                            best = (d, c, ex)
+                            best = (d, c, ex, bkey)
                     cls = 'other'
                     thr = None
                     if best is not None:
@@ -2547,8 +2685,11 @@ class BwRun(object):
                         thr = math.hypot(ex[0], ex[1]) + 1.2 * r['hex_r'] + self.TH['tile_cut_extra_cm']
                         if best[0] <= thr and best[1][2] - ex[2] <= pos[2] + 50.0:
                             cls = 'rotor'
-                    r['removed'].append({'t': round(self.now, 2), 'key': list(k), 'pos': bw_r(pos), 'cls': cls,
-                                         'rotor_d': bw_r(best[0]) if best else None, 'thr': bw_r(thr), 'rotor_z': bw_r(best[1][2]) if best else None})
+                    x = {'t': round(self.now, 2), 'key': list(k), 'pos': bw_r(pos), 'cls': cls,
+                         'rotor_d': bw_r(best[0]) if best else None, 'thr': bw_r(thr), 'rotor_z': bw_r(best[1][2]) if best else None}
+                    if self.orbit_on:
+                        x['rotor_by'] = best[3] if (best is not None and cls == 'rotor') else None
+                    r['removed'].append(x)
                 r['tiles'] = tiles
                 r['count'] = len(tiles)
                 r['last_t'] = self.now
@@ -2755,6 +2896,8 @@ class BwRun(object):
     def wanted_fly_speed(self):
         if self.orbit_on and self.phase == 'orbit_leave':
             return float(self.O.get('leave_speed') or self.M['speed'])
+        if self.orbit_on and self.rebuild_flying():
+            return float(self.O.get('bridge_rebuild_fly_speed') or self.M['speed'])
         return self.weave_max_speed() if self.weave_on() else float(self.M['speed'])
 
     def weave_velocity(self, role, pid, loc):
@@ -2828,6 +2971,8 @@ class BwRun(object):
         ph = self.phase
         if self.orbit_on:
             mode = {'orbit_approach': 'lane', 'orbit_leave': 'lane', 'orbit': 'hover'}.get(ph, 'hold')
+            if self.rebuild_flying():
+                mode = 'lane'       # s: bridge_rebuild 'fly' until a path grows
         elif ph == 'follow':
             mode = 'lane'
         elif ph in ('cut', 'cut_settle', 'damage', 'kill', 'respawn', 'respawned'):
@@ -4160,6 +4305,11 @@ class BwRun(object):
                 self.bridge_tick()
             except Exception:
                 self.err('bridge_tick')
+            if self.due('bridge_cost', 1.0):
+                try:
+                    self.bridge_cost_sample()
+                except Exception:
+                    self.err('bridge_cost')
         # health (g)
         if ph == 'damage' and self.due('health', self.S['health_dt']):
             row = {'t': round(self.pt(), 2)}
@@ -4401,10 +4551,11 @@ class BwRun(object):
     #  'player':  the players fly their lane for approach_s, then hover still over a tile (choose_hover_points): p;
     #             then they fly off along the lane at leave_speed: r.
     #  'ship':    an AAirshipPawn (a free placed one, else ship_spawn_cmd in the server world) is boarded by the player
-    #             controller ship_board_index (Aura.Airship.Board), parked (q pilot), driven ship_drive_s at
-    #             ship_drive_throttle (AAirshipPawn::DebugSetInput), braked, left with Aura.Airship.Exit (the pilot
-    #             then stands on the deck: q rider).
-    #  'bridges': a server Burrower is teleported across one wooden and one stone AMyHexBridge: s.
+    #             controller ship_board_index (Aura.Airship.Board), parked (q pilot), driven per ship_drives (Galleon
+    #             orders through AAirshipPawn::DebugSetInput: judged circle windows round the moving hull), braked,
+    #             left with Aura.Airship.Exit (the pilot then stands on the deck: q rider).
+    #  'bridges': a server Burrower is teleported onto one wooden and one stone AMyHexBridge and under a second stone
+    #             one (through its rock layers), then a planner batch is forced (ExtendPath) and watched: s.
     # The orbit state is read from the server Burrower (OrbitMode etc., not replicated); a build without it: WARN.
 
     def orbit_preflight(self, note, use_cls):
@@ -4428,6 +4579,15 @@ class BwRun(object):
                 bad = sorted(k for k, v in have.items() if not v)
                 note('PASS' if not bad and not miss else 'WARN', 'BP_Burrower orbit / bridge properties: state %s, settings %s%s' % (
                     have, json.dumps(vals, default=str), (' MISSING state %s settings %s (old build?): p, q, r, s report WARN for those parts' % (bad, miss)) if (bad or miss) else ''))
+                # the bridge-check timing (2026-11-29) and the mesh's class-default tick option (kept on the server copies)
+                cost = dict((k, next((n for n in cands if bw_get(bcdo, n) is not None), None)) for k, cands in BW_BRIDGE_COST.items())
+                tick = bw_enum_name(bw_get(bw_get(bcdo, 'mesh'), 'visibility_based_anim_tick_option'))
+                self.R['orbit_bp'].update({'bridge_cost_props': cost, 'mesh_tick_option_default': tick,
+                                           'refresh_bones_on_server': bw_get(bcdo, 'refresh_bones_on_server')})
+                note('PASS' if all(cost.values()) else 'WARN', 'BP_Burrower bridge-check timing properties %s%s; mesh VisibilityBasedAnimTickOption default %s, '
+                     'bRefreshBonesOnServer %s (server copies keep it: orbit.server_default_tick %s)' % (
+                         cost, '' if all(cost.values()) else ' (old build: the bridge pass cost is not reported)', tick,
+                         bw_get(bcdo, 'refresh_bones_on_server'), self.O.get('server_default_tick')))
         except Exception as e:
             note('WARN', 'could not read the orbit properties on the BP_Burrower CDO: %r' % e)
         bc = bw_load_cls('MyHexBridge', BW_BRIDGE_CLASS)
@@ -4436,10 +4596,16 @@ class BwRun(object):
         note('PASS' if bc and all(fns.values()) else 'WARN', 'AMyHexBridge %s, functions %s%s' % (
             'found' if bc else 'MISSING', fns, '' if bc and all(fns.values()) else ' (old build: s reports WARN)'))
         ac = bw_load_cls('AirshipPawn', BW_AIRSHIP_CLASS)
-        afn = dict((n, bw_has(ac, n)) for n in ('get_pilot', 'has_pilot', 'is_airship_dead', 'debug_set_input', 'debug_clear_input'))
+        afn = dict((n, bw_has(ac, n)) for n in ('get_pilot', 'has_pilot', 'is_airship_dead', 'debug_set_input', 'debug_clear_input',
+                                                'set_control_scheme', 'get_control_scheme'))
+        afn['AirshipControlScheme'] = getattr(unreal, 'AirshipControlScheme', None) is not None
         self.R['orbit_airship_api'] = afn
         note('PASS' if ac and all(afn.values()) else 'WARN', 'AAirshipPawn %s, functions %s%s' % (
             'found' if ac else 'MISSING', afn, '' if ac else ' (q reports WARN: no airship case)'))
+        pc = bw_load_cls('MyHexPathSpawner', BW_PATH_SPAWNER_CLASS)
+        self.R['orbit_path_api'] = {'class': bool(pc), 'extend_path': bw_has(pc, 'extend_path'), 'get_path_spline': bw_has(pc, 'get_path_spline')}
+        note('PASS' if pc and bw_has(pc, 'extend_path') else 'WARN', 'AMyHexPathSpawner %s, extend_path %s (s forces a planner batch with it: orbit.bridge_rebuild %s)' % (
+            'found' if pc else 'MISSING', bw_has(pc, 'extend_path'), self.O.get('bridge_rebuild')))
 
     def orbit_debug(self, on):
         """Aura.Burrower.DebugOrbit orbit.debug_orbit during the orbit parts, the original value after (None: untouched)."""
@@ -4539,13 +4705,32 @@ class BwRun(object):
         return c
 
     def ow_start(self, label, kind, expect, pids, par):
-        """A sampling window: kind 'orbit' (capture -> settle -> measure, for p and q) or 'track' (every sample, r and
-        the ship drive). pids: only the Burrowers whose TargetPlayer belongs to these players (None = all)."""
+        """A sampling window: kind 'orbit' (capture -> settle -> measure, for p and q) or 'track' (every sample, r).
+        pids: only the Burrowers whose TargetPlayer belongs to these players (None = all). par: settle_s (minimum after
+        the capture), min_s / max_s (measure), full_deg, capture_timeout_s, and settle_band_frac / settle_hold_s /
+        settle_max_s (the measure starts once the distance stayed inside R x (1 -+ settle_band_frac) for settle_hold_s,
+        at the latest settle_max_s after the capture). W['centre'] 'hull': distances and angles round the hull's bounds
+        centre at that sample (the moving ship) instead of OrbitCentre."""
         self.ow = {'label': label, 'kind': kind, 'expect': expect, 'pids': set(pids) if pids is not None else None,
-                   't0': self.now, 'recs': {}, 'par': par, 'closed': False, 'ship': None, 'rider': None, 'ring': False}
+                   't0': self.now, 'recs': {}, 'par': par, 'closed': False, 'ship': None, 'rider': None, 'ring': False,
+                   'centre': None}
         self.next['orbit'] = -1e9
         self.event('orbit_window', label=label, window_kind=kind, expect=expect, pids=sorted(pids) if pids is not None else None)
         return self.ow
+
+    def settle_pars(self, settle_s, settle_max_s=None):
+        """The adaptive settle of a circle window (orbit.settle_band_frac / settle_hold_s / settle_max_s)."""
+        O = self.O
+        return {'settle_s': float(settle_s), 'settle_band_frac': O.get('settle_band_frac'),
+                'settle_hold_s': float(O.get('settle_hold_s') or 0.0),
+                'settle_max_s': max(float(settle_s), float(settle_max_s if settle_max_s is not None else (O.get('settle_max_s') or settle_s)))}
+
+    def tick_state(self, rec):
+        """(VisibilityBasedAnimTickOption short name, WasRecentlyRendered) of a Burrower's mesh."""
+        m = rec.get('mesh')
+        if m is None:
+            return None, None
+        return bw_enum_name(bw_get(m, 'visibility_based_anim_tick_option')), bw_call(m, 'was_recently_rendered', 0.2)
 
     def orbit_sample(self):
         W = self.ow
@@ -4572,11 +4757,14 @@ class BwRun(object):
                 st = W['recs'][key] = {'name': rec['name'], 'key': key, 'pid': pid, 'cap_t': None, 'ws': None, 'we': None,
                                        'done': False, 'no_capture': False, 'win': [], 'client': [], 'series': [], 'prog': 0.0,
                                        'prev_a': None, 'cfg': cfgv, 'cfg_missing': rec.get('orbit_cfg_missing'), 'ring0': None,
-                                       'capture_timeout_s': par.get('capture_timeout_s')}
+                                       'capture_timeout_s': par.get('capture_timeout_s'), 'in_since': None, 'settled': None,
+                                       'settle_used_s': None, 'settle_dr': None, 'rotor_extent': rec.get('rotor_extent'),
+                                       'tick_default': rec.get('tick_option_before'), 'tick_forced': rec.get('tick_forced')}
             st['pid'] = pid
             s = {'t': self.now, 'rel': rel, 'mode': self.oprop(b, 'mode'), 'c': self.oprop(b, 'centre'), 'R': self.oprop(b, 'radius'),
                  'dir': self.oprop(b, 'dir'), 'loc': bw_vec(b.get_actor_location()), 'vel': bw_vec(b.get_velocity()),
                  'tgt': None, 'tgt_vel': None, 'tgt_kind': None}
+            s['tick'], s['rendered'] = self.tick_state(rec)
             if bw_valid(tp):
                 try:
                     s['tgt'] = bw_vec(tp.get_actor_location())
@@ -4588,13 +4776,20 @@ class BwRun(object):
                 s['hull'] = geom
             if rider is not None:
                 s['rider'] = self.rider_state(rider, ship)
+            # the judging centre: OrbitCentre (else the target), or the moving hull's centre in a 'hull' window
             c = s['c'] or s['tgt']
+            if W.get('centre') == 'hull' and geom is not None:
+                c = geom['c']
+            s['cj'] = c
+            Rn = s['R']
+            if not Rn:
+                Rn = (geom['half'] + float(st['cfg'].get('ship_margin') or 1500.0)) if (W['expect'] == 2 and geom) else float(st['cfg'].get('radius_player') or 2500.0)
             if pid is not None and c is not None:
-                self.orbit_last[pid] = (c, s['R'] or float(st['cfg'].get('radius_player') or 2500.0))
+                self.orbit_last[pid] = (c, Rn)
             if len(st['series']) < 600 and (not st['series'] or rel - st['series'][-1][0] >= 0.5):
-                # [s in window, mode, horizontal distance to the centre, z - target z, OrbitRadius]
+                # [s in window, mode, horizontal distance to the centre, z - target z, OrbitRadius, tick option]
                 st['series'].append([round(rel, 1), s['mode'], round(bw_dist_h(s['loc'], c), 0) if c else None,
-                                     round(s['loc'][2] - s['tgt'][2], 0) if s['tgt'] else None, bw_r(s['R'], 0)])
+                                     round(s['loc'][2] - s['tgt'][2], 0) if s['tgt'] else None, bw_r(s['R'], 0), s['tick']])
             if W['kind'] == 'track':
                 st['win'].append(s)
                 self.orbit_client_sample(st, s, pid, cl, c)
@@ -4606,14 +4801,34 @@ class BwRun(object):
                 self.event('orbit_capture', label=W['label'], burrower=rec['name'], pid=pid, after_s=round(rel, 2),
                            radius=bw_r(s['R']), dist_h=bw_r(bw_dist_h(s['loc'], c)) if c else None)
             if st['ws'] is None:
-                if st['cap_t'] is not None and rel >= st['cap_t'] + float(par['settle_s']):
-                    st['ws'] = rel
-                elif st['cap_t'] is None and rel >= float(par['capture_timeout_s']):
+                dn = (bw_dist_h(s['loc'], c) / Rn) if (c is not None and Rn) else None
+                if st['cap_t'] is not None:
+                    sb = par.get('settle_band_frac')
+                    if dn is not None:
+                        lo_hi = st['settle_dr'] or [dn, dn]
+                        st['settle_dr'] = [min(lo_hi[0], dn), max(lo_hi[1], dn)]
+                    if sb is None:
+                        held = True     # fixed settle
+                    else:
+                        if dn is not None and abs(dn - 1.0) <= float(sb):
+                            if st['in_since'] is None:
+                                st['in_since'] = rel
+                        else:
+                            st['in_since'] = None
+                        held = st['in_since'] is not None and rel - st['in_since'] >= float(par.get('settle_hold_s') or 0.0)
+                    smax = float(par.get('settle_max_s') or par['settle_s'])
+                    if rel >= st['cap_t'] + float(par['settle_s']) and (held or rel >= st['cap_t'] + smax):
+                        st['ws'] = rel
+                        st['settled'] = bool(held)
+                        st['settle_used_s'] = round(rel - st['cap_t'], 2)
+                        self.event('orbit_settled', label=W['label'], burrower=rec['name'], after_capture_s=st['settle_used_s'],
+                                   settled=st['settled'], d_over_R_during_settle=[bw_r(x, 3) for x in (st['settle_dr'] or [])])
+                elif rel >= float(par['capture_timeout_s']):
                     st['ws'] = rel
                     st['no_capture'] = True
                 if st['ws'] is not None and W.get('ring') and c is not None:
                     fdz = float(st['cfg'].get('follow_dz') or -150.0)
-                    st['ring0'] = self.ring_tiles(c, s['R'] or float(st['cfg']['radius_player']), (s['tgt'][2] + fdz) if s['tgt'] else c[2])
+                    st['ring0'] = self.ring_tiles(c, Rn, (s['tgt'][2] + fdz) if s['tgt'] else c[2])
             if st['ws'] is None:
                 continue
             st['win'].append(s)
@@ -4656,9 +4871,10 @@ class BwRun(object):
     def p_hover_begin(self):
         O = self.O
         self.choose_hover_points()
-        W = self.ow_start('player', 'orbit', 1, None, {'settle_s': float(O['settle_s']), 'min_s': float(O['measure_min_s']),
-                                                      'max_s': float(O['measure_max_s']), 'full_deg': float(O['full_deg']),
-                                                      'capture_timeout_s': float(O['capture_timeout_s'])})
+        par = self.settle_pars(O['settle_s'])
+        par.update({'min_s': float(O['measure_min_s']), 'max_s': float(O['measure_max_s']), 'full_deg': float(O['full_deg']),
+                    'capture_timeout_s': float(O['capture_timeout_s'])})
+        W = self.ow_start('player', 'orbit', 1, None, par)
         W['ring'] = True
         self.P['window'] = W
         self.P['hover'] = dict((str(pid), bw_r(pl.get('hover'))) for pid, pl in self.players.items())
@@ -4690,15 +4906,18 @@ class BwRun(object):
             self.orbit_next_part()
 
     def ring_tiles(self, c, R, z_goal):
-        """Tiles of the server platforms under the circle at the start of the window: horizontal distance to the centre
-        within R x (1 -+ band_frac) -+ ring_pad_cm and top between z_goal - 210 and z_goal + 520 (a rotor box at z_goal,
-        about +-155 cm tall, meets a pillar there)."""
+        """Tiles of the server platforms under the circle at the start of the window (after the settle): horizontal
+        distance to the centre within R x (1 -+ band_frac) -+ ring_pad_cm and top between z_goal - 210 and z_goal + 520
+        (a rotor box at z_goal, about +-155 cm tall, meets a pillar there). Their positions (up to 3000) give the
+        coverage the ring could reach (ring_eval)."""
         O = self.O
         band = float(O['band_frac'])
         pad = float(O['ring_pad_cm'])
         lo, hi = max(0.0, R * (1.0 - band) - pad), R * (1.0 + band) + pad
         n = 0
         names = []
+        pts = []
+        hex_r = 0.0
         for key, p in self.platforms_in('server', self.sw).items():
             try:
                 o, e = p.get_actor_bounds(False)
@@ -4708,17 +4927,23 @@ class BwRun(object):
                 tiles = bw_ism_tiles(bw_get(p, 'hex_pillars_ism'))
                 if not tiles:
                     continue
-                k = sum(1 for pos in tiles.values() if lo <= bw_dist_h(pos, c) <= hi and z_goal - 210.0 <= pos[2] <= z_goal + 520.0)
-                if k:
-                    n += k
+                sel = [pos for pos in tiles.values() if lo <= bw_dist_h(pos, c) <= hi and z_goal - 210.0 <= pos[2] <= z_goal + 520.0]
+                if sel:
+                    n += len(sel)
                     names.append(p.get_name())
+                    pts += [[round(x[0]), round(x[1])] for x in sel[:max(0, 3000 - len(pts))]]
+                    sc = bw_vec(p.get_actor_scale3d())
+                    hex_r = max(hex_r, float(bw_get(p, 'hex_radius', default=100.0) or 100.0) * max(abs(sc[0]), abs(sc[1])))
             except Exception:
                 self.err('ring_tiles')
-        return {'tiles': n, 'platforms': names, 'band_cm': [round(lo), round(hi)], 'z_goal': round(z_goal, 1)}
+        return {'tiles': n, 'platforms': names, 'band_cm': [round(lo), round(hi)], 'z_goal': round(z_goal, 1), 'centre': bw_r(c),
+                'hex_r': round(hex_r, 1) if hex_r else None, 'pts': pts}
 
     def ring_eval(self, st, W):
-        """Rotor cuts (check e's tile tracking, class 'rotor') during the window whose tile lies in the circle's band
-        around the mean centre, and whether each of them is gone on the client too."""
+        """This Burrower's rotor cuts (check e's tile tracking, class 'rotor', nearest rotor box = this one) after the
+        settle (window start st['ws']) up to its end + 0.6 s, whose tile lies in the circle's band round the mean centre;
+        their angular coverage round that centre and the coverage the tiles under the ring at the window start allow
+        (those within the rotor's reach of the flown radius); whether each cut is gone on the client too."""
         O = self.O
         S = st['win']
         cs = [s['c'] or s['tgt'] for s in S if (s['c'] or s['tgt'])]
@@ -4729,18 +4954,38 @@ class BwRun(object):
         band = float(O['band_frac'])
         pad = float(O['ring_pad_cm'])
         lo, hi = max(0.0, R * (1.0 - band) - pad), R * (1.0 + band) + pad
-        t0 = W['t0'] + (st['cap_t'] if st['cap_t'] is not None else 0.0) - 0.6
+        t0 = W['t0'] + (st['ws'] if st['ws'] is not None else 0.0)
         t1 = W['t0'] + (st['we'] if st['we'] is not None else (W.get('closed_t', self.now) - W['t0'])) + 0.6
         cuts = []
         per = {}
+        others = {'before_settle': 0, 'other_burrower': 0, 'outside_band': 0}
         for pkey, pr in self.platforms['server'].items():
             for x in pr.get('removed', []):
-                if x['cls'] != 'rotor' or not (t0 <= x['t'] <= t1):
+                if x['cls'] != 'rotor' or x['t'] > t1:
                     continue
                 d = bw_dist_h(x['pos'], c)
+                if x['t'] < t0:
+                    others['before_settle'] += 1 if lo <= d <= hi and x.get('rotor_by') == st['key'] else 0
+                    continue
+                if x.get('rotor_by') != st['key']:
+                    others['other_burrower'] += 1
+                    continue
                 if lo <= d <= hi:
-                    cuts.append(dict(x, platform=pr['name'], dist_from_centre=round(d)))
+                    cuts.append(dict(x, platform=pr['name'], dist_from_centre=round(d),
+                                     angle_deg=round(math.degrees(math.atan2(x['pos'][1] - c[1], x['pos'][0] - c[0])), 1)))
                     per.setdefault(pkey, []).append(x)
+                else:
+                    others['outside_band'] += 1
+        cover = bw_arc_cover([x['angle_deg'] for x in cuts])
+        # what the tiles under the ring allow: those within the rotor's reach of the radius it actually flew
+        ring0 = st.get('ring0') or {}
+        dm = bw_mean([bw_dist_h(s['loc'], s.get('cj') or s['c'] or s['tgt']) for s in S if (s.get('cj') or s['c'] or s['tgt'])]) or R
+        ex = st.get('rotor_extent') or (106.0, 156.0, 156.0)
+        reach = math.hypot(ex[0], ex[1]) + 1.2 * float(ring0.get('hex_r') or 200.0) + float(self.TH['tile_cut_extra_cm'])
+        c0 = ring0.get('centre') or c
+        avail = [math.degrees(math.atan2(q[1] - c0[1], q[0] - c0[0])) for q in (ring0.get('pts') or [])
+                 if abs(math.hypot(q[0] - c0[0], q[1] - c0[1]) - dm) <= reach]
+        cover_avail = bw_arc_cover(avail)
         standing = []
         checked = 0
         if self.cw is not None and cuts:
@@ -4766,23 +5011,31 @@ class BwRun(object):
                     checked += 1
                     if bw_near_tile(ctiles, x['pos'], 30.0):
                         standing.append([pr['name']] + list(x['key']))
+        u0 = dict((k, v) for k, v in ring0.items() if k != 'pts')
+        u0['pts_kept'] = len(ring0.get('pts') or [])
         return {'centre': bw_r(c), 'radius': bw_r(R), 'band_cm': [round(lo), round(hi)], 'server_ring_cuts': len(cuts),
-                'cuts': cuts[:12], 'platforms': sorted(set(x['platform'] for x in cuts)),
-                'under_ring_at_window_start': st.get('ring0'), 'client_checked': checked,
+                'cuts': cuts[:12], 'platforms': sorted(set(x['platform'] for x in cuts)), 'counted_from_s': bw_r(t0 - W['t0'], 2),
+                'not_counted': others, 'coverage_deg': round(cover, 1), 'coverage_available_deg': round(cover_avail, 1),
+                'available_tiles': len(avail), 'flown_radius_cm': bw_r(dm), 'rotor_reach_cm': bw_r(reach),
+                'under_ring_at_window_start': u0, 'client_checked': checked,
                 'still_standing_on_client': standing[:12], 'n_standing': len(standing)}
 
     def ow_judge(self, st, expect, R_exps, R_tol, min_prog, z_ref, centre_ref, centre_tol, z_check, tag):
         """Common geometry of one window (p, q): OrbitMode == expect in >= mode_frac_min of it; OrbitRadius within
-        R_tol of one of R_exps; horizontal distance Burrower (actor = head) -> OrbitCentre inside R x (1 -+ band_frac)
-        except band_outlier_frac; swept angle >= min_prog; height vs z_ref (judged with z_check); OrbitCentre vs
-        centre_ref median <= centre_tol; the client copy inside the band in >= client_band_frac_min of its samples.
+        R_tol of one of R_exps; horizontal distance d Burrower (actor = head) -> the judging centre (OrbitCentre, or the
+        moving hull's centre in a 'hull' window) inside R x (1 -+ band_frac) except band_outlier_frac, its mean within
+        radius_mean_tol of R and its p5..p95 spread over R <= radius_spread_max; swept angle >= min_prog; height vs
+        z_ref (judged with z_check); OrbitCentre vs centre_ref median <= centre_tol; the client copy inside the band in
+        >= client_band_frac_min of its samples. Also reported: how the window settled, the server mesh's tick option.
         Returns (data, fails, warns)."""
         O = self.O
         S = st['win']
         band = float(O['band_frac'])
         r = {'pid': st['pid'], 'captured_after_s': bw_r(st['cap_t'], 2), 'window_s': [bw_r(st['ws'], 2), bw_r(st['we'], 2)],
+             'settled': st.get('settled'), 'settle_after_capture_s': st.get('settle_used_s'),
+             'd_over_R_during_settle': [bw_r(x, 3) for x in (st.get('settle_dr') or [])],
              'samples': len(S), 'expected_radius_cm': [bw_r(x) for x in R_exps if x], 'settings_missing': st.get('cfg_missing'),
-             'series_cols': ['t_window', 'mode', 'dist_h_to_centre', 'z_minus_target_z', 'OrbitRadius'], 'series': st['series'][:160]}
+             'series_cols': ['t_window', 'mode', 'dist_h_to_centre', 'z_minus_target_z', 'OrbitRadius', 'tick_option'], 'series': st['series'][:160]}
         fails, warns = [], []
         if not S:
             fails.append('%s: no samples in its window (no Burrower alive with that target?)' % tag)
@@ -4801,6 +5054,12 @@ class BwRun(object):
             warns.append('%s: no OrbitMode on the Burrower (old build?): mode not judged' % tag)
         if st.get('no_capture'):
             (fails if have_mode else warns).append('%s: never OrbitMode %d within %.0f s' % (tag, expect, float(st.get('capture_timeout_s') or 0.0)))
+        # the server mesh's VisibilityBasedAnimTickOption while it circled (information: the C++ may switch it)
+        ticks = [s.get('tick') for s in S if s.get('tick')]
+        if ticks:
+            r['tick_option'] = {'class_default': st.get('tick_default'), 'forced_by_harness': st.get('tick_forced'),
+                                'seen': sorted(set(ticks)), 'refresh_bones_frac': round(sum(1 for x in ticks if x == BW_REFRESH_BONES) / float(len(ticks)), 3),
+                                'rendered_frac': round(sum(1 for s in S if s.get('rendered')) / float(len(S)), 3)}
         R_prop = bw_median([s['R'] for s in S if s.get('R')])
         r['orbit_radius_prop'] = bw_r(R_prop)
         R = R_prop or next((x for x in R_exps if x), None)
@@ -4813,9 +5072,11 @@ class BwRun(object):
         if not R:
             fails.append('%s: no radius (no OrbitRadius, no expected one)' % tag)
             return r, fails, warns
-        pairs = [(s, s['c'] or s['tgt']) for s in S]
+        pairs = [(s, s.get('cj') or s['c'] or s['tgt']) for s in S]
         pairs = [(s, c) for s, c in pairs if c is not None]
-        r['centre_from'] = 'OrbitCentre' if any(s.get('c') for s in S) else 'the target location (no OrbitCentre)'
+        hull_c = any(s.get('cj') is not None and s.get('hull') and s.get('cj') == s['hull'].get('c') for s in S)
+        r['centre_from'] = ('the moving hull\'s bounds centre' if hull_c else
+                            ('OrbitCentre' if any(s.get('c') for s in S) else 'the target location (no OrbitCentre)'))
         d = [bw_dist_h(s['loc'], c) for s, c in pairs]
         lo, hi = R * (1.0 - band), R * (1.0 + band)
         n_out = sum(1 for x in d if not lo <= x <= hi)
@@ -4826,6 +5087,20 @@ class BwRun(object):
         elif n_out / float(len(d)) > float(O['band_outlier_frac']):
             fails.append('%s: horizontal distance to the centre %.0f..%.0f cm, %.0f %% of the samples outside %.0f..%.0f (max %.0f %%)' % (
                 tag, min(d), max(d), 100.0 * n_out / len(d), lo, hi, 100.0 * float(O['band_outlier_frac'])))
+        rs = bw_ratio_stats(d, R)
+        if rs:
+            r['d_over_R'] = dict((k, round(v, 3)) for k, v in rs.items())
+            mt, sm = O.get('radius_mean_tol'), O.get('radius_spread_max')
+            if mt is not None and abs(rs['mean'] - 1.0) > float(mt):
+                fails.append('%s: mean distance %.3f x R (R %.0f cm; max %.0f %% off)' % (tag, rs['mean'], R, 100.0 * float(mt)))
+            if sm is not None and rs['spread'] > float(sm):
+                fails.append('%s: d / R p5..p95 %.3f..%.3f, spread %.3f (max %.2f)' % (tag, rs['p5'], rs['p95'], rs['spread'], float(sm)))
+        if hull_c:
+            # the same against OrbitCentre (the C++'s own centre at its tick): a gap here is the frame lag of the hull
+            d2 = [bw_dist_h(s['loc'], s['c']) for s in S if s.get('c')]
+            r2 = bw_ratio_stats(d2, R)
+            if r2:
+                r['d_over_R_vs_orbit_centre'] = dict((k, round(v, 3)) for k, v in r2.items())
         prog = bw_orbit_progress([(s['loc'][0] - c[0], s['loc'][1] - c[1]) for s, c in pairs])
         span = (S[-1]['rel'] - S[0]['rel']) if len(S) > 1 else 0.0
         r.update({'swept_deg': round(prog, 1), 'window_len_s': round(span, 2), 'angular_rate_deg_s': round(prog / span, 2) if span > 0 else None,
@@ -4850,10 +5125,11 @@ class BwRun(object):
                 fails.append('%s: height off the goal by %.0f cm mean / %.0f p95 (max %.0f / %.0f)' % (
                     tag, bw_mean(ab), bw_quantile(ab, 0.95), float(O['z_tol_mean_cm']), float(O['z_tol_p95_cm'])))
         cd = []
-        for s, c in pairs:
+        for s in S:
+            oc = s['c'] or s['tgt']
             cr = centre_ref(s)
-            if cr is not None:
-                cd.append(bw_dist_h(c, cr))
+            if oc is not None and cr is not None:
+                cd.append(bw_dist_h(oc, cr))
         if cd:
             r['centre_vs_ref_median_cm'] = bw_r(bw_median(cd))
             r['centre_vs_ref_max_cm'] = bw_r(max(cd))
@@ -4892,16 +5168,20 @@ class BwRun(object):
 
     def eval_orbit_player(self):
         """p: every server Burrower circles its still player: see ow_judge (mode 1, OrbitRadius = OrbitRadiusPlayer,
-        band, >= min_progress_deg, height = player z + FollowHeightOffset, OrbitCentre at the player) plus the ring of
-        tiles: >= ring_min_tiles rotor cuts in the circle's band (FAIL if there were tiles under it, WARN if none), every
-        one gone on the client."""
+        band, mean d / R and its spread, >= min_progress_deg, height = player z + FollowHeightOffset, OrbitCentre at the
+        player) plus the ring of tiles: >= ring_min_tiles of ITS rotor cuts in the circle's band after the settle (FAIL if
+        there were tiles under it, WARN if none), covering >= ring_cover_min_deg round the centre (FAIL when the tiles
+        under the ring allowed that much, WARN when they did not), every one gone on the client."""
         W = self.P.get('window') or {}
         O = self.O
         res = {'recs': {}, 'hover_points': self.P.get('hover'),
                'thresholds': dict((k, O.get(k)) for k in ('band_frac', 'band_outlier_frac', 'mode_frac_min', 'radius_tol_frac', 'min_progress_deg',
                                                           'z_tol_mean_cm', 'z_tol_p95_cm', 'centre_tol_cm', 'client_band_frac_min',
-                                                          'ring_min_tiles', 'ring_pad_cm', 'settle_s', 'measure_min_s', 'measure_max_s'))}
+                                                          'ring_min_tiles', 'ring_pad_cm', 'ring_cover_min_deg', 'settle_s', 'settle_band_frac',
+                                                          'settle_hold_s', 'settle_max_s', 'radius_mean_tol', 'radius_spread_max',
+                                                          'measure_min_s', 'measure_max_s'))}
         fails, warns, summ = [], [], []
+        cover_min = float(O.get('ring_cover_min_deg') or 0.0)
         for key, st in (W.get('recs') or {}).items():
             cfgv = st['cfg']
             fdz = float(cfgv['follow_dz'])
@@ -4916,20 +5196,34 @@ class BwRun(object):
             ring = self.ring_eval(st, W)
             r['ring'] = ring
             under = (ring.get('under_ring_at_window_start') or {}).get('tiles')
-            if ring.get('server_ring_cuts', 0) < int(O['ring_min_tiles']):
+            n_cut = ring.get('server_ring_cuts', 0)
+            if n_cut < int(O['ring_min_tiles']):
                 if under:
-                    f.append('%s: %d tiles cut in the circle band %s cm although %d tiles were under it' % (tag, ring.get('server_ring_cuts', 0), ring.get('band_cm'), under))
+                    f.append('%s: %d of its tiles cut in the circle band %s cm after the settle although %d tiles were under it' % (
+                        tag, n_cut, ring.get('band_cm'), under))
                 else:
                     w.append('%s: no tile under the circle (band %s cm): ring cut not judged' % (tag, ring.get('band_cm')))
-            elif ring.get('n_standing'):
-                f.append('%s: %d of the ring tiles cut on the server still stand on the client (%s)' % (tag, ring['n_standing'], ring['still_standing_on_client'][:3]))
+            else:
+                if ring.get('n_standing'):
+                    f.append('%s: %d of the ring tiles cut on the server still stand on the client (%s)' % (tag, ring['n_standing'], ring['still_standing_on_client'][:3]))
+                if cover_min > 0.0 and (ring.get('coverage_deg') or 0.0) < cover_min:
+                    if (ring.get('coverage_available_deg') or 0.0) >= cover_min:
+                        f.append('%s: its ring cuts cover %.0f deg round the centre (min %.0f; the tiles under the ring cover %.0f)' % (
+                            tag, ring.get('coverage_deg') or 0.0, cover_min, ring.get('coverage_available_deg') or 0.0))
+                    else:
+                        w.append('%s: ring coverage not judged: its %d cuts cover %.0f deg, the tiles under the ring only %.0f (min %.0f)' % (
+                            tag, n_cut, ring.get('coverage_deg') or 0.0, ring.get('coverage_available_deg') or 0.0, cover_min))
             res['recs'][tag] = r
             fails += f
             warns += w
-            summ.append('%s: mode1 %s, d %s..%s cm (R %s), swept %s deg in %s s, dz %s cm, ring cuts %s (client standing %s)%s' % (
-                tag, r.get('mode_frac'), r.get('dist_h_min'), r.get('dist_h_max'), r.get('orbit_radius_prop') or R_exp, r.get('swept_deg'),
-                r.get('window_len_s'), r.get('dz_mean_abs'), ring.get('server_ring_cuts'), ring.get('n_standing'),
-                (', client in band %s' % r['client']['in_band_frac']) if r.get('client') else ''))
+            dr = r.get('d_over_R') or {}
+            summ.append('%s: mode1 %s, d %s..%s cm (R %s; d/R mean %s, p5..p95 spread %s; settled %s s after capture), swept %s deg in %s s, '
+                        'dz %s cm, ring cuts %s covering %s of %s deg (client standing %s)%s%s' % (
+                            tag, r.get('mode_frac'), r.get('dist_h_min'), r.get('dist_h_max'), r.get('orbit_radius_prop') or R_exp, dr.get('mean'),
+                            dr.get('spread'), r.get('settle_after_capture_s'), r.get('swept_deg'), r.get('window_len_s'), r.get('dz_mean_abs'),
+                            n_cut, ring.get('coverage_deg'), ring.get('coverage_available_deg'), ring.get('n_standing'),
+                            (', client in band %s' % r['client']['in_band_frac']) if r.get('client') else '',
+                            (', server mesh refreshes bones in %s of it' % r['tick_option']['refresh_bones_frac']) if r.get('tick_option') else ''))
         if not (W.get('recs')):
             fails.append('no server Burrower sampled in the orbit phase')
         self.orbit_status('p_orbit_player', fails, warns, summ, res, 'no OrbitMode / OrbitCentre on the Burrower' if self.orbit_old() else None, 'p')
@@ -5065,7 +5359,8 @@ class BwRun(object):
     def q_begin(self):
         cls = bw_load_cls('AirshipPawn', BW_AIRSHIP_CLASS)
         self.Q = {'t0': self.now, 'cls': cls, 'ship': None, 'source': None, 'reason': None, 'pilot_pid': None, 'board_t': None,
-                  'spawn_t': None, 'before': None, 'ready_t': None, 'wins': {}, 'input_set': False, 'rider': None, 'rider_reason': None}
+                  'spawn_t': None, 'before': None, 'ready_t': None, 'wins': {}, 'input_set': False, 'rider': None, 'rider_reason': None,
+                  'drives': [], 'drive_order': [], 'drive_info': {}, 'scheme_set': False, 'scheme_orig': None, 'scheme_note': None}
         if cls is None:
             self.q_done('the AAirshipPawn class is not in this build (%s)' % BW_AIRSHIP_CLASS)
             return
@@ -5080,6 +5375,8 @@ class BwRun(object):
         if self.Q.get('input_set'):
             bw_call(self.Q.get('ship'), 'debug_clear_input')
             self.Q['input_set'] = False
+        if self.Q.get('scheme_set'):
+            self.Q['scheme_restored'] = self.ship_scheme_restore()
         self.safe_eval('q_orbit_ship', self.eval_orbit_ship)
         self.orbit_next_part()
 
@@ -5142,9 +5439,10 @@ class BwRun(object):
             Q['ship_loc0'] = bw_r(bw_vec(ship.get_actor_location()))
             self.event('ship_boarded', ship=ship.get_name(), pilot=pilot.get_name(), pid=pid, after_s=round(self.now - Q['board_t'], 2), geom=Q['geom0'])
             self.line('INFO', 'player %s at the helm of %s; hull %s' % (pid, ship.get_name(), Q['geom0']))
-            W = self.ow_start('pilot', 'orbit', 2, [pid], {'settle_s': float(O['ship_settle_s']), 'min_s': float(O['ship_measure_s']),
-                                                          'max_s': float(O['ship_measure_s']), 'full_deg': 1e9,
-                                                          'capture_timeout_s': float(O['ship_capture_timeout_s'])})
+            par = self.settle_pars(O['ship_settle_s'])
+            par.update({'min_s': float(O['ship_measure_s']), 'max_s': float(O['ship_measure_s']), 'full_deg': 1e9,
+                        'capture_timeout_s': float(O['ship_capture_timeout_s'])})
+            W = self.ow_start('pilot', 'orbit', 2, [pid], par)
             W['ship'] = ship
             Q['wins']['pilot'] = W
             self.set_phase('ship_pilot')
@@ -5161,31 +5459,113 @@ class BwRun(object):
             W['closed'] = True
             if not recs:
                 self.line('WARN', 'ship: no living server Burrower targets the pilot (player %s)' % self.Q.get('pilot_pid'))
-            O = self.O
             Q = self.Q
-            ds = float(O.get('ship_drive_s') or 0.0)
-            if ds > 0.0 and bw_has(Q['ship'], 'debug_set_input'):
-                bw_call(Q['ship'], 'debug_set_input', float(O['ship_drive_throttle']), 0.0, 0.0, 0.0, False, False)
-                Q['input_set'] = True
-                Wd = self.ow_start('drive', 'track', None, [Q['pilot_pid']], {})
-                Wd['ship'] = Q['ship']
-                Q['wins']['drive'] = Wd
-                self.set_phase('ship_drive')
+            Q['drives'] = [dict(d) for d in (self.O.get('ship_drives') or [])]
+            if Q['drives'] and not bw_has(Q['ship'], 'debug_set_input'):
+                Q['drive_skipped'] = 'the ship has no DebugSetInput'
+                Q['drives'] = []
+            if Q['drives']:
+                self.ship_scheme_set()
+            self.ship_drive_next()
+
+    def ship_scheme_set(self):
+        """orbit.ship_drive_scheme on the server ship (SetControlScheme, else the console Aura.Airship.Scheme <n>), so the
+        throttle is an engine order the ship holds (Galleon: 0.34 SLOW 14 m/s, 1 FULL 48 m/s)."""
+        Q = self.Q
+        want = self.O.get('ship_drive_scheme')
+        ship = Q.get('ship')
+        if not want or not bw_valid(ship):
+            return
+        en = getattr(unreal, 'AirshipControlScheme', None)
+        Q['scheme_orig'] = bw_call(ship, 'get_control_scheme')
+        val = getattr(en, str(want), None) if en is not None else None
+        how = None
+        if val is not None and bw_has(ship, 'set_control_scheme'):
+            try:
+                ship.set_control_scheme(val)
+                how = 'SetControlScheme'
+            except Exception:
+                self.err('set_control_scheme')
+        if how is None:
+            ids = {'CLASSIC': 0, 'GALLEON': 1, 'SKY_RACER': 2, 'POINT_FLY': 3}
+            if str(want) in ids:
+                self.console('Aura.Airship.Scheme %d' % ids[str(want)])
+                how = 'console Aura.Airship.Scheme %d' % ids[str(want)]
+        Q['scheme_set'] = how is not None
+        Q['scheme_how'] = how
+        Q['scheme_now'] = bw_enum_name(bw_call(ship, 'get_control_scheme'))
+        Q['scheme_galleon'] = Q['scheme_now'] == str(want) or (Q['scheme_now'] is None and how is not None)
+        self.event('ship_scheme', want=want, how=how, now=Q['scheme_now'], orig=bw_enum_name(Q['scheme_orig']))
+        self.line('INFO', 'ship drives: control scheme %s via %s (now %s, was %s)' % (want, how, Q['scheme_now'], bw_enum_name(Q['scheme_orig'])))
+
+    def ship_scheme_restore(self):
+        Q = self.Q
+        ship = Q.get('ship')
+        Q['scheme_set'] = False
+        orig = Q.get('scheme_orig')
+        if not bw_valid(ship):
+            return 'ship gone'
+        try:
+            if orig is not None and bw_has(ship, 'set_control_scheme'):
+                ship.set_control_scheme(orig)
+                return 'SetControlScheme %s' % bw_enum_name(orig)
+            n = {'CLASSIC': 0, 'GALLEON': 1, 'SKY_RACER': 2, 'POINT_FLY': 3}.get(bw_enum_name(orig) or 'POINT_FLY', 3)
+            self.console('Aura.Airship.Scheme %d' % n)
+            return 'console Aura.Airship.Scheme %d' % n
+        except Exception:
+            self.err('scheme_restore')
+            return 'failed'
+
+    def ship_drive_next(self):
+        """The next drive of orbit.ship_drives: DebugSetInput(throttle) and a judged circle window round the moving hull
+        (phase 'ship_<label>'); none left: brake (or straight to the exit when nothing was driven)."""
+        Q = self.Q
+        O = self.O
+        if not Q['drives']:
+            if Q.get('input_set'):
+                bw_call(Q['ship'], 'debug_set_input', 0.0, 0.0, 0.0, 0.0, False, True)     # brake: hover here
+                self.set_phase('ship_brake')
             else:
-                if ds > 0.0:
-                    Q['drive_skipped'] = 'the ship has no DebugSetInput'
                 self.ship_exit_begin()
+            return
+        d = Q['drives'].pop(0)
+        label = str(d.get('label') or ('drive_%d' % (len(Q['drive_order']) + 1)))
+        thr = float(d['throttle'] if Q.get('scheme_galleon') else d.get('pf_throttle', d['throttle']))
+        bw_call(Q['ship'], 'debug_set_input', thr, 0.0, 0.0, 0.0, False, False)
+        Q['input_set'] = True
+        settle = float(d.get('settle_s') or O['ship_settle_s'])
+        par = self.settle_pars(settle, O.get('ship_drive_settle_max_s'))
+        par.update({'min_s': float(d.get('measure_s') or 12.0), 'max_s': float(d.get('measure_s') or 12.0), 'full_deg': 1e9,
+                    'capture_timeout_s': settle + float(O.get('ship_drive_capture_slack_s') or 3.0)})
+        W = self.ow_start(label, 'orbit', 2, [Q['pilot_pid']], par)
+        W['ship'] = Q['ship']
+        W['centre'] = 'hull'
+        W['drive'] = dict(d, label=label, throttle_used=thr, scheme=Q.get('scheme_now'))
+        Q['wins'][label] = W
+        Q['drive_order'].append(label)
+        Q['drive_t0'] = self.now
+        Q['drive_max_s'] = par['capture_timeout_s'] + par['settle_max_s'] + par['max_s'] + 1.0
+        self.line('INFO', 'ship %s: DebugSetInput throttle %.2f (%s), wanted %.0f m/s, window settle >= %.0f s, measure %.0f s' % (
+            label, thr, Q.get('scheme_now'), float(d.get('speed_ms') or 0.0), settle, par['max_s']))
+        self.set_phase('ship_' + label)
 
     def ph_ship_drive(self):
-        if self.pt() >= float(self.O['ship_drive_s']):
-            self.ow['closed'] = True
-            bw_call(self.Q['ship'], 'debug_set_input', 0.0, 0.0, 0.0, 0.0, False, True)     # brake: hover here
-            self.set_phase('ship_brake')
+        W = self.ow
+        recs = list(W['recs'].values())
+        done = bool(recs) and all(st['done'] for st in recs)
+        if done or self.pt() >= float(self.Q.get('drive_max_s') or 30.0):
+            W['closed'] = True
+            if not done:
+                self.line('WARN', 'ship %s: window not complete after %.0f s (%d of %d Burrowers)' % (
+                    W['label'], self.pt(), sum(1 for st in recs if st['done']), len(recs)))
+            self.ship_drive_next()
 
     def ph_ship_brake(self):
         if self.pt() >= float(self.O['ship_brake_s']):
             bw_call(self.Q['ship'], 'debug_clear_input')
             self.Q['input_set'] = False
+            if self.Q.get('scheme_set'):
+                self.Q['scheme_restored'] = self.ship_scheme_restore()
             self.ship_exit_begin()
 
     def ship_exit_begin(self):
@@ -5206,9 +5586,10 @@ class BwRun(object):
             Q['rider'] = pawn
             Q['rider_state0'] = self.rider_state(pawn, ship)
             self.event('ship_left_helm', pawn=pawn.get_name(), after_s=round(self.now - Q['exit_t'], 2), state=Q['rider_state0'])
-            W = self.ow_start('rider', 'orbit', 2, [Q['pilot_pid']], {'settle_s': float(O['ship_rider_settle_s']),
-                                                                     'min_s': float(O['ship_rider_measure_s']), 'max_s': float(O['ship_rider_measure_s']),
-                                                                     'full_deg': 1e9, 'capture_timeout_s': float(O['ship_capture_timeout_s'])})
+            par = self.settle_pars(O['ship_rider_settle_s'])
+            par.update({'min_s': float(O['ship_rider_measure_s']), 'max_s': float(O['ship_rider_measure_s']), 'full_deg': 1e9,
+                        'capture_timeout_s': float(O['ship_capture_timeout_s'])})
+            W = self.ow_start('rider', 'orbit', 2, [Q['pilot_pid']], par)
             W['ship'] = ship
             W['rider'] = pawn
             Q['wins']['rider'] = W
@@ -5228,30 +5609,43 @@ class BwRun(object):
             self.q_done()
 
     def eval_orbit_ship(self):
-        """q: the Burrower of the pilot, then of the same player standing on the deck: ow_judge with mode 2, radius =
-        hull flat half diagonal + ShipOrbitMargin (local bounds or world box, within ship_radius_tol_frac), OrbitCentre
-        at the hull bounds centre (median <= ship_centre_tol_cm), >= ship_min_progress_deg, height = hull bounds centre
-        z + ShipOrbitHeightOffset (z_tol_*). The drive: mode-2 share and centre vs hull while the ship moves (WARN under
-        ship_drive_mode_frac_min)."""
+        """q: the Burrower of the pilot (parked ship), then while the ship drives (one window per orbit.ship_drives, round
+        the MOVING hull's centre), then of the same player standing on the deck: ow_judge with mode 2, radius = hull flat
+        half diagonal + ShipOrbitMargin (local bounds or world box, within ship_radius_tol_frac), OrbitCentre at the hull
+        bounds centre (median <= ship_centre_tol_cm), band / mean d / R / spread, swept >= ship_min_progress_deg (drives:
+        ship_drive_min_progress_deg), height = hull bounds centre z + ShipOrbitHeightOffset (z_tol_*). A drive whose ship
+        stayed under ship_drive_speed_frac_min x its speed_ms is a WARN (its would-be FAILs in the text); a rider off the
+        ship the same."""
         Q = self.Q
         O = self.O
         ship = Q.get('ship')
         res = {'source': Q.get('source'), 'ship': ship.get_name() if bw_valid(ship) else None, 'pilot_pid': Q.get('pilot_pid'),
                'pilot': Q.get('pilot_name'), 'reason': Q.get('reason'), 'hull_at_board': Q.get('geom0'), 'ship_loc_at_board': Q.get('ship_loc0'),
                'rider_reason': Q.get('rider_reason'), 'rider_state_at_exit': Q.get('rider_state0'), 'drive_skipped': Q.get('drive_skipped'),
+               'drive_scheme': {'want': O.get('ship_drive_scheme'), 'how': Q.get('scheme_how'), 'now': Q.get('scheme_now'),
+                                'orig': bw_enum_name(Q.get('scheme_orig')), 'restored': Q.get('scheme_restored')},
                'windows': {}, 'thresholds': dict((k, O.get(k)) for k in ('ship_radius_tol_frac', 'ship_centre_tol_cm', 'ship_min_progress_deg',
-                                                                          'band_frac', 'band_outlier_frac', 'mode_frac_min', 'ship_drive_mode_frac_min'))}
+                                                                          'ship_drive_min_progress_deg', 'ship_drive_speed_frac_min',
+                                                                          'band_frac', 'band_outlier_frac', 'mode_frac_min', 'radius_mean_tol',
+                                                                          'radius_spread_max', 'settle_band_frac', 'settle_hold_s'))}
         if 'pilot' not in Q.get('wins', {}):
             self.check('q_orbit_ship', 'WARN', 'airship case not run: %s' % (Q.get('reason') or 'no ship'), res)
             return
         fails, warns, summ = [], [], []
-        pilot_ok = False
-        for label in ('pilot', 'rider'):
+        labels = ['pilot'] + list(Q.get('drive_order') or []) + ['rider']
+        for wanted in (O.get('ship_drives') or []):
+            lb = str(wanted.get('label'))
+            if lb not in labels and not Q.get('drive_skipped'):
+                warns.append('%s: not driven (%s)' % (lb, Q.get('reason') or 'the q part ended before it'))
+        if Q.get('drive_skipped') and O.get('ship_drives'):
+            warns.append('drives not run: %s' % Q['drive_skipped'])
+        for label in labels:
             W = Q['wins'].get(label)
             if W is None:
                 if label == 'rider' and O.get('ship_rider'):
                     warns.append('rider: %s' % (Q.get('rider_reason') or 'not run'))
                 continue
+            drive = W.get('drive')
             if not W['recs']:
                 fails.append('%s: no living server Burrower targets player %s' % (label, Q.get('pilot_pid')))
                 continue
@@ -5263,13 +5657,28 @@ class BwRun(object):
                 ahs = [s['hull']['aabb_half'] for s in st['win'] if s.get('hull')]
                 R_exps = [(bw_median(halves) + m) if halves else None, (bw_median(ahs) + m) if ahs else None]
                 tag = '%s %s (player %s)' % (label, st['name'], st['pid'])
-                r, f, w = self.ow_judge(st, 2, R_exps, float(O['ship_radius_tol_frac']), float(O['ship_min_progress_deg']),
+                min_prog = float(O['ship_drive_min_progress_deg'] if drive else O['ship_min_progress_deg'])
+                r, f, w = self.ow_judge(st, 2, R_exps, float(O['ship_radius_tol_frac']), min_prog,
                                         lambda s, sdz=sdz: (s['hull']['c'][2] + sdz) if s.get('hull') else None,
                                         lambda s: (s.get('hull') or {}).get('c'), float(O['ship_centre_tol_cm']), True, tag)
                 hz = [s['loc'][2] - s['hull']['c'][2] for s in st['win'] if s.get('hull')]
                 r.update({'ship_orbit_margin': m, 'ship_orbit_height_offset': sdz, 'hull_half_diag_cm': bw_r(bw_median(halves)),
                           'hull_aabb_half_diag_cm': bw_r(bw_median(ahs)), 'z_minus_hull_centre_mean_cm': bw_r(bw_mean(hz)),
                           'target_kinds': sorted(set(s['tgt_kind'] for s in st['win'] if s.get('tgt_kind')))})
+                # the ship's own speed over the window (hull centre, sample to sample)
+                S = st['win']
+                sp = [bw_dist_h(b['hull']['c'], a['hull']['c']) / (b['t'] - a['t']) for a, b in zip(S, S[1:])
+                      if a.get('hull') and b.get('hull') and b['t'] > a['t']]
+                r['ship_speed_ms'] = {'median': bw_r(bw_median(sp) / 100.0, 2) if sp else None,
+                                      'min': bw_r(min(sp) / 100.0, 2) if sp else None, 'max': bw_r(max(sp) / 100.0, 2) if sp else None}
+                if drive:
+                    r['drive'] = dict((k, v) for k, v in drive.items())
+                    want = float(drive.get('speed_ms') or 0.0)
+                    got = (bw_median(sp) / 100.0) if sp else 0.0
+                    if want > 0.0 and got < float(O['ship_drive_speed_frac_min']) * want:
+                        w = ['%s: the ship flew only %.1f m/s (median; wanted %.0f, min %.0f %%): not judged%s' % (
+                            tag, got, want, 100.0 * float(O['ship_drive_speed_frac_min']), ('; would have failed: ' + '; '.join(f)) if f else '')] + w
+                        f = []
                 if label == 'rider':
                     rs = [s['rider'] for s in st['win'] if s.get('rider')]
                     on = [x for x in rs if x.get('on_ship') or x.get('in_box')]
@@ -5279,35 +5688,16 @@ class BwRun(object):
                         w = ['%s: the rider was on the ship in only %.0f %% of the window (last %s): mode 2 not expected%s' % (
                             tag, 100.0 * len(on) / len(rs), rs[-1], ('; would have failed: ' + '; '.join(f)) if f else '')] + w
                         f = []
-                elif not f:
-                    pilot_ok = True
                 res['windows'][tag] = r
                 fails += f
                 warns += w
-                summ.append('%s: mode2 %s, OrbitRadius %s (expected %s), d %s..%s cm, centre %s cm off the hull, swept %s deg in %s s%s' % (
-                    tag, r.get('mode_frac'), r.get('orbit_radius_prop'), r.get('expected_radius_cm'), r.get('dist_h_min'), r.get('dist_h_max'),
-                    r.get('centre_vs_ref_median_cm'), r.get('swept_deg'), r.get('window_len_s'),
-                    (', rider on ship %s' % r.get('rider_on_ship_frac')) if label == 'rider' else ''))
-        Wd = Q['wins'].get('drive')
-        if Wd is not None:
-            dres = {}
-            for key, st in Wd['recs'].items():
-                S = st['win']
-                modes = [s['mode'] for s in S if s['mode'] is not None]
-                fr = (sum(1 for x in modes if int(x) == 2) / float(len(modes))) if modes else None
-                cd = [bw_dist_h(s['c'], s['hull']['c']) for s in S if s.get('c') and s.get('hull')]
-                sp = []
-                for a, b in zip(S, S[1:]):
-                    if a.get('hull') and b.get('hull') and b['t'] > a['t']:
-                        sp.append(bw_len(bw_sub(b['hull']['c'], a['hull']['c'])) / (b['t'] - a['t']))
-                d = {'samples': len(S), 'mode2_frac': bw_r(fr, 3), 'centre_vs_hull_median_cm': bw_r(bw_median(cd)),
-                     'ship_speed_max_cm_s': bw_r(max(sp)) if sp else None, 'throttle': O.get('ship_drive_throttle'), 's': O.get('ship_drive_s')}
-                dres[st['name']] = d
-                if pilot_ok and fr is not None and fr < float(O['ship_drive_mode_frac_min']):
-                    warns.append('drive %s: OrbitMode 2 in only %.0f %% of the %.0f s drive (ship up to %s cm/s)' % (
-                        st['name'], 100.0 * fr, float(O['ship_drive_s']), d['ship_speed_max_cm_s']))
-                summ.append('drive %s: mode2 %s, centre %s cm off the hull, ship up to %s cm/s' % (st['name'], d['mode2_frac'], d['centre_vs_hull_median_cm'], d['ship_speed_max_cm_s']))
-            res['drive'] = dres
+                dr = r.get('d_over_R') or {}
+                summ.append('%s: mode2 %s, OrbitRadius %s (expected %s), d %s..%s cm (d/R mean %s, spread %s), centre %s cm off the hull, '
+                            'swept %s deg in %s s, ship %s m/s%s' % (
+                                tag, r.get('mode_frac'), r.get('orbit_radius_prop'), r.get('expected_radius_cm'), r.get('dist_h_min'),
+                                r.get('dist_h_max'), dr.get('mean'), dr.get('spread'), r.get('centre_vs_ref_median_cm'), r.get('swept_deg'),
+                                r.get('window_len_s'), r['ship_speed_ms']['median'],
+                                (', rider on ship %s' % r.get('rider_on_ship_frac')) if label == 'rider' else ''))
         self.orbit_status('q_orbit_ship', fails, warns, summ, res, 'no OrbitMode / OrbitCentre on the Burrower' if self.orbit_old() else None, 'q')
 
     # ---- s (whole-bridge collapse on touch)
@@ -5375,25 +5765,40 @@ class BwRun(object):
         return float(sp.get_distance_along_spline_at_spline_input_key(k))
 
     def bridge_snapshot(self, br, sp):
-        """One bridge copy before the touch: every ISM's count (for 'all gone') and, for the colliding ISMs (all ISMs if
-        none collides), every instance's position and arc length along the spline (for 'both ends went' and the order)."""
+        """One bridge copy before the touch: every ISM's count (for 'all gone'), its collision / visibility / mesh (the
+        report lists the NoCollision pieces) and, for the colliding ISMs (all ISMs if none collides), every instance's
+        position and arc length along the spline (for 'both ends went' and the order)."""
         isms = self.bridge_isms(br)
         counts = [self.ism_count(c) for c in isms]
         use = []
+        info = []
         for i, c in enumerate(isms):
+            coll = None
+            noc = None
             try:
-                if c.get_collision_enabled() != unreal.CollisionEnabled.NO_COLLISION:
+                ce = c.get_collision_enabled()
+                coll = bw_enum_name(ce)
+                noc = ce == unreal.CollisionEnabled.NO_COLLISION
+                if not noc:
                     use.append(i)
             except Exception:
                 pass
+            mesh = bw_get(c, 'static_mesh')
+            try:
+                mname = mesh.get_name() if mesh is not None else None
+            except Exception:
+                mname = None
+            info.append({'i': i, 'name': c.get_name(), 'mesh': mname, 'collision': coll, 'no_collision': noc, 'visible': bw_call(c, 'is_visible'), 'n': counts[i]})
         coll = bool(use)
         if not use:
             use = list(range(len(isms)))
         st = {'actor': br, 'sp': sp, 'isms': isms, 'counts': counts, 'total0': sum(counts), 'total': sum(counts), 'use_colliding': coll,
               'n_isms': len(isms), 'n_tracked_isms': 0, 'keys': {}, 's_of': {}, 'pieces0': [], 'removed': [], 'start_t': None,
-              'coc_t': None, 'whole_t': None, 'gone_t': None, 'destroyed_t': None, 'coc_avail': False, 'whole_avail': False,
+              'flag_t': None, 'coc_t': None, 'whole_t': None, 'gone_t': None, 'destroyed_t': None, 'coc_avail': False, 'whole_avail': False,
               'series': [], 'read_capped': False, 'L': float(sp.get_spline_length()), 's_touch': None,
-              'has_end_collapsed0': bw_call(br, 'has_end_tile_collapsed')}
+              'has_end_collapsed0': bw_call(br, 'has_end_tile_collapsed'), 'isms_info': info,
+              'noncolliding_pieces': sum(x['n'] for x in info if x['no_collision']),
+              'first_real_t': None, 'refresh_t': None, 'pose': [], 'body': [], 'cost': [], 'origin': None}
         budget = int(self.O.get('bridge_max_read') or 6000)
         for i in use:
             if counts[i] > budget:
@@ -5411,6 +5816,95 @@ class BwRun(object):
                 st['pieces0'] += [s] * cnt
         st['n_tracked0'] = len(st['pieces0'])
         return st
+
+    def piece_boxes(self, br, centre, half_xy, z_lo, z_hi):
+        """World AABBs (instance transform x the static mesh's local box) of the bridge's ISM instances that overlap a
+        world box round centre: [(colliding, min, max, ism index)]. GetInstancesOverlappingBox narrows the instances
+        (else all of an ISM up to bridge_max_read)."""
+        out = []
+        q = unreal.Box(bw_uvec((centre[0] - half_xy, centre[1] - half_xy, z_lo)), bw_uvec((centre[0] + half_xy, centre[1] + half_xy, z_hi)))
+        try:
+            q.is_valid = True
+        except Exception:
+            pass
+        budget = int(self.O.get('bridge_max_read') or 6000)
+        for i, c in enumerate(self.bridge_isms(br)):
+            mesh = bw_get(c, 'static_mesh')
+            if mesh is None:
+                continue
+            try:
+                bb = mesh.get_bounding_box()
+                lmin, lmax = bw_vec(bb.min), bw_vec(bb.max)
+                coll = c.get_collision_enabled() != unreal.CollisionEnabled.NO_COLLISION
+            except Exception:
+                continue
+            try:
+                idx = list(c.get_instances_overlapping_box(q, True))
+            except Exception:
+                n = self.ism_count(c)
+                idx = list(range(n)) if n <= budget else []
+            for j in idx[:3000]:
+                try:
+                    r = c.get_instance_transform(j, True)
+                    xf = r[1] if isinstance(r, tuple) else r
+                    pts = [bw_vec(xf.transform_location(unreal.Vector(x, y, z))) for x in (lmin[0], lmax[0])
+                           for y in (lmin[1], lmax[1]) for z in (lmin[2], lmax[2])]
+                except Exception:
+                    continue
+                mn = tuple(min(p[k] for p in pts) for k in range(3))
+                mx = tuple(max(p[k] for p in pts) for k in range(3))
+                if mx[0] < centre[0] - half_xy or mn[0] > centre[0] + half_xy or mx[1] < centre[1] - half_xy or mn[1] > centre[1] + half_xy \
+                        or mx[2] < z_lo or mn[2] > z_hi:
+                    continue
+                out.append((coll, mn, mx, i))
+        return out
+
+    def body_top_extra(self, rec):
+        """How far the highest PA capsule reaches above J2's capsule centre (bones.capsules: centre z + radius, at the
+        mesh's scale), without the padding; and J2's radius."""
+        caps = self.B.get('capsules') or {}
+        j2 = caps.get('J2_Midbody') or [0.0, 0.0, 200.0, 175.0, 170.0]
+        sc = 1.0
+        try:
+            sc = max(abs(x) for x in bw_vec(rec['mesh'].get_world_transform().scale3d))
+        except Exception:
+            pass
+        top = max((c[2] - j2[2] + c[3]) for c in caps.values()) if caps else 185.0
+        return top * sc, j2[3] * sc
+
+    def bridge_below_geom(self, br, sp, s_touch, rec):
+        """stone_below: the deck point at s_touch, the walk colliders (colliding pieces) and the rock layers
+        (NoCollision pieces) within bridge_below_search_cm of it; J2's capsule centre z from bw_below_depth (depth under
+        the deck, padded body top >= bridge_below_walk_margin_cm under the lowest walk collider), and that J2's padded
+        capsule overlaps a NoCollision piece there."""
+        O = self.O
+        P = bw_vec(sp.get_location_at_distance_along_spline(s_touch, unreal.SplineCoordinateSpace.WORLD))
+        half = float(O['bridge_below_search_cm'])
+        boxes = self.piece_boxes(br, P, half, P[2] - 2500.0, P[2] + 600.0)
+        walk = [b for b in boxes if b[0]]
+        rock = [b for b in boxes if b[0] is False]
+        walk_bottom = min(b[1][2] for b in walk) if walk else None
+        top, r2 = self.body_top_extra(rec)
+        pad = float(self.ocfg(rec).get('bridge_pad') or 50.0)
+        g = {'deck': bw_r(P), 'deck_z': round(P[2], 1), 'walk_pieces_near': len(walk), 'rock_pieces_near': len(rock),
+             'walk_bottom_z': bw_r(walk_bottom), 'walk_bottom_under_deck_cm': bw_r(P[2] - walk_bottom) if walk_bottom is not None else None,
+             'rock_z': [bw_r(min(b[1][2] for b in rock)), bw_r(max(b[2][2] for b in rock))] if rock else None,
+             'body_top_extra_cm': bw_r(top), 'j2_radius_cm': bw_r(r2), 'padding_cm': pad, 'reason': None}
+        if not rock:
+            g['reason'] = 'no NoCollision piece within %.0f cm of the deck point %s (no rock layers to pass through)' % (half, bw_r(P, 0))
+            return g
+        z, why = bw_below_depth(P[2], walk_bottom, top, pad, float(O['bridge_below_walk_margin_cm']), float(O['bridge_below_depth_cm']),
+                                float(O['bridge_below_min_cm']), float(O['bridge_below_max_cm']))
+        if z is None:
+            g['reason'] = why
+            return g
+        rr = r2 + pad
+        hits = [b for b in rock if b[1][2] - rr <= z <= b[2][2] + rr and b[1][0] - rr <= P[0] <= b[2][0] + rr and b[1][1] - rr <= P[1] <= b[2][1] + rr]
+        g.update({'j2_z': round(z, 1), 'depth_under_deck_cm': round(P[2] - z, 1), 'body_top_padded_z': round(z + top + pad, 1),
+                  'walk_clearance_cm': bw_r(walk_bottom - (z + top + pad)) if walk_bottom is not None else None, 'rock_at_j2': len(hits)})
+        if not hits:
+            g['reason'] = 'no NoCollision piece at J2 (%.0f cm under the deck): the rock layers are at z %s' % (P[2] - z, g['rock_z'])
+        return g
 
     def bridge_ends_key(self, br):
         """(sorted ((platform path, (q, r, s)) x 2) or None, (spline start, spline end) or None) of a bridge."""
@@ -5476,11 +5970,91 @@ class BwRun(object):
         except Exception:
             return (-830.0, 0.0, 13.0)
 
+    def bridge_end_edges(self, br):
+        """Both ends of a bridge as [(platform path, (q, r, s), Location = the edge midpoint)] from get_ends(); [] when
+        unreadable."""
+        out = []
+        try:
+            e = br.get_ends()
+            for nm in ('start', 'end'):
+                end = getattr(e, nm, None)
+                if end is None:
+                    end = e.get_editor_property(nm)
+                pl, t, loc = end.platform, end.tile, end.location
+                out.append((pl.get_path_name() if pl is not None else None, (int(t.x), int(t.y), int(t.z)),
+                            bw_vec(loc) if loc is not None else None))
+        except Exception:
+            return []
+        return out
+
+    def server_platform_paths(self):
+        """{path name: actor} of every AMyHexPlatform in the server world now (no cache)."""
+        out = {}
+        try:
+            for p in unreal.GameplayStatics.get_all_actors_of_class(self.sw, unreal.MyHexPlatform):
+                try:
+                    out[p.get_path_name()] = p
+                except Exception:
+                    continue
+        except Exception:
+            self.err('server_platforms')
+        return out
+
+    def path_ends(self):
+        """[(spawner, end point, spline length)] of the server world's path spawners."""
+        out = []
+        for p in self.paths:
+            try:
+                if not bw_valid(p):
+                    continue
+                sp = p.get_path_spline()
+                n = sp.get_number_of_spline_points()
+                out.append((p, bw_vec(sp.get_location_at_spline_point(n - 1, unreal.SplineCoordinateSpace.WORLD)), float(sp.get_spline_length())))
+            except Exception:
+                continue
+        return out
+
+    def bcost(self, b):
+        """{'last_ms', 'max_ms', 'count'} of a server Burrower's bridge-check timing (None each on a build without them);
+        names resolved once."""
+        N = self.bcost_names
+        if N is None:
+            if not bw_valid(b):
+                return {'last_ms': None, 'max_ms': None, 'count': None}
+            N = self.bcost_names = {}
+            for k, cands in BW_BRIDGE_COST.items():
+                N[k] = next((n for n in cands if bw_get(b, n) is not None), False)
+            self.R['bridge_cost_props'] = dict(N)
+        out = {}
+        for k, n in N.items():
+            v = bw_get(b, n) if n else None
+            try:
+                out[k] = float(v) if v is not None else None
+            except Exception:
+                out[k] = None
+        return out
+
+    def bridge_cost_sample(self):
+        """Orbit variant, every second: each server Burrower's BridgeCheckLastMs / MaxMs / Count when the count moved
+        (series 'bridge_check': [t, name, last_ms, max_ms, count, phase])."""
+        ser = self.R['series'].setdefault('bridge_check', [])
+        for rec in self.alive_burrowers('server'):
+            try:
+                v = self.bcost(rec['actor'])
+            except Exception:
+                continue
+            if v.get('count') is None or v['count'] == rec.get('bc_count'):
+                continue
+            rec['bc_count'] = v['count']
+            if len(ser) < 600:
+                ser.append([round(self.now, 2), rec['name'], bw_r(v['last_ms'], 4), bw_r(v['max_ms'], 4), int(v['count']), self.phase])
+
     def s_begin(self):
         self.orbit_debug(False)
         cls = bw_load_cls('MyHexBridge', BW_BRIDGE_CLASS)
         self.SB = {'t0': self.now, 'cls': cls, 'kinds': list(self.O.get('bridge_kinds') or []), 'tests': [], 'cur': None,
-                   'pre': {'server': set(), 'client': set()}, 'new': [], 'new_by': {}, 'reason': None, 'evaluated': False}
+                   'pre': {'server': set(), 'client': set()}, 'new': [], 'new_by': {}, 'reason': None, 'evaluated': False,
+                   'pre_platforms': set(), 'rebuild': {}}
         if cls is None:
             self.SB['reason'] = 'the AMyHexBridge class is not in this build (%s)' % BW_BRIDGE_CLASS
             self.safe_eval('s_bridge_collapse', self.eval_bridges)
@@ -5490,13 +6064,14 @@ class BwRun(object):
             if w is not None:
                 self.SB['pre'][role] = set(b.get_path_name() for b in self.world_bridges(w))
         self.SB['pre_counts'] = dict((k, len(v)) for k, v in self.SB['pre'].items())
+        self.SB['pre_platforms'] = set(self.server_platform_paths().keys())
         self.s_next_kind()
 
     def s_next_kind(self):
         SB = self.SB
         if not SB['kinds']:
             SB['cur'] = None
-            self.set_phase('bridge_watch')
+            self.s_rebuild_begin()
             return
         kind = SB['kinds'].pop(0)
         try:
@@ -5510,15 +6085,18 @@ class BwRun(object):
         SB['cur'] = T
         if T.get('reason'):
             self.line('WARN', 's_bridge_collapse %s: %s' % (kind, T['reason']))
-        self.set_phase('bridge_stone' if kind == 'stone' else 'bridge_wood')
+        self.set_phase('bridge_' + kind)
 
     def bridge_pick(self, kind):
-        """An intact bridge of the kind ('stone' = bIsBottomBridge): not collapsing, end tiles up, PCG pieces on the
-        server (and on its client copy, matched by the spline end points within bridge_match_cm), at least
-        bridge_min_len_cm long; preferred: a client copy, >= bridge_clear_cm from every other server Burrower (and its
-        circle), >= bridge_min_jump_cm from the Burrower that is moved (the anim trail restarts on a jump > 20 m)."""
+        """An intact bridge of the kind ('stone' / 'stone_below' = bIsBottomBridge), not tested yet: not collapsing, end
+        tiles up, PCG pieces on the server (and on its client copy, matched by the spline end points within
+        bridge_match_cm), at least bridge_min_len_cm long; preferred in this order: a client copy, >= bridge_clear_cm
+        from every other server Burrower (and its circle), >= bridge_min_jump_cm from the Burrower that is moved (the anim
+        trail restarts on a jump > 20 m), within bridge_front_cm of a path end (the forced planner batch then lands next to
+        it), nearest that end. stone_below: the first of those (up to 4) with rock layers under its deck and room under the
+        walk colliders (bridge_below_geom)."""
         O = self.O
-        want_bottom = kind == 'stone'
+        want_bottom = kind in ('stone', 'stone_below')
         T = {'kind': kind, 'want_bottom': want_bottom, 'reason': None}
         rec = self.bridge_burrower()
         if rec is None:
@@ -5526,6 +6104,7 @@ class BwRun(object):
             return T
         b = rec['actor']
         bl = bw_vec(b.get_actor_location())
+        tested = set(x.get('name') for x in self.SB.get('tests', []) if x.get('name'))
         others = []
         for o in self.alive_burrowers('server'):
             if o['key'] == rec['key']:
@@ -5542,6 +6121,7 @@ class BwRun(object):
                 cl.append((cb, self.bridge_ends_key(cb)[1]))
             except Exception:
                 continue
+        ends = self.path_ends()
         tol = float(O['bridge_match_cm'])
         cands = []
         n_kind = 0
@@ -5550,7 +6130,7 @@ class BwRun(object):
                 if not bw_valid(br) or bool(bw_get(br, 'is_bottom_bridge', default=False)) != want_bottom:
                     continue
                 n_kind += 1
-                if self.bridge_collapsing(br) or bw_call(br, 'has_end_tile_collapsed', default=False):
+                if br.get_name() in tested or self.bridge_collapsing(br) or bw_call(br, 'has_end_tile_collapsed', default=False):
                     continue
                 sp = bw_get(br, 'bridge_spline')
                 L = float(sp.get_spline_length())
@@ -5575,43 +6155,69 @@ class BwRun(object):
                 c_total = sum(self.ism_count(c) for c in self.bridge_isms(cb)) if cb is not None else None
                 ok_client = self.cw is None or (cb is not None and c_total > 0)
                 jump = bw_len(bw_sub(mid, bl))
+                dend = min([bw_dist_h(mid, e[1]) for e in ends] or [1e9])
                 cands.append({'ok_client': ok_client, 'ok_clear': clear >= float(O['bridge_clear_cm']), 'ok_jump': jump >= float(O['bridge_min_jump_cm']),
+                              'ok_front': dend <= float(O['bridge_front_cm']), 'dend': dend,
                               'clear': clear, 'br': br, 'sp': sp, 'L': L, 'mid': mid, 'total': total, 'key': key, 'pts': pts, 'cb': cb,
                               'c_total': c_total, 'jump': jump})
             except Exception:
                 self.err('bridge_candidate')
         if not cands:
-            T['reason'] = 'no intact %s bridge (is_bottom_bridge %s) in the server world: %d of that kind, all collapsing / collapsed, shorter than %.0f cm or without PCG pieces' % (
+            T['reason'] = 'no untested intact %s bridge (is_bottom_bridge %s) in the server world: %d of that kind, all tested, collapsing / collapsed, shorter than %.0f cm or without PCG pieces' % (
                 kind, want_bottom, n_kind, float(O['bridge_min_len_cm']))
             return T
-        cands.sort(key=lambda c: (c['ok_client'], c['ok_clear'], c['ok_jump'], min(c['clear'], 1e6)), reverse=True)
+        cands.sort(key=lambda c: (c['ok_client'], c['ok_clear'], c['ok_jump'], c['ok_front'], -c['dend']), reverse=True)
         c = cands[0]
+        if kind == 'stone_below':
+            tried = []
+            c = None
+            for x in cands[:4]:
+                g = self.bridge_below_geom(x['br'], x['sp'], 0.5 * x['L'], rec)
+                tried.append([x['br'].get_name(), g.get('reason') or 'ok'])
+                if not g.get('reason'):
+                    c = x
+                    T['below_pick'] = g
+                    break
+            T['below_tried'] = tried
+            if c is None:
+                T['reason'] = 'no stone bridge with rock layers under its deck and room under its walk colliders: %s' % tried
+                return T
         br = c['br']
         T.update({'name': br.get_name(), 'is_bottom': want_bottom, 'L': round(c['L'], 1), 'mid': bw_r(c['mid']), 'pieces_server': c['total'],
                   'pieces_client': c['c_total'], 'client_found': c['cb'] is not None, 'clearance_cm': bw_r(min(c['clear'], 1e9)),
-                  'jump_cm': bw_r(c['jump']), 'candidates': len(cands), 'of_kind': n_kind, 'burrower': rec['name'],
-                  'burrower_pid': self.target_pid(b), 'collapse_mode': str(bw_get(br, 'collapse_mode')),
+                  'jump_cm': bw_r(c['jump']), 'path_end_dist_cm': bw_r(c['dend']), 'candidates': len(cands), 'of_kind': n_kind,
+                  'burrower': rec['name'], 'burrower_pid': self.target_pid(b), 'collapse_mode': str(bw_get(br, 'collapse_mode')),
                   'collapse_speed': float(bw_get(br, 'collapse_speed', default=1500.0) or 1500.0),
                   'jitter': float(bw_get(br, 'collapse_jitter', default=0.15) or 0.0),
                   'destroy_delay': bw_get(br, 'destroy_delay'),
                   'ends': {'server': [repr(c['key']), bw_r(c['pts'][0]) if c['pts'] else None, bw_r(c['pts'][1]) if c['pts'] else None]},
                   'warn_pick': [x for x, ok in (('no client copy with pieces', c['ok_client']), ('another Burrower within %.0f cm' % float(O['bridge_clear_cm']), c['ok_clear']),
-                                                ('jump under %.0f cm' % float(O['bridge_min_jump_cm']), c['ok_jump'])) if not ok]})
+                                                ('jump under %.0f cm' % float(O['bridge_min_jump_cm']), c['ok_jump']),
+                                                ('%.0f cm from the nearest path end (bridge_front_cm %.0f)' % (c['dend'], float(O['bridge_front_cm'])), c['ok_front'])) if not ok]})
         T['_actor'] = br
         T['_sp'] = c['sp']
         T['_cactor'] = c['cb']
         T['_rec'] = rec
         T['_ends'] = {'server': (c['key'], c['pts'])}
+        T['_edges'] = {'server': self.bridge_end_edges(br)}
+        T['_end_platforms'] = []
+        try:
+            e = br.get_ends()
+            T['_end_platforms'] = [x for x in (e.start.platform, e.end.platform) if x is not None]
+        except Exception:
+            pass
         if c['cb'] is not None:
             T['_ends']['client'] = self.bridge_ends_key(c['cb'])
+            T['_edges']['client'] = self.bridge_end_edges(c['cb'])
         return T
 
     def bridge_teleport(self, T):
         """Snapshot both copies, then teleport the Burrower (server) so its J2_Midbody capsule centre sits bridge_body_dz
         above the deck point halfway along the spline (snapped to the nearest tracked piece when that is more than
-        bridge_snap_cm away), the body across the deck (bridge_place 'across': facing the horizontal normal, so the
-        head and the rotor hang 8 m out to the side, far from the end tiles; 'along': facing the bridge), pitch 0,
-        movement stopped."""
+        bridge_snap_cm away) - stone_below: bridge_below_geom's depth under it, inside the rock layers and clear of the
+        walk colliders - the body across the deck (bridge_place 'across': facing the horizontal normal, so the head and
+        the rotor hang 8 m out to the side, far from the end tiles; 'along': facing the bridge), pitch 0, movement
+        stopped. The server mesh's tick option is left as it is (orbit.server_default_tick)."""
         O = self.O
         br, sp, L = T['_actor'], T['_sp'], float(T['L'])
         rec = T['_rec']
@@ -5635,7 +6241,15 @@ class BwRun(object):
         if bw_len(th) < 0.5:
             th = (1.0, 0.0, 0.0)
         nrm = (-th[1], th[0], 0.0)
-        Pz = bw_add(P, (0.0, 0.0, float(O['bridge_body_dz'])))
+        if T['kind'] == 'stone_below':
+            g = self.bridge_below_geom(br, sp, s_touch, rec)
+            T['below'] = g
+            if g.get('reason'):
+                T['reason'] = 'stone_below at %.0f cm along %s: %s' % (s_touch, T['name'], g['reason'])
+                return
+            Pz = (P[0], P[1], float(g['j2_z']))
+        else:
+            Pz = bw_add(P, (0.0, 0.0, float(O['bridge_body_dz'])))
         face = th if O.get('bridge_place') == 'along' else nrm
         yaw = math.degrees(math.atan2(face[1], face[0]))
         off = self.j2_offset(rec)
@@ -5652,8 +6266,19 @@ class BwRun(object):
             except Exception:
                 self.err('bridge_client_snapshot')
         T['end_tiles_before'] = self.bridge_end_tiles(br)
-        T.update({'s_touch': round(s_touch, 1), 'P': Pz, 'tangent': th, 'normal': nrm, 'yaw': round(yaw, 1), 'place': O.get('bridge_place'),
+        T.update({'s_touch': round(s_touch, 1), 'P': Pz, 'deck_point': bw_r(P), 'tangent': th, 'normal': nrm, 'yaw': round(yaw, 1), 'place': O.get('bridge_place'),
                   'j2_local_offset': bw_r(off), 'tp_from': bw_r(bw_vec(b.get_actor_location())), 'tp_loc': bw_r(loc)})
+        T['_j2_off'] = off
+        T['tick_before_tp'], T['rendered_before_tp'] = self.tick_state(rec)
+        T['tick_forced_by_harness'] = rec.get('tick_forced')
+        T['tick_class_default'] = rec.get('tick_option_before')
+        T['cost_before'] = self.bcost(b)
+        # batches seen so far (the log read now), so s knows which ran after this collapse
+        try:
+            self.scan_log(final=True)
+        except Exception:
+            self.err('scan_log')
+        T['batches_before'] = len(self.batches)
         b.set_actor_location_and_rotation(bw_uvec(loc), unreal.Rotator(roll=0.0, pitch=0.0, yaw=yaw), False, True)
         try:
             cmc = b.get_component_by_class(unreal.CharacterMovementComponent)
@@ -5665,19 +6290,24 @@ class BwRun(object):
         T['j2_after_tp'] = bw_r(self.bone_world(rec, 'J2_Midbody'))
         T['actor_after_tp'] = bw_r(bw_vec(b.get_actor_location()))
         self.event('bridge_teleport', bridge_kind=T['kind'], bridge=T['name'], burrower=rec['name'], loc=T['tp_loc'], yaw=T['yaw'],
-                   deck=bw_r(Pz), length=T['L'], s_touch=T['s_touch'], pieces=st_s['total0'], tracked=st_s['n_tracked0'],
-                   client=('client' in T['roles']))
-        self.line('INFO', 's_bridge_collapse %s: %s (%.0f cm, %d pieces, %d tracked) touched by %s at %s (yaw %.0f, from %s, %s cm away)' % (
-            T['kind'], T['name'], L, st_s['total0'], st_s['n_tracked0'], rec['name'], bw_r(Pz, 0), yaw, T['tp_from'], T['jump_cm']))
+                   deck=bw_r(P), body=bw_r(Pz), length=T['L'], s_touch=T['s_touch'], pieces=st_s['total0'], tracked=st_s['n_tracked0'],
+                   noncolliding=st_s['noncolliding_pieces'], client=('client' in T['roles']), tick=T['tick_before_tp'])
+        self.line('INFO', 's_bridge_collapse %s: %s (%.0f cm, %d pieces, %d tracked, %d NoCollision) touched by %s, J2 at %s (deck %s; yaw %.0f, from %s, %s cm away; server mesh %s)' % (
+            T['kind'], T['name'], L, st_s['total0'], st_s['n_tracked0'], st_s['noncolliding_pieces'], rec['name'], bw_r(Pz, 0), bw_r(P, 0), yaw,
+            T['tp_from'], T['jump_cm'], T['tick_before_tp']))
 
     def bridge_track(self, role, T):
-        """Every frame: collapse started (IsCollapsingOrCollapsed, bWholeCollapse if readable, or a piece gone), which
-        tracked pieces went when (re-read only when an ISM's count changes), all gone, the actor destroyed."""
+        """Every frame: which tracked pieces went when, by this copy's own ISMs (re-read only when an ISM's count changes)
+        or only with the actor (destroyed: the rest is credited then, flagged); the first own removal (the judged start);
+        IsCollapsingOrCollapsed / bWholeCollapse (flags, reported); all gone. Server: the moved Burrower's tick option,
+        WasRecentlyRendered, its J2 height and the bridge-check timing for bridge_pose_track_s, WholeCollapseOrigin."""
         st = T['roles'].get(role)
         if not st:
             return
         rel = self.now - T['tp_t']
         br = st['actor']
+        if role == 'server':
+            self.bridge_track_body(T, st, rel)
         if not bw_valid(br):
             if st['gone_t'] is None:
                 st['gone_t'] = rel
@@ -5686,8 +6316,8 @@ class BwRun(object):
                     for k, (cnt, pos) in keys.items():
                         st['removed'] += [(st['s_of'][k], rel, True)] * cnt
                     st['keys'][i] = {}
-                if st['start_t'] is None:
-                    st['start_t'] = rel
+                if st['flag_t'] is None:
+                    st['flag_t'] = rel
                 st['total'] = 0
             return
         coc = self.bridge_collapsing(br)
@@ -5700,6 +6330,13 @@ class BwRun(object):
             st['whole_avail'] = True
             if wh and st['whole_t'] is None:
                 st['whole_t'] = rel
+        if (coc or wh) and st['origin'] is None:
+            o = bw_get(br, 'whole_collapse_origin', 'WholeCollapseOrigin')
+            if o is not None:
+                try:
+                    st['origin'] = bw_r(bw_vec(o))
+                except Exception:
+                    pass
         total = 0
         for i, c in enumerate(st['isms']):
             n = self.ism_count(c)
@@ -5710,15 +6347,42 @@ class BwRun(object):
                     left = new.get(k, [0])[0]
                     if cnt > left:
                         st['removed'] += [(st['s_of'][k], rel, False)] * (cnt - left)
+                        if st['first_real_t'] is None:
+                            st['first_real_t'] = rel
                 st['keys'][i] = dict((k, v) for k, v in new.items() if k in st['s_of'])
             st['counts'][i] = n
-        if st['start_t'] is None and (coc or wh or total < st['total0']):
-            st['start_t'] = rel
+        if total < st['total0'] and st['first_real_t'] is None:
+            st['first_real_t'] = rel        # an untracked ISM lost pieces first
+        if st['flag_t'] is None and (coc or wh):
+            st['flag_t'] = rel
+        st['start_t'] = st['first_real_t']
         if total == 0 and st['gone_t'] is None:
             st['gone_t'] = rel
         st['total'] = total
         if len(st['series']) < 120 and (not st['series'] or rel - st['series'][-1][0] >= 0.1 or total != st['series'][-1][1]):
             st['series'].append([round(rel, 2), total, bool(coc) if coc is not None else None, bool(wh) if wh is not None else None])
+
+    def bridge_track_body(self, T, st, rel):
+        """Server, the moved Burrower: tick option / rendered / J2 capsule centre z (actor transform x the J2 offset: what
+        the pose would be without the wave) every frame for bridge_pose_track_s (or until 0.5 s after the start), and the
+        bridge-check timing whenever its count moves."""
+        rec = T.get('_rec') or {}
+        b = rec.get('actor')
+        if not bw_valid(b):
+            return
+        lim = max(float(self.O.get('bridge_pose_track_s') or 2.0), (st['first_real_t'] + 0.5) if st['first_real_t'] is not None else 0.0)
+        if rel <= lim and len(st['pose']) < 200:
+            tick, rendered = self.tick_state(rec)
+            try:
+                j2 = bw_vec(b.get_actor_transform().transform_location(bw_uvec(T.get('_j2_off') or (-830.0, 0.0, 13.0))))
+            except Exception:
+                j2 = None
+            st['pose'].append([round(rel, 3), tick, rendered, bw_r(j2[2]) if j2 else None])
+            if tick == BW_REFRESH_BONES and st['refresh_t'] is None:
+                st['refresh_t'] = rel
+        v = self.bcost(b)
+        if v.get('count') is not None and (not st['cost'] or st['cost'][-1][2] != v['count']) and len(st['cost']) < 200:
+            st['cost'].append([round(rel, 3), v['last_ms'], v['count'], v['max_ms']])
 
     def bridge_tick(self):
         SB = self.SB
@@ -5736,10 +6400,13 @@ class BwRun(object):
             self.bridge_new_scan()
 
     def bridge_new_scan(self):
-        """AMyHexBridge actors that were not there when the bridges part began; the tested kinds whose collapsed bridge
-        has the same ends (both platforms and tiles, or both spline end points within bridge_match_cm)."""
+        """AMyHexBridge actors that were not there when the bridges part began; per tested kind, the new bridge's ends
+        that sit on the collapsed one's end edges (same platform + tile + Location within bridge_edge_tol_cm: 'edge',
+        what NotifyBridgeCollapsing blocks) or only on the same tile ('tile', another side: allowed); without readable
+        ends, both spline end points within bridge_edge_tol_cm of the collapsed one's."""
         SB = self.SB
-        tol = float(self.O['bridge_match_cm'])
+        tol = float(self.O['bridge_edge_tol_cm'])
+        RB = SB.get('rebuild') or {}
         for role, w in (('server', self.sw), ('client', self.cw)):
             if w is None:
                 continue
@@ -5753,20 +6420,31 @@ class BwRun(object):
                 ent = SB['new_by'].get((role, p))
                 if ent is None:
                     ent = SB['new_by'][(role, p)] = {'role': role, 'name': br.get_name(), 'first_seen_s': round(self.now - SB['t0'], 2),
-                                                     'is_bottom': bw_get(br, 'is_bottom_bridge'), 'matches': []}
+                                                     'first_seen_t': round(self.now, 2), 'phase': self.phase,
+                                                     'after_rebuild_start': bool(RB.get('t0') is not None and self.now >= RB['t0']),
+                                                     'is_bottom': bw_get(br, 'is_bottom_bridge'), 'matches': [], 'edge_hits': {}, 'tile_hits': {}}
                     SB['new'].append(ent)
                 try:
                     key, pts = self.bridge_ends_key(br)
-                    ent['ends'] = [repr(key), bw_r(pts[0]) if pts else None, bw_r(pts[1]) if pts else None]
+                    edges = self.bridge_end_edges(br)
+                    ent['ends'] = [[e[0], list(e[1]), bw_r(e[2])] for e in edges] or [repr(key), bw_r(pts[0]) if pts else None, bw_r(pts[1]) if pts else None]
                     m = set(ent['matches'])
                     for T in SB['tests']:
-                        te = (T.get('_ends') or {}).get(role)
-                        if not te:
-                            continue
-                        if (key is not None and te[0] is not None and key == te[0]) or bw_pts_match(pts, te[1], tol):
+                        old = (T.get('_edges') or {}).get(role)
+                        hits = bw_edge_hits(edges, old, tol) if (edges and old) else []
+                        if not edges or not old:
+                            te = (T.get('_ends') or {}).get(role)
+                            if te and pts and te[1] and any(bw_len(bw_sub(a, c)) <= tol for a in pts for c in te[1]):
+                                hits = [{'kind': 'edge', 'platform': None, 'tile': None, 'dist_cm': None, 'by': 'spline end points'}]
+                        eh = [h for h in hits if h['kind'] == 'edge']
+                        th = [h for h in hits if h['kind'] == 'tile']
+                        if eh:
                             m.add(T['kind'])
+                            ent['edge_hits'][T['kind']] = eh
+                        if th:
+                            ent['tile_hits'][T['kind']] = th
                     if m and not ent['matches']:
-                        self.line('WARN', 's_bridge_collapse: a new %s bridge %s on the ends of the collapsed %s one' % (role, ent['name'], sorted(m)))
+                        self.line('WARN', 's_bridge_collapse: a new %s bridge %s on an end edge of the collapsed %s one' % (role, ent['name'], sorted(m)))
                     ent['matches'] = sorted(m)
                 except Exception:
                     self.err('bridge_new')
@@ -5784,6 +6462,115 @@ class BwRun(object):
                 or (started is None and rel >= float(O['bridge_start_s']) + float(O['bridge_client_extra_s']) + 1.0)):
             self.s_next_kind()
 
+    # ---- the forced planner batch (no-rebuild check)
+
+    def s_rebuild_begin(self):
+        """After the last bridge case: force a planner batch (orbit.bridge_rebuild 'extend' / 'fly'), so 'no new bridge on
+        the collapsed bridges' end edges' has something to judge; batches = the LogHexBridgeSubsystem 'Bridged ...' lines
+        read after this point."""
+        SB = self.SB
+        O = self.O
+        try:
+            self.scan_log(final=True)
+        except Exception:
+            self.err('scan_log')
+        RB = SB['rebuild'] = {'mode': O.get('bridge_rebuild'), 't0': self.now, 'batches_before': len(self.batches), 'extended_t': None,
+                              'method': None, 'spawner': None, 'path_len0': {}, 'batch_t': None, 'batch': None, 'reason': None,
+                              'force_t': None}
+        tested = [T for T in SB['tests'] if not T.get('reason') and 'tp_t' in T]
+        if not RB['mode'] or not tested:
+            RB['reason'] = 'not forced (orbit.bridge_rebuild %s)' % RB['mode'] if not RB['mode'] else 'no bridge was touched'
+            self.set_phase('bridge_watch')
+            return
+        for p, e, L in self.path_ends():
+            RB['path_len0'][p.get_path_name()] = L
+        if RB['mode'] == 'fly':
+            RB['fly_t0'] = self.now
+            self.line('INFO', 's: the steered players fly their lane at %.0f cm/s until a path grows (max %.0f s)' % (
+                float(O['bridge_rebuild_fly_speed']), float(O['bridge_rebuild_fly_max_s'])))
+        else:
+            self.rebuild_extend('extend')
+        self.set_phase('bridge_rebuild')
+
+    def rebuild_flying(self):
+        RB = (self.SB or {}).get('rebuild') or {}
+        return self.phase == 'bridge_rebuild' and RB.get('mode') == 'fly' and RB.get('method') is None
+
+    def rebuild_extend(self, why):
+        """AMyHexPathSpawner::ExtendPath on the spawner whose path end is nearest the tested bridges."""
+        RB = self.SB['rebuild']
+        mids = [T['mid'] for T in self.SB['tests'] if not T.get('reason') and T.get('mid')]
+        best = None
+        for p, e, L in self.path_ends():
+            d = min([bw_dist_h(e, m) for m in mids] or [0.0])
+            if best is None or d < best[0]:
+                best = (d, p)
+        RB['force_t'] = self.now
+        if best is None or not bw_has(best[1], 'extend_path'):
+            RB['reason'] = 'no AMyHexPathSpawner with ExtendPath in the server world'
+            RB['method'] = 'none'
+            return False
+        try:
+            best[1].extend_path()
+        except Exception:
+            self.err('extend_path')
+            RB['reason'] = 'ExtendPath raised (see errors)'
+            RB['method'] = 'none'
+            return False
+        RB['method'] = 'ExtendPath (%s)' % why
+        RB['spawner'] = best[1].get_name()
+        RB['spawner_end_to_bridges_cm'] = bw_r(best[0])
+        self.event('path_extend', spawner=RB['spawner'], why=why, end_to_bridges_cm=RB['spawner_end_to_bridges_cm'])
+        self.line('INFO', 's: ExtendPath on %s (its end %.0f cm from the nearest tested bridge; %s) to make the planner run a batch' % (
+            RB['spawner'], best[0], why))
+        return True
+
+    def ph_bridge_rebuild(self):
+        SB = self.SB
+        RB = SB['rebuild']
+        O = self.O
+        if self.due('rebuild_scan', 0.5):
+            try:
+                self.scan_log(final=True)
+            except Exception:
+                self.err('scan_log')
+        if RB['extended_t'] is None:
+            for p, e, L in self.path_ends():
+                L0 = RB['path_len0'].get(p.get_path_name())
+                if L0 is not None and L > L0 + 1.0:
+                    RB['extended_t'] = self.now
+                    RB['extended_by'] = p.get_name()
+                    RB['path_growth_cm'] = round(L - L0)
+                    self.event('path_grew', spawner=p.get_name(), growth_cm=RB['path_growth_cm'])
+                    break
+        if RB['mode'] == 'fly' and RB['method'] is None:
+            if RB['extended_t'] is not None:
+                RB['method'] = 'fly'
+                RB['force_t'] = self.now
+            elif self.pt() >= float(O['bridge_rebuild_fly_max_s']):
+                if O.get('bridge_rebuild_extend_fallback'):
+                    self.rebuild_extend('no path grew in %.0f s of flying' % float(O['bridge_rebuild_fly_max_s']))
+                else:
+                    RB['method'] = 'none'
+                    RB['reason'] = 'the players flew %.0f s and no path grew' % float(O['bridge_rebuild_fly_max_s'])
+            if RB['method'] is None:
+                return
+        new = self.batches[RB['batches_before']:]
+        if new and RB['batch_t'] is None:
+            RB['batch_t'] = self.now
+            RB['batch'] = new[0]
+            self.event('planner_batch', batch=new[0])
+            self.line('INFO', 's: planner batch after the collapses: %s' % (new[0].get('line') or '')[:220])
+        if RB['batch_t'] is None and not self.log_file:
+            fresh = [e for e in SB['new'] if e.get('after_rebuild_start') and e['role'] == 'server']
+            if fresh:
+                RB['batch_t'] = self.now
+                RB['batch'] = {'inferred_from_new_bridges': len(fresh)}
+        if RB['batch_t'] is not None or RB.get('reason') or self.now - (RB['force_t'] or RB['t0']) >= float(O['bridge_rebuild_wait_s']):
+            if RB['batch_t'] is None and not RB.get('reason'):
+                RB['reason'] = 'no planner batch within %.0f s of %s' % (float(O['bridge_rebuild_wait_s']), RB['method'])
+            self.set_phase('bridge_watch')
+
     def ph_bridge_watch(self):
         ends = []
         for T in self.SB['tests']:
@@ -5791,68 +6578,230 @@ class BwRun(object):
                 continue
             st = T['roles']['server'].get('start_t')
             ends.append(T['tp_t'] + (st if st is not None else 0.0) + float(self.O['bridge_watch_s']))
+        RB = self.SB.get('rebuild') or {}
+        if RB.get('batch_t') is not None:
+            ends.append(RB['batch_t'] + float(self.O.get('bridge_rebuild_after_s') or 0.0))
         if not ends or self.now >= max(ends):
             self.safe_eval('s_bridge_collapse', self.eval_bridges)
             self.orbit_next_part()
 
+    # ---- s judgement
+
     def bridge_judge(self, T, role):
-        """One bridge copy: started within bridge_start_s of the touch (+ bridge_client_extra_s on the client), every
-        piece gone (or the actor destroyed) by start + the front's reach (farther end / CollapseSpeed + CollapseJitter)
-        + bridge_gone_margin_s, >= bridge_end_gone_frac of each end band gone, the touch band no later than the end
-        bands (bw_bridge_order), IsCollapsingOrCollapsed / bWholeCollapse true when this build has them."""
+        """One bridge copy, judged on its OWN collapse (pieces its ISMs removed; pieces that only went with the actor are
+        'credited at destroy'): started = the first own removal within bridge_start_s of the touch (+ bridge_client_extra_s
+        on the client); every piece gone (own or destroyed) by start + the front's reach (farther end / CollapseSpeed +
+        CollapseJitter) + bridge_gone_margin_s; the order (bw_bridge_order on the own removals: the touch band no later than
+        the end bands); each end band: server >= bridge_end_gone_frac gone (its destroy only follows its own last frame),
+        client >= 1 own removal (the front reached that end itself) and >= bridge_end_gone_frac own (FAIL with a
+        DestroyDelay > 0, else WARN: the server destroys it when its own front is through); client: >=
+        bridge_client_own_min_frac of all tracked pieces by its own collapse, else FAIL (most only went with the actor);
+        IsCollapsingOrCollapsed / bWholeCollapse true when this build has them (reported times are flags only)."""
         O = self.O
         st = T['roles'][role]
         L = st['L']
         s_touch = st['s_touch'] if st.get('s_touch') is not None else 0.5 * L
-        order = bw_bridge_order(st['pieces0'], [(s, t) for s, t, d in st['removed']], L, s_touch, float(O['bridge_end_frac']),
-                                float(O['bridge_touch_frac']), float(O['bridge_order_tol_s']), float(O['bridge_order_min_spread_s']))
+        real = [(s, t) for s, t, d in st['removed'] if not d]
+        n_dest = sum(1 for x in st['removed'] if x[2])
+        n0 = st['n_tracked0']
+        own_frac = (len(real) / float(n0)) if n0 else None
+        args = (L, s_touch, float(O['bridge_end_frac']), float(O['bridge_touch_frac']), float(O['bridge_order_tol_s']), float(O['bridge_order_min_spread_s']))
+        order = bw_bridge_order(st['pieces0'], real, *args)
+        order_all = bw_bridge_order(st['pieces0'], [(s, t) for s, t, d in st['removed']], *args)
         reach = max(s_touch, L - s_touch) / max(float(T.get('collapse_speed') or 1500.0), 1.0) + float(T.get('jitter') or 0.0)
         start_lim = float(O['bridge_start_s']) + (float(O['bridge_client_extra_s']) if role == 'client' else 0.0)
-        r = {'pieces_total0': st['total0'], 'pieces_left': st['total'], 'tracked0': st['n_tracked0'], 'tracked_isms': st['n_tracked_isms'],
+        start = st['first_real_t']
+        r = {'pieces_total0': st['total0'], 'pieces_left': st['total'], 'tracked0': n0, 'tracked_isms': st['n_tracked_isms'],
              'isms': st['n_isms'], 'tracked_colliding_only': st['use_colliding'], 'read_capped': st['read_capped'],
-             'started_after_s': bw_r(st['start_t'], 3), 'is_collapsing_after_s': bw_r(st['coc_t'], 3),
+             'noncolliding_pieces': st.get('noncolliding_pieces'), 'isms_info': st.get('isms_info'),
+             'started_after_s': bw_r(start, 3), 'flag_after_s': bw_r(st['flag_t'], 3), 'is_collapsing_after_s': bw_r(st['coc_t'], 3),
              'whole_collapse_after_s': bw_r(st['whole_t'], 3), 'gone_after_s': bw_r(st['gone_t'], 3), 'destroyed_after_s': bw_r(st['destroyed_t'], 3),
+             'own_removed': len(real), 'credited_at_destroy': n_dest, 'own_frac': bw_r(own_frac, 3),
              'is_collapsing_available': st['coc_avail'], 'whole_collapse_readable': st['whole_avail'], 'front_reach_s': round(reach, 3),
-             'length_cm': round(L), 's_touch_cm': round(s_touch), 'start_limit_s': start_lim, 'order': order,
-             'gone_at_destroy': sum(1 for x in st['removed'] if x[2]), 'has_end_tile_collapsed_before': st.get('has_end_collapsed0'),
+             'length_cm': round(L), 's_touch_cm': round(s_touch), 'start_limit_s': start_lim, 'order': order, 'order_incl_destroy': order_all,
+             'whole_collapse_origin': st.get('origin'), 'has_end_tile_collapsed_before': st.get('has_end_collapsed0'),
+             'destroy_delay': T.get('destroy_delay'),
              'series_cols': ['t', 'pieces', 'IsCollapsingOrCollapsed', 'bWholeCollapse'], 'series': st['series'][:60]}
         f, w = [], []
         tag = '%s %s %s' % (T['kind'], role, T.get('name'))
-        if st['start_t'] is None:
-            f.append('%s: no collapse in the %.1f s after the touch' % (tag, self.now - T['tp_t']))
+        if not n0:
+            w.append('%s: no tracked pieces (none read)' % tag)
+        if start is None:
+            if st['flag_t'] is not None or st['destroyed_t'] is not None:
+                f.append('%s: none of its own pieces went (flags at %s s, actor destroyed at %s s): it did not collapse itself' % (
+                    tag, bw_r(st['flag_t'], 2), bw_r(st['destroyed_t'], 2)))
+            else:
+                f.append('%s: no collapse in the %.1f s after the touch' % (tag, self.now - T['tp_t']))
         else:
-            if st['start_t'] > start_lim:
-                f.append('%s: collapse started %.2f s after the touch (max %.1f)' % (tag, st['start_t'], start_lim))
-            deadline = st['start_t'] + reach + float(O['bridge_gone_margin_s'])
+            if start > start_lim:
+                f.append('%s: its own collapse started %.2f s after the touch (max %.1f)' % (tag, start, start_lim))
+            deadline = start + reach + float(O['bridge_gone_margin_s'])
             r['gone_deadline_s'] = round(deadline, 3)
             if st['gone_t'] is None:
                 f.append('%s: %d of %d pieces still there %.1f s after the touch (the front needs %.2f s)' % (tag, st['total'], st['total0'], self.now - T['tp_t'], reach))
             elif st['gone_t'] > deadline:
                 f.append('%s: the last piece went %.2f s after the touch (max %.2f)' % (tag, st['gone_t'], deadline))
+        if role == 'client' and n0 and own_frac is not None and own_frac < float(O['bridge_client_own_min_frac']):
+            f.append('%s: only %d of %d pieces went by its own collapse, %d only with the actor (destroyed %s s after the touch; min %.0f %% own)' % (
+                tag, len(real), n0, n_dest, bw_r(st['destroyed_t'], 2), 100.0 * float(O['bridge_client_own_min_frac'])))
+        dd = T.get('destroy_delay')
         for band in ('start', 'end'):
             ob = order[band]
-            if ob['n0'] and st['destroyed_t'] is None and (ob['frac'] is None or ob['frac'] < float(O['bridge_end_gone_frac'])):
-                f.append('%s: only %s of the %d pieces at its %s end went' % (tag, ob['frac'], ob['n0'], band))
+            if not ob['n0']:
+                continue
+            if role == 'server':
+                oa = order_all[band]
+                if oa['frac'] is None or oa['frac'] < float(O['bridge_end_gone_frac']):
+                    f.append('%s: only %s of the %d pieces at its %s end went' % (tag, oa['frac'], ob['n0'], band))
+            elif ob['gone'] == 0:
+                f.append('%s: its own front never reached the %s end (0 of %d own removals there; %d pieces went with the actor)' % (
+                    tag, band, ob['n0'], n_dest))
+            elif ob['frac'] < float(O['bridge_end_gone_frac']):
+                msg = '%s: %s of the %d pieces at its %s end went by its own collapse before the destroy (min %s)' % (
+                    tag, ob['frac'], ob['n0'], band, O['bridge_end_gone_frac'])
+                try:
+                    has_delay = dd is not None and float(dd) > 0.0
+                except Exception:
+                    has_delay = False
+                if has_delay:
+                    f.append(msg)
+                else:
+                    w.append(msg + ' (DestroyDelay %s: the server destroys the bridge when its own front is through, the client is a little behind)' % dd)
         if order['order'] == 'end_first':
             first = 'start' if (order['start']['median_t'] or 1e9) <= (order['end']['median_t'] or 1e9) else 'end'
             f.append('%s: its %s end went first (median %.2f s) before the touch point (%.2f s): a front from that end, not from the touch' % (
                 tag, first, order[first]['median_t'], order['touch']['median_t']))
-        elif order['order'] == 'not_judged' and st['start_t'] is not None:
-            w.append('%s: collapse order not judged (pieces gone %s, spread %.2f s)' % (tag, dict((b, order[b]['gone']) for b in ('start', 'touch', 'end')), order['spread_s']))
-        if st['coc_avail'] and st['start_t'] is not None and st['coc_t'] is None and st['destroyed_t'] is None:
+        elif order['order'] == 'not_judged' and start is not None:
+            w.append('%s: collapse order not judged (own removals %s, spread %.2f s)' % (tag, dict((b, order[b]['gone']) for b in ('start', 'touch', 'end')), order['spread_s']))
+        if st['coc_avail'] and start is not None and st['coc_t'] is None and st['destroyed_t'] is None:
             f.append('%s: IsCollapsingOrCollapsed stayed false while the pieces went' % tag)
-        if st['whole_avail'] and st['start_t'] is not None and st['whole_t'] is None and st['destroyed_t'] is None:
+        if st['whole_avail'] and start is not None and st['whole_t'] is None and st['destroyed_t'] is None:
             f.append('%s: bWholeCollapse never true (the collapse came from an end tile?)' % tag)
+        if role == 'server':
+            self.bridge_judge_server_extra(T, st, r, f, w, tag)
         return r, f, w
 
+    def bridge_judge_server_extra(self, T, st, r, f, w, tag):
+        """Server copy: the moved Burrower's mesh tick option near the bridge (default kept: did the C++ switch it to
+        AlwaysTickPoseAndRefreshBones?), the bridge-check timing during the case and, for stone_below, that the touch
+        came through the rock: the padded body clear of the walk colliders when the collapse started (else WARN) and
+        WholeCollapseOrigin under the walk colliders (else WARN)."""
+        pose = st.get('pose') or []
+        ticks = [p[1] for p in pose if p[1]]
+        r['server_pose'] = {'forced_by_harness': T.get('tick_forced_by_harness'), 'class_default': T.get('tick_class_default'),
+                            'before_teleport': T.get('tick_before_tp'), 'rendered_before_teleport': T.get('rendered_before_tp'),
+                            'refresh_bones_after_s': bw_r(st.get('refresh_t'), 3), 'seen': sorted(set(ticks)),
+                            'rendered_frac': round(sum(1 for p in pose if p[2]) / float(len(pose)), 3) if pose else None,
+                            'samples_cols': ['t', 'tick_option', 'rendered', 'j2_z'], 'samples': pose[:40]}
+        if not T.get('tick_forced_by_harness') and ticks and st.get('refresh_t') is None:
+            w.append('%s: the server mesh stayed %s near the bridge (never %s within %.1f s; rendered in %s of it): the capsules used a pose the server did not refresh' % (
+                tag, sorted(set(ticks)), BW_REFRESH_BONES, float(self.O.get('bridge_pose_track_s') or 2.0), r['server_pose']['rendered_frac']))
+        cost = st.get('cost') or []
+        cb = T.get('cost_before') or {}
+        lasts = [c[1] for c in cost if c[1] is not None]
+        r['bridge_check'] = {'checks_during_case': (int(cost[-1][2] - (cb.get('count') or cost[0][2])) if cost else None),
+                             'last_ms_mean': bw_r(bw_mean(lasts), 4), 'last_ms_max': bw_r(max(lasts), 4) if lasts else None,
+                             'cpp_max_ms': bw_r(cost[-1][3], 4) if cost else bw_r(cb.get('max_ms'), 4), 'samples': cost[:30]}
+        if T['kind'] != 'stone_below':
+            return
+        g = T.get('below') or {}
+        start = st.get('first_real_t')
+        top_extra = float(g.get('body_top_extra_cm') or 180.0) + float(g.get('padding_cm') or 50.0)
+        wb = g.get('walk_bottom_z')
+        zs = [p for p in pose if p[3] is not None]
+        at = None
+        if start is not None and zs:
+            at = min(zs, key=lambda p: abs(p[0] - start))
+        clr = (wb - (at[3] + top_extra)) if (wb is not None and at is not None) else None
+        o = st.get('origin')
+        r['below'] = dict(g, j2_z_at_start=bw_r(at[3]) if at else None, walk_clearance_at_start_cm=bw_r(clr),
+                          origin_under_walk_cm=bw_r(wb - o[2]) if (wb is not None and o) else None)
+        if clr is not None and clr < 0.0:
+            w.append('%s: the padded body was %.0f cm into the walk colliders\' reach when the collapse started: not a clean from-below touch' % (tag, -clr))
+        if o and wb is not None and o[2] >= wb - 1.0:
+            w.append('%s: WholeCollapseOrigin z %.0f is at the walk colliders (bottom %.0f): touched there, not through the rock' % (tag, o[2], wb))
+
+    def bridge_rebuild_judge(self, T):
+        """No rebuild on T's end edges: FAIL when a new bridge (either machine) uses one of them; else judged only if a
+        planner batch ran after T's collapse (WARN 'not exercised' otherwise) and a platform new since the bridges part
+        began lies within bridge_rebuild_near_gap_cm (centre distance minus both flat bounds radii) of an end platform
+        (WARN: the batch was out of reach of those edges)."""
+        SB = self.SB
+        O = self.O
+        RB = SB.get('rebuild') or {}
+        m = [e for e in SB.get('new', []) if T['kind'] in e.get('matches', [])]
+        after = list(self.batches[int(T.get('batches_before') or 0):])
+        if not after and (RB.get('batch') or {}).get('inferred_from_new_bridges'):
+            after = [dict(RB['batch'], line='(no editor log: inferred from %d new server bridges after the forcing)' % RB['batch']['inferred_from_new_bridges'])]
+        out = {'new_on_end_edges': m, 'same_tile_other_side': [dict(role=e['role'], name=e['name'], hits=e['tile_hits'][T['kind']])
+                                                               for e in SB.get('new', []) if T['kind'] in e.get('tile_hits', {})],
+               'batches_after_collapse': len(after), 'batch_lines': [b.get('line', '')[:240] for b in after[:4]],
+               'forced': {'mode': RB.get('mode'), 'method': RB.get('method'), 'spawner': RB.get('spawner'), 'reason': RB.get('reason'),
+                          'path_growth_cm': RB.get('path_growth_cm'), 'batch_after_force_s': bw_r(RB['batch_t'] - (RB.get('force_t') or RB['t0']), 2)
+                          if RB.get('batch_t') is not None else None}}
+        f, w = [], []
+        if m:
+            f.append('%s: %d new AMyHexBridge on an end edge of the collapsed %s (%s)' % (
+                T['kind'], len(m), T.get('name'), [(e['role'], e['name'], e['first_seen_s'], e['edge_hits'].get(T['kind'])) for e in m][:3]))
+            return out, f, w
+        if not after:
+            w.append('%s: no-rebuild not exercised: no planner batch ran after its collapse (%s)' % (T['kind'], RB.get('reason') or RB.get('method') or 'not forced'))
+            return out, f, w
+        plats = self.server_platform_paths()
+        newp = [a for p, a in plats.items() if p not in SB.get('pre_platforms', set())]
+        best = None
+        for ep in T.get('_end_platforms') or []:
+            if not bw_valid(ep):
+                continue
+            try:
+                eo, ee = ep.get_actor_bounds(False)
+                eo, er = bw_vec(eo), math.hypot(ee.x, ee.y)
+            except Exception:
+                continue
+            for a in newp:
+                try:
+                    no, ne = a.get_actor_bounds(False)
+                    gap = bw_dist_h(eo, bw_vec(no)) - er - math.hypot(ne.x, ne.y)
+                except Exception:
+                    continue
+                if best is None or gap < best[0]:
+                    best = (gap, a.get_name(), ep.get_name())
+        out.update({'new_platforms': len(newp), 'nearest_new_platform_gap_cm': bw_r(best[0]) if best else None,
+                    'nearest_new_platform': best[1] if best else None, 'to_end_platform': best[2] if best else None})
+        if best is None or best[0] > float(O['bridge_rebuild_near_gap_cm']):
+            w.append('%s: a planner batch ran but no new platform came within %.0f cm of its end platforms (nearest %s): its end edges were not in reach' % (
+                T['kind'], float(O['bridge_rebuild_near_gap_cm']), ('%.0f cm' % best[0]) if best else 'none'))
+        return out, f, w
+
+    def bridge_cost_summary(self, tests):
+        """The bridge-check pass cost (BridgeCheckLastMs at the sampled checks, BridgeCheckMaxMs, BridgeCheckCount) over the
+        run and during the bridge cases."""
+        ser = self.R['series'].get('bridge_check', [])
+        lasts = [x[2] for x in ser if x[2] is not None]
+        for T in tests:
+            for c in ((T.get('roles') or {}).get('server') or {}).get('cost', []):
+                if c[1] is not None:
+                    lasts.append(c[1])
+        out = {'props': self.R.get('bridge_cost_props'), 'samples': len(lasts), 'last_ms_mean': bw_r(bw_mean(lasts), 4),
+               'last_ms_p95': bw_r(bw_quantile(lasts, 0.95), 4), 'last_ms_max': bw_r(max(lasts), 4) if lasts else None, 'per_burrower': {}}
+        for rec in self.alive_burrowers('server'):
+            v = self.bcost(rec['actor'])
+            out['per_burrower'][rec['name']] = {'cpp_max_ms': bw_r(v.get('max_ms'), 4), 'count': v.get('count'), 'last_ms': bw_r(v.get('last_ms'), 4),
+                                                'checks_per_s': bw_r(v['count'] / max(self.now - float(rec.get('first_t') or 0.0), 1e-3), 2) if v.get('count') else None}
+        return out
+
     def eval_bridges(self):
-        """s: per tested kind, server and client copies (bridge_judge), and no new AMyHexBridge on the collapsed one's
-        ends while watched (bridge_watch_s after its collapse started)."""
+        """s: per tested kind, server and client copies (bridge_judge), no new AMyHexBridge on the collapsed one's end
+        edges (bridge_rebuild_judge: judged only after a planner batch), the server pose and the bridge-check cost."""
         SB = self.SB
         if SB.get('evaluated'):
             return
         SB['evaluated'] = True
         if SB.get('cls') is not None:
+            try:
+                self.scan_log(final=True)
+            except Exception:
+                self.err('scan_log')
             try:
                 self.bridge_new_scan()
             except Exception:
@@ -5864,10 +6813,17 @@ class BwRun(object):
         old = None
         if bur_missing or (api and not api.get('is_collapsing_or_collapsed')):
             old = 'the Burrower has no %s / AMyHexBridge has %s' % (bur_missing, api)
+        RB = SB.get('rebuild') or {}
         res = {'reason': SB.get('reason'), 'tests': {}, 'new_bridges': SB.get('new', [])[:40], 'bridges_before': SB.get('pre_counts'),
+               'rebuild': dict((k, v) for k, v in RB.items() if k != 'path_len0'),
+               'batches_during_s': [b for b in self.batches if b.get('t_scan', 0.0) >= SB.get('t0', 0.0)][:20],
+               'touch_log': (self.R['log_scan'].get('bridge_touch') or {}).get('lines', [])[:10],
                'thresholds': dict((k, O.get(k)) for k in ('bridge_start_s', 'bridge_client_extra_s', 'bridge_gone_margin_s', 'bridge_end_frac',
                                                           'bridge_touch_frac', 'bridge_end_gone_frac', 'bridge_order_tol_s', 'bridge_watch_s',
-                                                          'bridge_match_cm', 'bridge_place', 'bridge_body_dz'))}
+                                                          'bridge_match_cm', 'bridge_edge_tol_cm', 'bridge_place', 'bridge_body_dz',
+                                                          'bridge_client_own_min_frac', 'bridge_rebuild', 'bridge_rebuild_near_gap_cm',
+                                                          'bridge_below_depth_cm', 'bridge_below_min_cm', 'bridge_below_max_cm',
+                                                          'bridge_below_walk_margin_cm', 'bridge_check_warn_ms', 'server_default_tick'))}
         if SB.get('reason'):
             self.check('s_bridge_collapse', 'WARN', 'bridge case not run: %s' % SB['reason'], res)
             return
@@ -5877,7 +6833,7 @@ class BwRun(object):
             kind = T['kind']
             if T.get('reason') or 'roles' not in T:
                 warns.append('%s: %s' % (kind, T.get('reason') or 'not teleported'))
-                res['tests'][kind] = {'reason': T.get('reason')}
+                res['tests'][kind] = dict((k, v) for k, v in T.items() if not k.startswith('_') and k != 'roles')
                 continue
             tested += 1
             tr = dict((k, v) for k, v in T.items() if not k.startswith('_') and k != 'roles')
@@ -5890,19 +6846,39 @@ class BwRun(object):
                 warns.append('%s: no client copy of %s found (spline ends within %.0f cm): client not judged' % (kind, T.get('name'), float(O['bridge_match_cm'])))
             if T.get('warn_pick'):
                 tr['pick_notes'] = T['warn_pick']
-            m = [e for e in SB.get('new', []) if kind in e.get('matches', [])]
-            tr['new_on_same_ends'] = m
-            if m:
-                fails.append('%s: %d new AMyHexBridge on the collapsed %s\'s ends (%s)' % (kind, len(m), T.get('name'), [(e['role'], e['name'], e['first_seen_s']) for e in m]))
+            rb, f, w = self.bridge_rebuild_judge(T)
+            tr['rebuild'] = rb
+            fails += f
+            warns += w
             tr['end_tiles_after'] = self.bridge_end_tiles(T['_actor']) if bw_valid(T.get('_actor')) else 'bridge gone'
             res['tests'][kind] = tr
             sv = tr.get('server') or {}
             cv = tr.get('client') or {}
-            summ.append('%s %s (%s cm, %s pieces): started %s s, gone %s s (reach %s s), ends %s/%s, order %s%s; new on its ends %d' % (
-                kind, T.get('name'), T.get('L'), sv.get('pieces_total0'), sv.get('started_after_s'), sv.get('gone_after_s'), sv.get('front_reach_s'),
-                (sv.get('order') or {}).get('start', {}).get('frac'), (sv.get('order') or {}).get('end', {}).get('frac'), (sv.get('order') or {}).get('order'),
-                ('; client started %s s, gone %s s, order %s' % (cv.get('started_after_s'), cv.get('gone_after_s'), (cv.get('order') or {}).get('order'))) if cv else '',
-                len(m)))
+            sp = sv.get('server_pose') or {}
+            summ.append('%s %s (%s cm, %s pieces, %s NoCollision): started %s s, gone %s s (reach %s s), ends gone %s/%s, order %s%s; '
+                        'server mesh %s -> refresh %s s; batches after %s, new on its end edges %d%s' % (
+                            kind, T.get('name'), T.get('L'), sv.get('pieces_total0'), sv.get('noncolliding_pieces'), sv.get('started_after_s'),
+                            sv.get('gone_after_s'), sv.get('front_reach_s'), (sv.get('order_incl_destroy') or {}).get('start', {}).get('frac'),
+                            (sv.get('order_incl_destroy') or {}).get('end', {}).get('frac'), (sv.get('order') or {}).get('order'),
+                            ('; client own %s of %s (%s at destroy), started %s s, own ends %s/%s, order %s' % (
+                                cv.get('own_removed'), cv.get('tracked0'), cv.get('credited_at_destroy'), cv.get('started_after_s'),
+                                (cv.get('order') or {}).get('start', {}).get('frac'), (cv.get('order') or {}).get('end', {}).get('frac'),
+                                (cv.get('order') or {}).get('order'))) if cv else '',
+                            sp.get('before_teleport'), sp.get('refresh_bones_after_s'), rb.get('batches_after_collapse'), len(rb.get('new_on_end_edges') or []),
+                            ('; below: J2 %s cm under the deck, walk clearance %s cm, origin %s cm under the walk colliders' % (
+                                (sv.get('below') or {}).get('depth_under_deck_cm'), (sv.get('below') or {}).get('walk_clearance_at_start_cm'),
+                                (sv.get('below') or {}).get('origin_under_walk_cm'))) if kind == 'stone_below' else ''))
+        cost = self.bridge_cost_summary(SB['tests'])
+        res['bridge_check_cost'] = cost
+        if cost.get('samples'):
+            summ.append('bridge check pass %s ms mean, %s p95, %s max over %d sampled checks (C++ max %s)' % (
+                cost['last_ms_mean'], cost['last_ms_p95'], cost['last_ms_max'], cost['samples'],
+                max([v['cpp_max_ms'] for v in cost['per_burrower'].values() if v.get('cpp_max_ms') is not None] or [None], key=lambda x: x or 0.0)))
+            lim = O.get('bridge_check_warn_ms')
+            if lim is not None and cost.get('last_ms_p95') is not None and cost['last_ms_p95'] > float(lim):
+                warns.append('bridge check pass p95 %.3f ms (over %.1f ms)' % (cost['last_ms_p95'], float(lim)))
+        else:
+            warns.append('no BridgeCheckLastMs / Count readable (%s): the bridge pass cost is not reported' % self.R.get('bridge_cost_props'))
         if not tested:
             self.check('s_bridge_collapse', 'WARN', 'no bridge tested: %s' % '; '.join(warns), res)
             return
