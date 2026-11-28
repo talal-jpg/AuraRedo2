@@ -884,6 +884,13 @@ void ABurrowerCharacter::UpdateFollow(float DeltaTime)
 	// Nothing to follow: no input, so the flying braking slows it down
 	if (!IsLivingTarget(Target, /*bRequireCombatInterface=*/false))
 	{
+		// Logged like the other exits, so a lost target (dead, gone, left the match) shows in the log
+		if (OrbitMode != OrbitModeNone)
+		{
+			UE_LOG(LogBurrower, Log, TEXT("%s: stops circling (target lost: %s)"), *GetName(),
+				Target ? *Target->GetName() : TEXT("none"));
+		}
+
 		ResetOrbit();
 		Move->MaxFlySpeed = FollowSpeed;
 		Move->MaxAcceleration = BaseMaxAcceleration;
@@ -985,6 +992,11 @@ void ABurrowerCharacter::UpdateFollow(float DeltaTime)
 	}
 	else
 	{
+		if (OrbitMode != OrbitModeNone)
+		{
+			UE_LOG(LogBurrower, Log, TEXT("%s: stops circling (orbit turned off)"), *GetName());
+		}
+
 		ResetOrbit();
 	}
 
