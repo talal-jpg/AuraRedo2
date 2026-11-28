@@ -1,0 +1,29 @@
+{
+  "_doc": "Orbit / ship / bridge-touch variant (README.md 'Orbit variant'): ONE run for the circling + whole-bridge-collapse C++ (2026-11-28). Listen server + 1 client by default; solo (PIE_Standalone, 1 player) with the same file through bw_pie_run_orbit.py's BW_ORBIT_SOLO switch (play.net_mode / num_clients merged over this). After warmup + SpawnNow (a_spawn): the players fly their lane for orbit.approach_s, then hover still over a tile and each Burrower must circle its player level with the chase goal and cut a ring of tiles (p_orbit_player); they fly off along the lane at orbit.leave_speed and the Burrowers must stop circling and chase (r_orbit_leave); player index 0 boards an airship (a placed free one, else Aura.Airship.Spawn) with Aura.Airship.Board 0, it hovers parked, then drives ahead (DebugSetInput), brakes, leaves the helm onto the deck (Aura.Airship.Exit 0): its Burrower must circle the ship with the bigger radius (q_orbit_ship); a server Burrower is teleported across one wooden and one stone AMyHexBridge and each whole bridge must collapse from the touch point, on the server and the client, with no new bridge on its ends for 10 s (s_bridge_collapse). Aura.Burrower.DebugOrbit 1 during p, r, q. No follow / cut / damage / kill phases (b..i are not in this run). Every threshold is under 'orbit' (BW_DEFAULTS in bw_pie_test.py).",
+  "run_name": "pie_orbit",
+  "orbit": {
+    "enabled": true,
+    "parts": ["player", "ship", "bridges"],
+    "debug_orbit": 1
+  },
+  "timeline": {
+    "max_game_s": 420.0,
+    "max_wall_s": 3600.0
+  },
+  "shots": {
+    "max_captures": 40,
+    "plan": [
+      {"phase": "spawn", "at": 1.0, "label": "a_spawn", "kinds": ["side"]},
+      {"phase": "orbit", "at": 9.0, "label": "p_orbit_a", "kinds": ["orbit", "player"]},
+      {"phase": "orbit", "at": 16.0, "label": "p_orbit_b", "kinds": ["orbit", "side"]},
+      {"phase": "orbit_leave", "at": 3.0, "label": "r_leave", "kinds": ["side"]},
+      {"phase": "ship_pilot", "at": 12.0, "label": "q_ship_pilot", "kinds": ["orbit"]},
+      {"phase": "ship_drive", "at": 4.0, "label": "q_ship_drive", "kinds": ["orbit"]},
+      {"phase": "ship_rider", "at": 6.0, "label": "q_ship_rider", "kinds": ["orbit"]},
+      {"phase": "bridge_wood", "at": 0.3, "label": "s_wood_03", "kinds": ["bridge"]},
+      {"phase": "bridge_wood", "at": 1.2, "label": "s_wood_12", "kinds": ["bridge"]},
+      {"phase": "bridge_stone", "at": 0.3, "label": "s_stone_03", "kinds": ["bridge"]},
+      {"phase": "bridge_stone", "at": 1.2, "label": "s_stone_12", "kinds": ["bridge"]}
+    ]
+  }
+}

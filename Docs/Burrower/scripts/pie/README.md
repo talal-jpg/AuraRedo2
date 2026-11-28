@@ -16,6 +16,7 @@ frame rate trick, missing-pawn restart, server-spline steering, gun injection, T
 | `bw_pie_config.json` | Main config (SpawnNow per player index). Merged over `BW_DEFAULTS` in the script. |
 | `bw_pie_config_auto.json` + `bw_pie_run_auto.py` | Variant: the first Burrower comes from the spawner itself (`FirstSpawnDelay`). |
 | `bw_pie_config_turns.json` + `bw_pie_run_turns.py` | Variant: players weave up/down and left/right, head path recorded, `KillAll` at speed; checks j, k, l, m (section "Turns variant"). |
+| `bw_pie_config_orbit.json` + `bw_pie_run_orbit.py` | Variant: the Burrower circles a still player and the airship, stops when the player leaves, a bridge it touches collapses whole; checks p, q, r, s (section "Orbit variant"). Listen server + client, or solo with `BW_ORBIT_SOLO`. |
 | `bw_pie_preflight.py` | Inbox script: only the read-only checks (changes nothing, no PIE). |
 | `bw_pie_report.py` | Prints the result as `PASS:/FAIL:/WARN:/INFO:` lines. Plain `python3` (or inbox). `--full` adds the data. |
 | `bw_pie_wait.sh` | Waits for the run to finish (or a crash / editor exit), progress every 30 s, then the report. |
@@ -245,6 +246,128 @@ The checks (server and client, every Burrower; numbers in `checks.<key>.data`):
 Not verified (needs the editor): that the pawns really fly the weave near the hex path (`series.weave`; if they get
 stuck on tall props raise `weave_z_floor`), how far the Burrowers lag a weaving player (b may fail in this variant;
 it is not what this run is for), and the client mesh smoothing lag in m.
+
+## Orbit variant (bw_pie_config_orbit.json): circling the player / the airship, whole-bridge collapse on touch
+
+For the 2026-11-28 C++ (Talal: the Burrower circles the player once near, and the ship with a bigger circle when he
+drives it or stands on it; a bridge it overlaps anywhere collapses whole). ONE multiplayer run covers p, q, r, s; the
+same config runs solo. `orbit.enabled` is false in `BW_DEFAULTS`, so every other config runs exactly as before
+(checked offline: same merged config and check order for all six).
+
+* Multiplayer (listen server + 1 client, the ini set as in step 1): `$H/inbox.sh pie $P/bw_pie_run_orbit.py 120`, then
+  `$P/bw_pie_wait.sh 3600`.
+* Solo (PIE_Standalone, 1 player, run name `pie_orbit_solo`; set in memory only, the ini stays):
+  `printf 'BW_ORBIT_SOLO = True\nexec(compile(open("%s").read(), "bw_pie_run_orbit.py", "exec"), globals())\n' $P/bw_pie_run_orbit.py > $W/Saved/Burrower/bw_orbit_solo.py && $H/inbox.sh pie $W/Saved/Burrower/bw_orbit_solo.py 120`
+  (`W=/mnt/new_partition/UnrealProjects/_BurrowerWork`). The wrapper then sets `BW_CONFIG_OVERRIDE = {'run_name':
+  'pie_orbit_solo', 'play': {'net_mode': 'PIE_Standalone', 'num_clients': 1}}`, which `bw_main` merges over the config
+  and pops (so it never sticks in the inbox namespace). The client halves of p, q, s are skipped (no client world).
+* Results: **`bw_pie_report.py` lists only a..i** (b..i say "pending" here: not in this run). Read p..s with
+  `python3 -c "import json; d=json.load(open('/mnt/new_partition/UnrealProjects/_BurrowerWork/Saved/Burrower/pie_result.json')); [print(k, c['status'], c['summary']) for k, c in d['checks'].items()]"`
+  or `grep -E '(PASS|FAIL|WARN): [pqrs]_' $W/Saved/Burrower/pie_log.txt | tail -4`. Numbers per Burrower / bridge in
+  `checks.<key>.data`.
+
+Timeline (game seconds, defaults; setup and a as in the main run, o from the log):
+
+| Phase | Players | What happens |
+|---|---|---|
+| `wait_pawns`, `warmup` 14 s, `spawn` | hold | As the main run: `Aura.Burrower.SpawnNow` per player, check (a). |
+| `orbit_approach` 12 s (`orbit.approach_s`) | fly the lane (900 cm/s, 5 m above the path) | Out over the hex platforms; the Burrowers chase. `Aura.Burrower.DebugOrbit 1` (server world) from here to the end of the ship part. Check e's tile tracking runs from the spawn to the end of `orbit_leave`. |
+| `orbit` up to 50 s (typ. 17 s) | hover 140 cm above a clear tile ~6 m ahead (the cut phase's `choose_hover_points`) | Per server Burrower every 0.1 s: OrbitMode, OrbitCentre, OrbitRadius, OrbitDirection, location, velocity, its target, and the client copy of the same player's Burrower at that frame. Window: capture (first OrbitMode 1, or 15 s), settle 4 s, then measured until it swept 360 deg and >= 8 s, or 26 s. |
+| `orbit_leave` 8 s | fly the lane at 2500 cm/s (`orbit.leave_speed`) | p is evaluated at 2.5 s (rotor cuts replicated), r at the end. |
+| `ship_spawn` ~1-3 s | hold | A free placed AAirshipPawn, else `Aura.Airship.Spawn` in the server world (60 m ahead of and 15 m above player 0's pawn; the clone's StartupMap has no drivable ship placed, only a static SM_Airship). Then `Aura.Airship.Board 0` (player controller 0 of the server world = the host). No ship / no pilot within 3 s: q is WARN with the reason. |
+| `ship_pilot` up to 45 s (typ. 15-20 s) | the pilot is no longer steered (its pawn is the ship) | Window for the Burrower whose TargetPlayer belongs to that player: capture (OrbitMode 2, or 25 s), settle 4 s, measure 10 s. Hull geometry every sample. |
+| `ship_drive` 6 s, `ship_brake` 3 s | | `AAirshipPawn::DebugSetInput(0.35, 0, 0, 0)` (the pilot is the host, so it replaces the keys), then brake, then `DebugClearInput`. Information + WARN only. |
+| `ship_exit` up to 4 s, `ship_rider` up to 45 s (typ. 11 s) | the rider is not steered (no MOVE_Flying forced) | `Aura.Airship.Exit 0`: the pilot stands on the planks behind the wheel, walking with the ship as its base (UnboardPilot) = a deck rider. Window: settle 3 s, measure 8 s; q evaluated. |
+| `bridge_wood`, `bridge_stone` up to 8 s each | hold | DebugOrbit back to its old value. Pick, snapshot both copies, teleport a server Burrower across the bridge; every frame: collapse state and pieces on both machines. |
+| `bridge_watch` | hold | Until 10 s after the last collapse started (new bridges listed every 0.5 s); s evaluated, finish. |
+
+About 2.5 min of game time after the warmup (5-6 min wall at ~15 fps). `timeline.max_game_s` is 420 in this config.
+
+The checks (thresholds are `orbit.*` in `BW_DEFAULTS`; "R" = the Burrower's OrbitRadius, median over the window):
+
+* **(p) p_orbit_player** (every server Burrower + its client copy): OrbitMode == 1 in >= 90 % of the window
+  (`mode_frac_min`; never 1 within 15 s: FAIL); OrbitRadius within 5 % of OrbitRadiusPlayer (`radius_tol_frac`); the
+  horizontal distance actor (head) -> OrbitCentre inside R x (1 -+ 0.25) (`band_frac`) in >= 95 % of the samples
+  (`band_outlier_frac` 0.05); swept angle round the centre >= 300 deg (`min_progress_deg`; the window aims at 360,
+  ~11.2 s at the expected 1400 cm/s = min(OrbitSpeed, 0.9 x TurnRate x R)); height: |actor z - (player z +
+  FollowHeightOffset)| mean <= 150 cm and p95 <= 300 (`z_tol_mean_cm`, `z_tol_p95_cm`); OrbitCentre within 400 cm
+  (median, horizontal) of the player (`centre_tol_cm`); the client copy inside the same band in >= 90 % of its samples
+  (`client_band_frac_min`; its position error to the server copy is reported). The ring: check e's tile tracking
+  (rotor-class removals) during the window whose tile lies R x (1 -+ 0.25) -+ 250 cm (`ring_pad_cm`) from the mean
+  centre: >= 1 (`ring_min_tiles`), and every one of them gone on the client (no client tile within 30 cm). No cut while
+  tiles were under that band (tops within -210..+520 cm of the goal height at the window start, `ring0` in the data):
+  FAIL; no tile under it at all: WARN (not judged). OrbitDirection's sign vs the swept angle (+1 = the angle grows as
+  yaw does, clockwise seen from above): WARN when they disagree.
+* **(r) r_orbit_leave** (every server Burrower): it was circling at the end of p's window (else WARN, not judged);
+  OrbitMode 0 within 5 s after the players start leaving (`leave_max_s`; the C++ stops circling beyond R + 2 x
+  OrbitCaptureMargin); then, over the mode-0 samples, it chases: mean cos(horizontal velocity, direction to its player)
+  >= 0.5 (`chase_cos_min`) and mean horizontal speed >= 0.7 x FollowSpeed (`chase_speed_frac`). Reported: distance at
+  the exit, the player's top speed (under half of leave_speed: WARN), times it circled the moving player again.
+* **(q) q_orbit_ship** (the pilot's Burrower, then the same player's as a deck rider; server + client copy): OrbitMode
+  == 2 in >= 90 %; OrbitRadius within 15 % (`ship_radius_tol_frac`) of the hull's flat half diagonal + ShipOrbitMargin
+  (half diagonal from HullCollision's local bounds x scale, ~28.5 m, or from its world box; both reported); OrbitCentre
+  within 500 cm (median, horizontal) of the hull bounds centre (`ship_centre_tol_cm`); distance band and client band as
+  in p; swept >= 90 deg (`ship_min_progress_deg`; the window is 10 s of a ~19.5 s circle); height = hull bounds centre
+  z + ShipOrbitHeightOffset within the z tolerances. Rider: on the ship in >= 50 % of the window (movement base owned by
+  the ship, or inside the hull's local box up to 400 cm above it), else its failures become a WARN. Drive (6 s at
+  throttle 0.35): OrbitMode 2 share, centre vs hull, ship speed; under 50 % (`ship_drive_mode_frac_min`): WARN. No
+  AAirshipPawn class / no ship / boarding failed: WARN with the reason.
+* **(s) s_bridge_collapse** (one wooden = `is_bottom_bridge` false, one stone = true; server + client copy): the pick
+  is an intact bridge (not `is_collapsing_or_collapsed()`, not `has_end_tile_collapsed()`, PCG pieces on both machines,
+  >= 600 cm long), preferably >= 60 m from every other server Burrower and its circle and >= 25 m from the moved one
+  (the anim trail restarts after a jump > 20 m, so the body is straight). The client copy is the bridge whose spline
+  end points match within 300 cm. Snapshot of each copy: every ISM's count, and for the colliding ISMs (all if none
+  collides) every instance position with its arc length along the spline. Teleport (server,
+  `set_actor_location_and_rotation` with teleport, movement stopped): J2_Midbody's PA capsule centre 30 cm above the
+  deck point halfway along the spline (snapped to the nearest tracked piece if that is > 300 cm away), facing ACROSS
+  the bridge (`bridge_place` `across`: head and rotor 8 m out to the side, far from the end tiles; `along` is
+  possible). Every frame: started = `is_collapsing_or_collapsed()` or `whole_collapse` (bWholeCollapse, readable as
+  VisibleInstanceOnly) or a piece gone; which tracked pieces went when (re-read only when an ISM's count changes);
+  gone = 0 instances or the actor destroyed. PASS per copy: started within 2 s of the touch (client + 1 s), all pieces
+  gone by start + max(s, L - s) / CollapseSpeed + CollapseJitter + 1 s, >= 90 % of the pieces in each end quarter gone
+  (`bridge_end_frac` 0.25, `bridge_end_gone_frac`), the pieces within 15 % of the length around the touch point went
+  no later (median time) than either end quarter (+ 0.05 s): order `touch_first`; an end quarter first = `end_first`
+  = a front from that end (the old end-tile collapse): FAIL; spread < 0.1 s: not judged (WARN).
+  IsCollapsingOrCollapsed / bWholeCollapse never true while the pieces went: FAIL. And no NEW AMyHexBridge (not there
+  when the bridges part began) whose Ends (both platforms + tiles, `get_ends()`) or spline end points (300 cm) match a
+  collapsed one, on either machine, until 10 s after its collapse started (`bridge_watch_s`). The end tiles before /
+  after and `has_end_tile_collapsed` are reported. No bridge of a kind: WARN for that kind.
+* A build without the new properties (OrbitMode etc., `bCollapseBridgesOnTouch`, `IsCollapsingOrCollapsed`): the
+  preflight lists what is missing; the dependent check is a WARN with its would-be verdict, never a crash.
+
+Config keys (`orbit`, all in `BW_DEFAULTS`): `parts` (`player`, `ship`, `bridges`, in that order; leave one out to skip
+it), `debug_orbit` (1; None leaves the CVar alone), `dt` (0.1 s sampling), `approach_s`, the p / r windows and
+thresholds above (`capture_timeout_s`, `settle_s`, `measure_min_s`, `measure_max_s`, `full_deg`, `phase_max_s`, ...,
+`leave_speed`, `leave_s`), the ship (`ship_use_placed`, `ship_spawn_cmd`, `ship_board_index`, `ship_board_wait_s`,
+`ship_capture_timeout_s`, `ship_settle_s`, `ship_measure_s`, `ship_drive_s` 0 = no drive, `ship_drive_throttle`,
+`ship_brake_s`, `ship_rider` false = no deck rider, `ship_exit_wait_s`, `ship_rider_settle_s`, `ship_rider_measure_s`,
+`ship_rider_zone_cm`), the bridges (`bridge_kinds`, `bridge_place`, `bridge_body_dz`, `bridge_snap_cm`,
+`bridge_min_len_cm`, `bridge_clear_cm`, `bridge_min_jump_cm`, `bridge_match_cm`, `bridge_start_s`,
+`bridge_client_extra_s`, `bridge_gone_margin_s`, `bridge_observe_max_s`, `bridge_watch_s`, `bridge_end_frac`,
+`bridge_touch_frac`, `bridge_end_gone_frac`, `bridge_order_tol_s`, `bridge_order_min_spread_s`, `bridge_max_read`).
+Shot kinds of this variant: `orbit` (straight down over the player's latest OrbitCentre, the whole circle in view) and
+`bridge` (the bridge under test from the side).
+
+Property names read (Python: UE drops a bool's `b`, CamelCase -> snake_case; the C++ name is tried as well):
+`orbit_mode`, `orbit_centre`, `orbit_radius`, `orbit_direction` (VisibleInstanceOnly, so `get_editor_property` reads
+them on the server copy; not replicated, so the client copy is judged against the server's centre), `orbit_enabled`,
+`orbit_radius_player`, `orbit_capture_margin`, `orbit_lead_angle_deg`, `orbit_speed`, `orbit_turn_speed_fraction`,
+`ship_orbit_margin`, `ship_orbit_height_offset`, `ship_chase_speed`, `ship_chase_acceleration`,
+`collapse_bridges_on_touch`, `bridge_check_interval`, `bridge_touch_padding`, `turn_rate`, `follow_speed`,
+`catch_up_speed`, `follow_height_offset`; AMyHexBridge `is_collapsing_or_collapsed()`, `whole_collapse`, `get_ends()`,
+`has_end_tile_collapsed()`, `is_bottom_bridge`, `bridge_spline`, `collapse_speed`, `collapse_jitter`; AAirshipPawn
+`get_pilot()`, `has_pilot()`, `is_airship_dead()`, `debug_set_input()`, `debug_clear_input()`, `hull_collision`. The
+generated stub (2026-11-22) predates the airship and the new C++, so `stub_lint.py` cannot check those names: they
+come from the headers (BurrowerCharacter.h / MyHexBridge.h as written on 2026-11-28, AirshipPawn.h).
+
+Not verified (needs the editor and the new build): where `Aura.Airship.Spawn` puts the ship on StartupMap (60 m ahead
+of the host, 15 m up; props under it are pushed by the hull), that throttle 0.35 moves it noticeably in 6 s, that
+`Aura.Airship.Exit` leaves the character on the deck as a rider (read from UnboardPilot's comment), whether there are
+tiles under a 25 m ring round the hover point (else p's ring part is a WARN), the PCG ISMs' collision flags as Python
+reads them, and where the stone walk colliders sit relative to the spline (the touch puts J2's capsule, radius 175 +
+padding 50, 30 cm above the spline). `bw_pie_cleanup.py` restores DebugRotorBox and Match.Enable from
+`pie_restore.json` but not `Aura.Burrower.DebugOrbit` (the run's own restore does): after a crashed run type
+`Aura.Burrower.DebugOrbit 0` (debug drawing only).
 
 ## Safety and cleanup
 
