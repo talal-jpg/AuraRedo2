@@ -7,8 +7,12 @@
 #include "AbilitySystem/MyAbilitySystemComponent.h"
 #include "AbilitySystem/MyAttributeSet.h"
 #include "AbilitySystem/Data/DA_MyEnemyCharacterClassInfo.h"
+#include "Actors/MyHexBridge.h"
 #include "Actors/MyHexPlatform.h"
+#include "Airship/AirshipPawn.h"
 #include "Airship/AirshipSubsystem.h"
+#include "AnimationRuntime.h"
+#include "CollisionQueryParams.h"
 #include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -16,6 +20,8 @@
 #include "Components/StaticMeshComponent.h"
 #include "Components/WidgetComponent.h"
 #include "DrawDebugHelpers.h"
+#include "Engine/OverlapResult.h"
+#include "Engine/SkinnedAsset.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -29,7 +35,11 @@
 #include "Net/UnrealNetwork.h"
 #include "PhysicsEngine/BodyInstance.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "PhysicsEngine/PhysicsAsset.h"
+#include "PhysicsEngine/SkeletalBodySetup.h"
+#include "ReferenceSkeleton.h"
 #include "UI/UserWidgets/MyUserWidget.h"
+#include "WorldCollision.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogBurrower, Log, All);
 
@@ -39,8 +49,105 @@ namespace BurrowerCharacterPrivate
 	TAutoConsoleVariable<int32> CVarDebugRotorBox(
 		TEXT("Aura.Burrower.DebugRotorBox"),
 		0,
-		TEXT("1: the server draws every Burrower's rotor box at each tile check (green, red when it cut tiles; the box stretched by the sweep and lead in yellow)."),
+		TEXT("1: the server draws every Burrower's rotor box at each tile check (green, red when it cut tiles; the box stretched by the sweep and lead in yellow). ")
+		TEXT("2: also the bridge check's body capsules and rotor box at each bridge check (magenta, red where they touch a bridge)."),
 		ECVF_Default);
+
+	TAutoConsoleVariable<int32> CVarDebugOrbit(
+		TEXT("Aura.Burrower.DebugOrbit"),
+		0,
+		TEXT("1: the server draws every Burrower's orbit circle each update (green round a player, cyan round a ship, grey while it chases), ")
+		TEXT("its centre, the enter and leave rings, the goal it steers at (yellow) and the mode."),
+		ECVF_Default);
+
+	// OrbitMode values
+	constexpr uint8 OrbitModeNone = 0;
+	constexpr uint8 OrbitModePlayer = 1;
+	constexpr uint8 OrbitModeShip = 2;
+
+	// Slowest the orbit lets it fly (cm/s), so it keeps steering where a moving ship's frame asks for almost no speed
+	constexpr double MinOrbitFlySpeed = 300.0;
+
+	// Round a moving ship it aims where the lead point will be when it gets there, at most this far ahead (s)
+	constexpr double ShipLeadMaxTime = 3.0;
+
+	// A rotor box move longer than this (cm) between two bridge checks is a jump (spawn, teleport), not a sweep
+	constexpr double BridgeSweepMaxMove = 3000.0;
+
+	/**
+	 * Ship circle (not player circle) for Target: Ship is driven (HasPilot; Target is then the ship itself, or anyone
+	 * aboard it), or Target rides it: attached to it (the seated pilot, a gunner), or on its deck / jumping on it.
+	 * FindShipCarrying already returned Ship for one of these, so this mostly screens out a ship target without a pilot.
+	 */
+	bool IsShipOrbitTarget(const AAirshipPawn* Ship, const APawn* Target)
+	{
+		if (Ship->HasPilot())
+		{
+			return true;
+		}
+
+		const ACharacter* Character = Cast<ACharacter>(Target);
+
+		if (!Character)
+		{
+			return false;
+		}
+
+		for (const AActor* Parent = Character->GetAttachParentActor(); Parent; Parent = Parent->GetAttachParentActor())
+		{
+			if (Parent == Ship)
+			{
+				return true;
+			}
+		}
+
+		return Ship->IsRiding(Character) || Ship->IsPassengerCandidate(Character);
+	}
+
+	/** The bridge Actor belongs to: the bridge itself (its PCG pieces) or an actor attached to it (a torch). */
+	AMyHexBridge* FindOwningBridge(AActor* Actor)
+	{
+		for (int32 Depth = 0; Actor && Depth < 3; ++Depth, Actor = Actor->GetAttachParentActor())
+		{
+			if (AMyHexBridge* Bridge = Cast<AMyHexBridge>(Actor))
+			{
+				return Bridge;
+			}
+		}
+
+		return nullptr;
+	}
+
+#if !UE_BUILD_SHIPPING
+	/** Aura.Burrower.DebugOrbit: one frame of the circle, its rings, the goal and the mode. */
+	void DrawOrbitDebug(const UWorld* World, const FVector& Location, uint8 Mode, uint8 CircleMode, const FVector& Centre, double Radius,
+		double Margin, int32 Direction, const FVector& Goal, double Speed)
+	{
+		if (!World || CircleMode == OrbitModeNone || Radius <= 0.0)
+		{
+			return;
+		}
+
+		const FColor CircleColor = Mode == OrbitModePlayer ? FColor::Green : (Mode == OrbitModeShip ? FColor::Cyan : FColor(150, 150, 150));
+		const FColor RingColor(90, 90, 90);
+		const FVector AxisA(1.0, 0.0, 0.0);
+		const FVector AxisB(0.0, 1.0, 0.0);
+
+		DrawDebugCircle(World, Centre, Radius, 96, CircleColor, false, -1.f, 0, 12.f, AxisA, AxisB, false);
+		DrawDebugCircle(World, Centre, Radius + Margin, 96, RingColor, false, -1.f, 0, 3.f, AxisA, AxisB, false);
+		DrawDebugCircle(World, Centre, Radius + 2.0 * Margin, 96, RingColor, false, -1.f, 0, 1.f, AxisA, AxisB, false);
+		DrawDebugSphere(World, Centre, 80.f, 8, CircleColor, false, -1.f, 0, 4.f);
+		DrawDebugLine(World, Location, Goal, FColor::Yellow, false, -1.f, 0, 6.f);
+		DrawDebugSphere(World, Goal, 100.f, 8, FColor::Yellow, false, -1.f, 0, 4.f);
+
+		const TCHAR* ModeName = Mode == OrbitModePlayer ? TEXT("ORBIT PLAYER") : (Mode == OrbitModeShip ? TEXT("ORBIT SHIP") : (CircleMode == OrbitModeShip ? TEXT("CHASE SHIP") : TEXT("CHASE")));
+		const FString Text = FString::Printf(TEXT("%s dir %+d r %.0f dist %.0f v %.0f"), ModeName, Direction, Radius,
+			FVector::Dist2D(Location, Centre), Speed);
+
+		// Duration 0: drawn this frame only (-1 would keep it)
+		DrawDebugString(World, Location + FVector(0.0, 0.0, 500.0), Text, nullptr, CircleColor, 0.f, true, 1.2f);
+	}
+#endif
 
 	// Below this speed (cm/s) the replicated velocity counts as "already stopped"
 	constexpr double MinMovingSpeed = 10.0;
@@ -172,6 +279,9 @@ void ABurrowerCharacter::BeginPlay()
 		{
 			GetMesh()->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
 		}
+
+		// The body capsules the bridge check uses (from the physics asset)
+		BuildBridgeTouchShapes();
 	}
 
 	// A client that got the actor after its death
@@ -323,6 +433,7 @@ void ABurrowerCharacter::HandleBurrowerDeath()
 	}
 
 	bHasLastRotorBoxCentre = false;
+	bHasLastBridgeRotorCentre = false;
 
 	if (bHideHealthBarOnDeath && HealthBarWidgetComponent)
 	{
@@ -636,6 +747,22 @@ void ABurrowerCharacter::Tick(float DeltaTime)
 			RotorCheckTimer = RotorCheckInterval > 0.f ? FMath::Fmod(RotorCheckTimer, RotorCheckInterval) : 0.f;
 			CheckRotorTiles(DeltaTime);
 		}
+
+		// A bridge any part of the body touches collapses whole
+		if (bCollapseBridgesOnTouch)
+		{
+			BridgeCheckTimer += DeltaTime;
+
+			if (BridgeCheckTimer >= BridgeCheckInterval)
+			{
+				BridgeCheckTimer = BridgeCheckInterval > 0.f ? FMath::Fmod(BridgeCheckTimer, BridgeCheckInterval) : 0.f;
+				CheckBridgeTouch();
+			}
+		}
+		else
+		{
+			bHasLastBridgeRotorCentre = false;
+		}
 	}
 
 	// After the server's turn this tick, so its sample is exactly this tick's turn
@@ -644,6 +771,8 @@ void ABurrowerCharacter::Tick(float DeltaTime)
 
 void ABurrowerCharacter::UpdateFollow(float DeltaTime)
 {
+	using namespace BurrowerCharacterPrivate;
+
 	UCharacterMovementComponent* Move = GetCharacterMovement();
 
 	if (!Move || DeltaTime <= 0.f)
@@ -651,24 +780,168 @@ void ABurrowerCharacter::UpdateFollow(float DeltaTime)
 		return;
 	}
 
+	// As the Blueprint set it, before ship mode first raises it
+	if (!bHasBaseMaxAcceleration)
+	{
+		BaseMaxAcceleration = Move->MaxAcceleration;
+		bHasBaseMaxAcceleration = true;
+	}
+
 	APawn* Target = TargetPlayer;
 
 	// Nothing to follow: no input, so the flying braking slows it down
 	if (!IsLivingTarget(Target, /*bRequireCombatInterface=*/false))
 	{
+		ResetOrbit();
 		Move->MaxFlySpeed = FollowSpeed;
+		Move->MaxAcceleration = BaseMaxAcceleration;
 		return;
 	}
 
-	FVector Goal = Target->GetActorLocation() + FVector(0.0, 0.0, FollowHeightOffset);
+	const FVector Location = GetActorLocation();
 
-	if (KeepBehindDistance > 0.f)
+	// The circle for this target now: round the ship he drives or rides, else round him. Off: none, the old chase.
+	uint8 CircleMode = OrbitModeNone;
+	FVector Centre = FVector::ZeroVector;
+	double Radius = 0.0;
+	FVector CentreVelocity = FVector::ZeroVector;
+	const double Margin = FMath::Max(static_cast<double>(OrbitCaptureMargin), 0.0);
+
+	if (bOrbitEnabled)
 	{
-		Goal += GetBehindDirection(Target, 150.f) * KeepBehindDistance;
+		ResolveOrbitCircle(Target, CircleMode, Centre, Radius, CentreVelocity);
+
+		const FVector ToCentre(Centre.X - Location.X, Centre.Y - Location.Y, 0.0);
+		const double CentreDistance = ToCentre.Size();
+		bool bLeftThisUpdate = false;
+
+		// Out: too far (hysteresis: twice the margin), or a new target or mode (a player stepping onto a ship), which
+		// is looked at again next update
+		if (OrbitMode != OrbitModeNone
+			&& (OrbitTarget.Get() != Target || OrbitMode != CircleMode || CentreDistance > Radius + 2.0 * Margin))
+		{
+			UE_LOG(LogBurrower, Log, TEXT("%s: stops circling (%s, %.0f cm from the centre)"), *GetName(),
+				OrbitTarget.Get() != Target ? TEXT("new target") : (OrbitMode != CircleMode ? TEXT("new mode") : TEXT("out of reach")), CentreDistance);
+
+			OrbitMode = OrbitModeNone;
+			OrbitDirection = 0;
+			OrbitTarget.Reset();
+			bLeftThisUpdate = true;
+		}
+
+		// In: close enough. It keeps turning the way it already goes: the sign of (velocity x to the centre).Z is the
+		// sign of the rate of its angle round the centre (heading +X with the centre at +Y: the angle grows).
+		if (OrbitMode == OrbitModeNone && !bLeftThisUpdate && CentreDistance < Radius + Margin)
+		{
+			// Relative to the centre: round a moving ship the world velocity is mostly the ship's own
+			FVector Along = GetVelocity() - CentreVelocity;
+			Along.Z = 0.0;
+
+			if (Along.SizeSquared() < FMath::Square(100.0))
+			{
+				Along = GetActorForwardVector().GetSafeNormal2D();
+			}
+
+			const double Turn = Along.X * ToCentre.Y - Along.Y * ToCentre.X;
+
+			OrbitMode = CircleMode;
+			OrbitTarget = Target;
+			OrbitDirection = Turn < 0.0 ? -1 : 1;
+
+			UE_LOG(LogBurrower, Log, TEXT("%s: circles the %s (radius %.0f cm, direction %+d, %.0f cm from the centre)"), *GetName(),
+				CircleMode == OrbitModeShip ? TEXT("ship") : TEXT("player"), Radius, OrbitDirection, CentreDistance);
+		}
+
+		OrbitCentre = Centre;
+		OrbitRadius = static_cast<float>(Radius);
+	}
+	else
+	{
+		ResetOrbit();
 	}
 
-	const FVector ToGoal = Goal - GetActorLocation();
-	const double Distance = ToGoal.Size();
+	// A ship target needs the push to turn and change speed at 50-100 m/s
+	Move->MaxAcceleration = CircleMode == OrbitModeShip ? FMath::Max(BaseMaxAcceleration, ShipChaseAcceleration) : BaseMaxAcceleration;
+
+#if !UE_BUILD_SHIPPING
+	const bool bDebugOrbit = CVarDebugOrbit.GetValueOnGameThread() > 0;
+#endif
+
+	if (OrbitMode != OrbitModeNone)
+	{
+		// The goal: the point OrbitLeadAngleDeg ahead of it round the centre, in the kept direction. Pure pursuit of a
+		// point Lead ahead on a circle of radius Rg settles on the radius Rg x cos(Lead) (there the line to the point is
+		// the tangent), so the point sits on Radius / cos(Lead) and the head flies round Radius itself. In the turn the
+		// velocity lags the heading (the movement component bends it by its acceleration), which alone flies about
+		// 10 % wide at 4000 cm/s2, so the point's radius also takes the error back once: Radius - (distance - Radius).
+		// Simulated (orbit_sim.py, notes): about 5 % wide round a still player, stable down to 1000 cm/s2 and a 15 deg
+		// lead; a gain of 2 oscillates there.
+		const FVector FromCentre(Location.X - Centre.X, Location.Y - Centre.Y, 0.0);
+		const double LeadRad = FMath::DegreesToRadians(FMath::Clamp(static_cast<double>(OrbitLeadAngleDeg), 1.0, 80.0));
+		const double CorrectedRadius = FMath::Clamp(2.0 * Radius - FromCentre.Size(), 0.5 * Radius, 1.5 * Radius);
+		const double GoalRadius = CorrectedRadius / FMath::Cos(LeadRad);
+		const double Angle = FromCentre.SizeSquared() > 1.0
+			? FMath::Atan2(FromCentre.Y, FromCentre.X)
+			: FMath::DegreesToRadians(GetActorRotation().Yaw);
+		const double GoalAngle = Angle + static_cast<double>(OrbitDirection) * LeadRad;
+		const FVector LeadPoint = Centre + FVector(FMath::Cos(GoalAngle), FMath::Sin(GoalAngle), 0.0) * GoalRadius;
+
+		// Along the circle: OrbitSpeed, at most OrbitTurnSpeedFraction of what TurnRate can bend round this radius
+		const double TurnRateRad = FMath::DegreesToRadians(static_cast<double>(TurnRate));
+		const double CircleSpeed = FMath::Max(
+			FMath::Min(static_cast<double>(OrbitSpeed), static_cast<double>(OrbitTurnSpeedFraction) * TurnRateRad * Radius),
+			MinOrbitFlySpeed);
+
+		FVector Goal = LeadPoint;
+		double Speed = CircleSpeed;
+
+		if (OrbitMode == OrbitModeShip)
+		{
+			// Round a moving ship: the same pursuit at CircleSpeed in the ship's frame, so the world velocity it needs is
+			// the ship's plus CircleSpeed toward the lead point. Aiming at where the lead point will be when it gets
+			// there (Goal - Location = T x that velocity) gives its direction, and the speed is its size: slower on the
+			// side where it must fall back along the ship, faster where it overtakes. A ship faster than the cap
+			// (FollowSpeed + ShipChaseSpeed) leaves it behind: it drops out past radius + 2 x margin and chases.
+			const FVector ToLead(LeadPoint.X - Location.X, LeadPoint.Y - Location.Y, 0.0);
+			const double LeadTime = FMath::Min(ToLead.Size() / CircleSpeed, ShipLeadMaxTime);
+			const FVector Wanted = CentreVelocity + ToLead.GetSafeNormal() * CircleSpeed;
+			const double MaxSpeed = FMath::Max(static_cast<double>(FollowSpeed) + static_cast<double>(ShipChaseSpeed), MinOrbitFlySpeed);
+
+			Goal += CentreVelocity * LeadTime;
+			Speed = FMath::Clamp(Wanted.Size(), MinOrbitFlySpeed, MaxSpeed);
+		}
+
+		Move->MaxFlySpeed = static_cast<float>(Speed);
+
+		const FRotator Heading = SteerToward(Goal, DeltaTime);
+
+		// Full throttle: StopDistance / SlowdownDistance are for the chase goal
+		AddMovementInput(Heading.Vector(), 1.f);
+
+#if !UE_BUILD_SHIPPING
+		if (bDebugOrbit)
+		{
+			DrawOrbitDebug(GetWorld(), Location, OrbitMode, CircleMode, Centre, Radius, Margin, OrbitDirection, Goal, Speed);
+		}
+#endif
+
+		return;
+	}
+
+	// Chase. A ship: toward the hull's centre, at the circle's height (it circles from radius + OrbitCaptureMargin)
+	FVector Goal = Centre;
+
+	if (CircleMode != OrbitModeShip)
+	{
+		Goal = Target->GetActorLocation() + FVector(0.0, 0.0, FollowHeightOffset);
+
+		if (KeepBehindDistance > 0.f)
+		{
+			Goal += GetBehindDirection(Target, 150.f) * KeepBehindDistance;
+		}
+	}
+
+	const double Distance = FVector::Dist(Goal, Location);
 
 	// Faster when far behind
 	float CatchUpAlpha = 0.f;
@@ -682,7 +955,48 @@ void ABurrowerCharacter::UpdateFollow(float DeltaTime)
 		CatchUpAlpha = 1.f;
 	}
 
-	Move->MaxFlySpeed = FMath::Lerp(FollowSpeed, FMath::Max(CatchUpSpeed, FollowSpeed), CatchUpAlpha);
+	const float TopCatchUpSpeed = FMath::Max(CatchUpSpeed, FollowSpeed);
+	float ChaseSpeed = FMath::Lerp(FollowSpeed, TopCatchUpSpeed, CatchUpAlpha);
+
+	// Chasing a ship: plus the ship's own speed, at most CatchUpSpeed + ShipChaseSpeed
+	if (CircleMode == OrbitModeShip)
+	{
+		ChaseSpeed = FMath::Min(ChaseSpeed + static_cast<float>(CentreVelocity.Size()), TopCatchUpSpeed + FMath::Max(ShipChaseSpeed, 0.f));
+	}
+
+	Move->MaxFlySpeed = ChaseSpeed;
+
+	const FRotator HeadingRotation = SteerToward(Goal, DeltaTime);
+
+	// Throttle, from the front of the blades (the rotor box without its padding, about 1.8 m ahead of the actor
+	// location): full beyond SlowdownDistance, none inside StopDistance
+	const double BladeReach = RotorBox ? FVector::Dist(RotorBox->GetComponentLocation(), Location) + FMath::Abs(RotorHalfSize.X) : 0.0;
+	const double ThrottleDistance = FMath::Max(Distance - BladeReach, 0.0);
+	float Throttle = 1.f;
+
+	if (ThrottleDistance <= StopDistance)
+	{
+		Throttle = 0.f;
+	}
+	else if (SlowdownDistance > StopDistance)
+	{
+		Throttle = FMath::Clamp(static_cast<float>((ThrottleDistance - StopDistance) / (SlowdownDistance - StopDistance)), 0.f, 1.f);
+	}
+
+	// Moves along its heading (the movement component's acceleration is limited by MaxAcceleration)
+	AddMovementInput(HeadingRotation.Vector(), Throttle);
+
+#if !UE_BUILD_SHIPPING
+	if (bDebugOrbit)
+	{
+		DrawOrbitDebug(GetWorld(), Location, OrbitModeNone, CircleMode, Centre, Radius, Margin, 0, Goal, ChaseSpeed);
+	}
+#endif
+}
+
+FRotator ABurrowerCharacter::SteerToward(const FVector& Goal, float DeltaTime)
+{
+	const FVector ToGoal = Goal - GetActorLocation();
 
 	// Heading: yaw and pitch each turn toward the goal at TurnRate at most, so the body sweeps in curves. Apart, not
 	// along one arc: with the goal behind and a little above or below, that arc is nearly all pitch, which the
@@ -706,23 +1020,54 @@ void ABurrowerCharacter::UpdateFollow(float DeltaTime)
 
 	SetActorRotation(HeadingRotation);
 
-	// Throttle, from the front of the blades (the rotor box without its padding, about 1.8 m ahead of the actor
-	// location): full beyond SlowdownDistance, none inside StopDistance
-	const double BladeReach = RotorBox ? FVector::Dist(RotorBox->GetComponentLocation(), GetActorLocation()) + FMath::Abs(RotorHalfSize.X) : 0.0;
-	const double ThrottleDistance = FMath::Max(Distance - BladeReach, 0.0);
-	float Throttle = 1.f;
+	return HeadingRotation;
+}
 
-	if (ThrottleDistance <= StopDistance)
+void ABurrowerCharacter::ResolveOrbitCircle(const APawn* Target, uint8& OutMode, FVector& OutCentre, double& OutRadius, FVector& OutCentreVelocity) const
+{
+	using namespace BurrowerCharacterPrivate;
+
+	OutMode = OrbitModeNone;
+	OutCentre = FVector::ZeroVector;
+	OutRadius = 0.0;
+	OutCentreVelocity = FVector::ZeroVector;
+
+	if (!IsValid(Target))
 	{
-		Throttle = 0.f;
-	}
-	else if (SlowdownDistance > StopDistance)
-	{
-		Throttle = FMath::Clamp(static_cast<float>((ThrottleDistance - StopDistance) / (SlowdownDistance - StopDistance)), 0.f, 1.f);
+		return;
 	}
 
-	// Moves along its heading (the movement component's acceleration is limited by MaxAcceleration)
-	AddMovementInput(HeadingRotation.Vector(), Throttle);
+	// Ship: the one he drives (the target is then the ship itself), or the one he rides (pilot, gunner, deck)
+	AAirshipPawn* Ship = UAirshipSubsystem::FindShipCarrying(Target);
+	const UStaticMeshComponent* Hull = IsValid(Ship) ? Ship->GetHull() : nullptr;
+
+	if (Hull && !Ship->IsAirshipDead() && IsShipOrbitTarget(Ship, Target))
+	{
+		// The hull's local bounds turned with it: its world box grows as it yaws (about 51.6 x 24 m flat)
+		const FBoxSphereBounds LocalBounds = Hull->CalcBounds(FTransform::Identity);
+		const FTransform HullToWorld = Hull->GetComponentTransform();
+		const FVector Extent = LocalBounds.BoxExtent * HullToWorld.GetScale3D().GetAbs();
+
+		OutMode = OrbitModeShip;
+		OutCentre = HullToWorld.TransformPosition(LocalBounds.Origin) + FVector(0.0, 0.0, ShipOrbitHeightOffset);
+		OutRadius = FMath::Sqrt(FMath::Square(Extent.X) + FMath::Square(Extent.Y)) + FMath::Max(static_cast<double>(ShipOrbitMargin), 0.0);
+		OutCentreVelocity = Hull->GetComponentVelocity();
+		return;
+	}
+
+	// Player: level with the chase goal, so the rotor cuts a ring of tiles round him
+	OutMode = OrbitModePlayer;
+	OutCentre = Target->GetActorLocation() + FVector(0.0, 0.0, FollowHeightOffset);
+	OutRadius = FMath::Max(static_cast<double>(OrbitRadiusPlayer), 100.0);
+}
+
+void ABurrowerCharacter::ResetOrbit()
+{
+	OrbitMode = BurrowerCharacterPrivate::OrbitModeNone;
+	OrbitDirection = 0;
+	OrbitCentre = FVector::ZeroVector;
+	OrbitRadius = 0.f;
+	OrbitTarget.Reset();
 }
 
 void ABurrowerCharacter::CheckRotorTiles(float DeltaTime)
@@ -798,4 +1143,254 @@ void ABurrowerCharacter::CheckRotorTiles(float DeltaTime)
 		}
 	}
 #endif
+}
+
+
+// =============================================================================
+// Bridge touch (server)
+// =============================================================================
+
+void ABurrowerCharacter::BuildBridgeTouchShapes()
+{
+	bBridgeTouchShapesBuilt = true;
+	BridgeTouchCapsules.Reset();
+
+	const USkeletalMeshComponent* MeshComp = GetMesh();
+	const USkinnedAsset* Asset = MeshComp ? MeshComp->GetSkinnedAsset() : nullptr;
+	const FReferenceSkeleton* RefSkeleton = Asset ? &Asset->GetRefSkeleton() : nullptr;
+
+	// Every capsule of every body of the physics asset, in its bone's space (as the hit bodies sit)
+	const UPhysicsAsset* PhysicsAsset = MeshComp ? MeshComp->GetPhysicsAsset() : nullptr;
+
+	if (PhysicsAsset && RefSkeleton)
+	{
+		for (const TObjectPtr<USkeletalBodySetup>& Setup : PhysicsAsset->SkeletalBodySetups)
+		{
+			const int32 BoneIndex = Setup ? RefSkeleton->FindBoneIndex(Setup->BoneName) : INDEX_NONE;
+
+			if (BoneIndex == INDEX_NONE)
+			{
+				continue;
+			}
+
+			const FTransform RefPoseBone = FAnimationRuntime::GetComponentSpaceTransformRefPose(*RefSkeleton, BoneIndex);
+
+			for (const FKSphylElem& Sphyl : Setup->AggGeom.SphylElems)
+			{
+				FBridgeTouchCapsule& Capsule = BridgeTouchCapsules.AddDefaulted_GetRef();
+				Capsule.BoneIndex = BoneIndex;
+				Capsule.Local = Sphyl.GetTransform();
+				Capsule.RefPoseBone = RefPoseBone;
+				Capsule.Radius = Sphyl.Radius;
+				Capsule.HalfCore = 0.5f * Sphyl.Length;
+			}
+		}
+	}
+
+	if (BridgeTouchCapsules.Num() > 0)
+	{
+		UE_LOG(LogBurrower, Log, TEXT("%s: bridge check uses %d capsules of %s"), *GetName(), BridgeTouchCapsules.Num(), *GetNameSafe(PhysicsAsset));
+		return;
+	}
+
+	// No physics asset capsules: PA_Burrower's, at rest in component space (axis along +X), moved with their bones when
+	// the skeleton has them
+	struct FRestCapsule
+	{
+		const TCHAR* Bone;
+		FVector Centre;
+		float Radius;
+		float Core;
+	};
+
+	const FRestCapsule RestCapsules[] = {
+		{ TEXT("J0_Head"), FVector(830.0, 0.0, 187.0), 160.f, 40.f },
+		{ TEXT("J1_Forequarters"), FVector(460.0, 0.0, 195.0), 185.f, 30.f },
+		{ TEXT("J2_Midbody"), FVector(0.0, 0.0, 200.0), 175.f, 170.f },
+		{ TEXT("J3_Hindbody"), FVector(-410.0, 0.0, 210.0), 125.f, 50.f },
+		{ TEXT("J4_Tail"), FVector(-785.0, 0.0, 205.0), 85.f, 290.f },
+	};
+
+	const FQuat ZAlongX = FRotationMatrix::MakeFromZ(FVector::XAxisVector).ToQuat();
+
+	for (const FRestCapsule& Rest : RestCapsules)
+	{
+		const FTransform InComponent(ZAlongX, Rest.Centre);
+		FBridgeTouchCapsule& Capsule = BridgeTouchCapsules.AddDefaulted_GetRef();
+
+		Capsule.BoneIndex = RefSkeleton ? RefSkeleton->FindBoneIndex(FName(Rest.Bone)) : INDEX_NONE;
+		Capsule.Radius = Rest.Radius;
+		Capsule.HalfCore = 0.5f * Rest.Core;
+
+		if (Capsule.BoneIndex != INDEX_NONE)
+		{
+			Capsule.RefPoseBone = FAnimationRuntime::GetComponentSpaceTransformRefPose(*RefSkeleton, Capsule.BoneIndex);
+			Capsule.Local = InComponent.GetRelativeTransform(Capsule.RefPoseBone);
+		}
+		else
+		{
+			Capsule.Local = InComponent;
+		}
+	}
+
+	UE_LOG(LogBurrower, Warning, TEXT("%s: the physics asset (%s) has no capsules: the bridge check uses PA_Burrower's numbers"), *GetName(), *GetNameSafe(PhysicsAsset));
+}
+
+void ABurrowerCharacter::CheckBridgeTouch()
+{
+	using namespace BurrowerCharacterPrivate;
+
+	UWorld* World = GetWorld();
+	const USkeletalMeshComponent* MeshComp = GetMesh();
+
+	if (!World || !MeshComp)
+	{
+		return;
+	}
+
+	if (!bBridgeTouchShapesBuilt)
+	{
+		BuildBridgeTouchShapes();
+	}
+
+	const float Padding = FMath::Max(BridgeTouchPadding, 0.f);
+
+	// The bridges' own collision, by the engine: the wooden deck cubes and the stone bridge's walk colliders are PCG ISMs
+	// with the BlockAll profile, object type WorldStatic. The hex tiles are WorldDynamic (hundreds of instance bodies
+	// round the rotor), so they stay out; the tile props (also WorldStatic) come back and are skipped by owner.
+	const FCollisionObjectQueryParams ObjectParams(ECC_WorldStatic);
+	const FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(BurrowerBridgeTouch), /*bTraceComplex=*/false, this);
+
+	TArray<FOverlapResult> Overlaps;
+	TArray<TPair<AMyHexBridge*, FVector>, TInlineAllocator<4>> Touched;
+
+#if !UE_BUILD_SHIPPING
+	const bool bDebugDraw = CVarDebugRotorBox.GetValueOnGameThread() >= 2;
+	const float DebugLifeTime = FMath::Max(BridgeCheckInterval, 0.f);
+#endif
+
+	// One shape: every bridge it overlaps (not collapsing yet) is touched once, at the point of the piece nearest the
+	// shape's centre. True if it overlaps any bridge piece.
+	auto QueryShape = [&](const FVector& ShapeCentre, const FQuat& ShapeRotation, const FCollisionShape& Shape)
+	{
+		bool bOnBridge = false;
+
+		Overlaps.Reset();
+		World->OverlapMultiByObjectType(Overlaps, ShapeCentre, ShapeRotation, ObjectParams, Shape, QueryParams);
+
+		for (const FOverlapResult& Overlap : Overlaps)
+		{
+			UPrimitiveComponent* Component = Overlap.GetComponent();
+			AMyHexBridge* Bridge = FindOwningBridge(Component ? Component->GetOwner() : nullptr);
+
+			if (!Bridge)
+			{
+				continue;
+			}
+
+			bOnBridge = true;
+
+			if (Bridge->IsCollapsingOrCollapsed() || Touched.ContainsByPredicate([Bridge](const TPair<AMyHexBridge*, FVector>& Entry) { return Entry.Key == Bridge; }))
+			{
+				continue;
+			}
+
+			// The instance's own body (ISM item), else the shape's centre
+			FVector TouchPoint = ShapeCentre;
+
+			if (const FBodyInstance* Body = Component->GetBodyInstance(NAME_None, /*bGetWelded=*/true, Overlap.GetItemIndex()))
+			{
+				float DistanceSquared = 0.f;
+				FVector PointOnBody = ShapeCentre;
+
+				if (Body->GetSquaredDistanceToBody(ShapeCentre, DistanceSquared, PointOnBody))
+				{
+					TouchPoint = PointOnBody;
+				}
+			}
+
+			Touched.Emplace(Bridge, TouchPoint);
+		}
+
+		return bOnBridge;
+	};
+
+	// The physics asset's capsules where the bones are now. A server that doesn't render the Burrower doesn't refresh
+	// its bones (bRefreshBonesOnServer off): then it is the last pose it evaluated (the reference pose at least), at
+	// the mesh's current transform, so the body wave and path bend are missing there (a few tens of cm at the tail).
+	const TArray<FTransform>& Pose = MeshComp->GetComponentSpaceTransforms();
+	const FTransform ComponentToWorld = MeshComp->GetComponentTransform();
+
+	for (const FBridgeTouchCapsule& Capsule : BridgeTouchCapsules)
+	{
+		FTransform ShapeToWorld = Capsule.Local;
+
+		if (Capsule.BoneIndex != INDEX_NONE)
+		{
+			ShapeToWorld = ShapeToWorld * (Pose.IsValidIndex(Capsule.BoneIndex) ? Pose[Capsule.BoneIndex] : Capsule.RefPoseBone);
+		}
+
+		ShapeToWorld = ShapeToWorld * ComponentToWorld;
+
+		const double Scale = ShapeToWorld.GetMaximumAxisScale();
+		const float Radius = static_cast<float>(Capsule.Radius * Scale) + Padding;
+		const float HalfHeight = static_cast<float>((Capsule.Radius + Capsule.HalfCore) * Scale) + Padding;
+		const FVector ShapeCentre = ShapeToWorld.GetLocation();
+		const FQuat ShapeRotation = ShapeToWorld.GetRotation();
+
+		const bool bOnBridge = QueryShape(ShapeCentre, ShapeRotation, FCollisionShape::MakeCapsule(Radius, HalfHeight));
+
+#if !UE_BUILD_SHIPPING
+		if (bDebugDraw)
+		{
+			DrawDebugCapsule(World, ShapeCentre, HalfHeight, Radius, ShapeRotation, bOnBridge ? FColor::Red : FColor::Magenta, false, DebugLifeTime, 0, 2.f);
+		}
+#else
+		(void)bOnBridge;
+#endif
+	}
+
+	// The rotor box, stretched back along its X over the distance moved since the last check: chasing a ship it moves
+	// up to about 9 m per check, more than the head is wide, so a thin deck could fall between two checks
+	if (RotorBox)
+	{
+		FTransform BoxToWorld = RotorBox->GetComponentTransform();
+		FVector Extent = RotorBox->GetScaledBoxExtent() + FVector(Padding);
+		const FVector BoxCentre = BoxToWorld.GetLocation();
+		const FVector AxisX = BoxToWorld.GetUnitAxis(EAxis::X);
+
+		if (bHasLastBridgeRotorCentre)
+		{
+			const double Moved = FVector::DotProduct(BoxCentre - LastBridgeRotorCentre, AxisX);
+			const double MovedAbs = FMath::Abs(Moved);
+
+			if (MovedAbs > 1.0 && MovedAbs < BridgeSweepMaxMove)
+			{
+				BoxToWorld.SetLocation(BoxCentre - AxisX * (Moved * 0.5));
+				Extent.X += MovedAbs * 0.5;
+			}
+		}
+
+		LastBridgeRotorCentre = BoxCentre;
+		bHasLastBridgeRotorCentre = true;
+
+		const bool bOnBridge = QueryShape(BoxToWorld.GetLocation(), BoxToWorld.GetRotation(), FCollisionShape::MakeBox(Extent));
+
+#if !UE_BUILD_SHIPPING
+		if (bDebugDraw)
+		{
+			DrawDebugBox(World, BoxToWorld.GetLocation(), Extent, BoxToWorld.GetRotation(), bOnBridge ? FColor::Red : FColor::Magenta, false, DebugLifeTime, 0, 2.f);
+		}
+#else
+		(void)bOnBridge;
+#endif
+	}
+
+	// After the queries: each bridge once, even if several shapes touch it
+	for (const TPair<AMyHexBridge*, FVector>& Touch : Touched)
+	{
+		UE_LOG(LogBurrower, Log, TEXT("%s touched %s at %s: the whole bridge collapses"), *GetName(), *Touch.Key->GetName(), *Touch.Value.ToCompactString());
+
+		Touch.Key->CollapseWholeFrom(Touch.Value);
+	}
 }

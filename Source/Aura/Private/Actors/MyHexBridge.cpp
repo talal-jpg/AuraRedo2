@@ -3,6 +3,7 @@
 
 #include "Actors/MyHexBridge.h"
 
+#include "Actors/MyHexBridgeSubsystem.h"
 #include "Actors/MyHexMinimapSubsystem.h"
 #include "Actors/MyHexPlatform.h"
 #include "Camera/PlayerCameraManager.h"
@@ -63,12 +64,25 @@ void AMyHexBridge::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	// Set once before FinishSpawning and never changed
 	DOREPLIFETIME_CONDITION(AMyHexBridge, Ends, COND_InitialOnly);
 	DOREPLIFETIME_CONDITION(AMyHexBridge, bIsBottomBridge, COND_InitialOnly);
+
+	// Set by CollapseWholeFrom during play, so not InitialOnly (late joiners and missed multicasts)
+	DOREPLIFETIME(AMyHexBridge, bWholeCollapse);
+	DOREPLIFETIME(AMyHexBridge, WholeCollapseOrigin);
 }
 
 void AMyHexBridge::OnRep_Ends()
 {
 	ApplyEnds();
 	BindToPlatforms();
+}
+
+void AMyHexBridge::OnRep_WholeCollapse()
+{
+	// Origin arrives in the same update: the server sets both together
+	if (bWholeCollapse)
+	{
+		RunWholeCollapse(WholeCollapseOrigin);
+	}
 }
 
 
@@ -277,7 +291,7 @@ void AMyHexBridge::NotifyEndTileCollapsed(AMyHexPlatform* Platform, const FIntVe
 		return;
 	}
 
-	bEndTileCollapsed = true;
+	MarkCollapsed();
 	bCollapseFromStart = Platform == Ends.Start.Platform && Tile == Ends.Start.Tile;
 
 	HandleEndTileCollapsed(Platform, Tile);
@@ -286,11 +300,31 @@ void AMyHexBridge::NotifyEndTileCollapsed(AMyHexPlatform* Platform, const FIntVe
 
 void AMyHexBridge::HandleEndTileCollapsed_Implementation(AMyHexPlatform* Platform, FIntVector Tile)
 {
+	CollapseOrDestroy(/*bWithDebris=*/bEndTileCollapseSeen && IsNearLocalPlayer());
+}
+
+void AMyHexBridge::MarkCollapsed()
+{
+	bEndTileCollapsed = true;
+
+	// The planner never builds a new bridge on these two end edges (the Burrower can bring a bridge
+	// down between intact tiles, which the planner would otherwise see as free again)
+	if (HasAuthority())
+	{
+		if (UMyHexBridgeSubsystem* Planner = GetWorld() ? GetWorld()->GetSubsystem<UMyHexBridgeSubsystem>() : nullptr)
+		{
+			Planner->NotifyBridgeCollapsing(*this);
+		}
+	}
+}
+
+void AMyHexBridge::CollapseOrDestroy(bool bWithDebris)
+{
 	if (CollapseMode != EMyHexBridgeCollapseMode::None)
 	{
 		// Every machine runs its own collapse (PCG output is local). The server destroys the bridge
 		// once it has finished, in FinishCollapse.
-		StartCollapse(/*bWithDebris=*/bEndTileCollapseSeen && IsNearLocalPlayer());
+		StartCollapse(bWithDebris);
 		return;
 	}
 
@@ -308,6 +342,70 @@ void AMyHexBridge::HandleEndTileCollapsed_Implementation(AMyHexPlatform* Platfor
 	{
 		Destroy();
 	}
+}
+
+
+// =============================================================================
+// Whole-bridge collapse (CollapseWholeFrom)
+// =============================================================================
+
+bool AMyHexBridge::IsCollapsingOrCollapsed() const
+{
+	return bEndTileCollapsed || bWholeCollapse || bCollapsing;
+}
+
+void AMyHexBridge::CollapseWholeFrom(FVector WorldPoint)
+{
+	if (!HasAuthority() || IsActorBeingDestroyed() || IsCollapsingOrCollapsed())
+	{
+		return;
+	}
+
+	// Whole cm, as FVector_NetQuantize sends it: every machine starts the front at the same point
+	const FVector Origin(FMath::RoundToDouble(WorldPoint.X), FMath::RoundToDouble(WorldPoint.Y), FMath::RoundToDouble(WorldPoint.Z));
+
+	bWholeCollapse = true;
+	WholeCollapseOrigin = Origin;
+	ForceNetUpdate();
+
+	// Runs RunWholeCollapse here first, then on every client
+	MulticastCollapseWholeFrom(Origin);
+}
+
+void AMyHexBridge::MulticastCollapseWholeFrom_Implementation(FVector_NetQuantize WorldPoint)
+{
+	RunWholeCollapse(WorldPoint);
+}
+
+void AMyHexBridge::RunWholeCollapse(const FVector& Origin)
+{
+	if (bWholeCollapseRun || IsActorBeingDestroyed())
+	{
+		return;
+	}
+
+	bWholeCollapseRun = true;
+
+	// An end tile already brought the bridge down on this machine (the server never gets here then:
+	// CollapseWholeFrom does nothing once a collapse has started)
+	if (bEndTileCollapsed)
+	{
+		return;
+	}
+
+	MarkCollapsed();
+
+	bCollapseFromPoint = true;
+	CollapseFrontPoint = Origin;
+
+	// A client that gets the bridge with bWholeCollapse already set (a late join): nothing is generated
+	// yet and BeginPlay now skips the PCG, so there is nothing to collapse
+	if (!HasActorBegunPlay() && !HasAuthority())
+	{
+		return;
+	}
+
+	CollapseOrDestroy(/*bWithDebris=*/IsNearLocalPlayer());
 }
 
 
@@ -345,6 +443,12 @@ void AMyHexBridge::StartCollapse(bool bWithDebris)
 
 	const float Length = BridgeSpline->GetSplineLength();
 
+	// Where the front starts, as a distance along the spline: the broken end, or the deck point
+	// nearest CollapseFrontPoint (a whole collapse). It spreads both ways from there.
+	const float FrontDistance = bCollapseFromPoint
+		? BridgeSpline->GetDistanceAlongSplineAtSplineInputKey(BridgeSpline->FindInputKeyClosestToWorldLocation(CollapseFrontPoint))
+		: (bCollapseFromStart ? 0.f : Length);
+
 	// The same jitter on every machine, so the walk colliders go at about the same time everywhere
 	FRandomStream Stream(HashCombine(GetTypeHash(Ends.Start.Location), GetTypeHash(Ends.End.Location)));
 
@@ -352,8 +456,7 @@ void AMyHexBridge::StartCollapse(bool bWithDebris)
 	{
 		const float Key = BridgeSpline->FindInputKeyClosestToWorldLocation(WorldLoc);
 		const float Distance = BridgeSpline->GetDistanceAlongSplineAtSplineInputKey(Key);
-		const float FromBrokenEnd = bCollapseFromStart ? Distance : Length - Distance;
-		return FMath::Max(FromBrokenEnd, 0.f) / CollapseSpeed + Stream.FRandRange(0.f, CollapseJitter);
+		return FMath::Abs(Distance - FrontDistance) / CollapseSpeed + Stream.FRandRange(0.f, CollapseJitter);
 	};
 
 	// Deep or tiny pieces just vanish (DebrisMaxDepth, DebrisMinRadius)
@@ -498,8 +601,10 @@ void AMyHexBridge::StartCollapse(bool bWithDebris)
 		}
 	}
 
-	UE_LOG(LogTemp, Verbose, TEXT("%s: collapsing %d pieces from the %s end (debris %d)"),
-		*GetName(), CollapsePieces.Num(), bCollapseFromStart ? TEXT("start") : TEXT("end"), bWithDebris ? 1 : 0);
+	UE_LOG(LogTemp, Verbose, TEXT("%s: collapsing %d pieces from %.0f cm along the deck (%s, debris %d)"),
+		*GetName(), CollapsePieces.Num(), FrontDistance,
+		bCollapseFromPoint ? TEXT("touch point, both ways") : (bCollapseFromStart ? TEXT("start end") : TEXT("far end")),
+		bWithDebris ? 1 : 0);
 
 	SetActorTickEnabled(true);
 	AdvanceCollapse();
@@ -802,7 +907,7 @@ void AMyHexBridge::DebugCollapse(const FVector& Near)
 		return;
 	}
 
-	bEndTileCollapsed = true;
+	MarkCollapsed();
 	bCollapseFromStart = FVector::DistSquared2D(Near, Ends.Start.Location) <= FVector::DistSquared2D(Near, Ends.End.Location);
 	StartCollapse(/*bWithDebris=*/true);
 }

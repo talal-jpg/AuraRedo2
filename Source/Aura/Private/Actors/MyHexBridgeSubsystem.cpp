@@ -992,10 +992,22 @@ struct UMyHexBridgeSubsystem::FPlanner
 			Plat.bEdgesResolved = true;
 
 			const TArray<FEdgeTile>& EdgeTiles = Plat.Entry->EdgeTiles;
+			const TArray<FEdgeTile>& CollapsedEdges = Plat.Entry->CollapsedEdges;
 
 			for (int32 Index = 0; Index < EdgeTiles.Num(); ++Index)
 			{
 				if (Plat.Actor->IsTileCollapsed(EdgeTiles[Index].Tile))
+				{
+					continue;
+				}
+
+				// A collapsed bridge left from this side (the Burrower can bring one down between intact tiles)
+				const FEdgeTile& EdgeTile = EdgeTiles[Index];
+
+				if (CollapsedEdges.ContainsByPredicate([&EdgeTile](const FEdgeTile& Collapsed)
+					{
+						return Collapsed.Tile == EdgeTile.Tile && Collapsed.MissingNeighbour == EdgeTile.MissingNeighbour;
+					}))
 				{
 					continue;
 				}
@@ -4954,6 +4966,26 @@ void UMyHexBridgeSubsystem::UnregisterPlatform(AMyHexPlatform* Platform)
 	Bridges.RemoveAll([&Key](const FBridgeRecord& Record) { return Record.KeyA == Key || Record.KeyB == Key; });
 }
 
+void UMyHexBridgeSubsystem::NotifyBridgeCollapsing(const AMyHexBridge& Bridge)
+{
+	// The record knows the open side each end leaves from. None while a batch runs (a bridge spawned
+	// onto an end tile that had already fallen): that tile is skipped as collapsed anyway.
+	const FBridgeRecord* Record = Bridges.FindByPredicate([&Bridge](const FBridgeRecord& Candidate) { return Candidate.Bridge.Get() == &Bridge; });
+
+	if (!Record)
+	{
+		return;
+	}
+
+	for (int32 Side = 0; Side < 2; ++Side)
+	{
+		if (FPlatformEntry* Entry = Platforms.Find(Side == 0 ? Record->KeyA : Record->KeyB))
+		{
+			Entry->CollapsedEdges.Add({ Side == 0 ? Record->TileA : Record->TileB, Side == 0 ? Record->MissingA : Record->MissingB });
+		}
+	}
+}
+
 bool UMyHexBridgeSubsystem::IsPlatformCollapsing(const AMyHexPlatform& Platform)
 {
 	return Platform.bCollapseStarted
@@ -5116,8 +5148,8 @@ void UMyHexBridgeSubsystem::ProcessPendingPlatforms()
 
 
 	// -------------------------------------------------------------------------
-	// 1. Prune platforms that are gone and bridges that are gone, going (pending lifespan after an
-	//    end tile fell) or lost an end
+	// 1. Prune platforms that are gone and bridges that are gone, going (collapsing, or a pending
+	//    lifespan after the collapse) or lost an end
 	// -------------------------------------------------------------------------
 
 	for (auto It = Platforms.CreateIterator(); It; ++It)
@@ -5134,7 +5166,9 @@ void UMyHexBridgeSubsystem::ProcessPendingPlatforms()
 	{
 		const AMyHexBridge* Bridge = Record.Bridge.Get();
 
-		if (!IsValid(Bridge) || Bridge->IsActorBeingDestroyed() || Bridge->GetLifeSpan() > 0.f)
+		// A collapse started by CollapseWholeFrom leaves both end tiles intact: its end edges are in
+		// CollapsedEdges (NotifyBridgeCollapsing), so no new bridge takes them
+		if (!IsValid(Bridge) || Bridge->IsActorBeingDestroyed() || Bridge->GetLifeSpan() > 0.f || Bridge->IsCollapsingOrCollapsed())
 		{
 			return true;
 		}

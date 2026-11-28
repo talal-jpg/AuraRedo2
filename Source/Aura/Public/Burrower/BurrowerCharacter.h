@@ -13,10 +13,10 @@ class UGameplayEffect;
 /**
  * The Burrower: a 20 m burrowing machine with a spinning cutter rotor at the front (mesh +X).
  *
- * Gameplay runs on the server: UBurrowerSpawnSubsystem spawns one behind every player and sets its
- * TargetPlayer; it flies after that player (no navmesh: flying movement, smooth turns, pitch clamped),
- * and every RotorCheckInterval the RotorBox collapses the AMyHexPlatform tiles it touches
- * (AMyHexPlatform::ActivateTilesInWorldBox, replicated by the platform).
+ * Gameplay runs on the server: UBurrowerSpawnSubsystem spawns one behind every player and sets its TargetPlayer; it
+ * flies after that player (no navmesh: flying movement, smooth turns, pitch clamped) and circles him once near (or,
+ * wider, the ship he drives or rides). Every RotorCheckInterval the RotorBox collapses the AMyHexPlatform tiles it
+ * touches (AMyHexPlatform::ActivateTilesInWorldBox), and a bridge any part of its body touches collapses whole.
  *
  * GAS like the other enemies (AMyEnemyChar: UMyAbilitySystemComponent + UMyAttributeSet), so every
  * player ability damages it through UExecCalc_Damage / UMyAttributeSet. The attribute effects are
@@ -277,6 +277,78 @@ protected:
 
 
 	// -------------------------------------------------------------------------
+	// Orbit (server): near the target it circles instead of chasing
+	// -------------------------------------------------------------------------
+
+	/**
+	 * Circle the target once close. Player: around him, level with the chase goal (his location + FollowHeightOffset),
+	 * so the rotor cuts a ring of tiles round him. Ship (the target drives it, or rides it as pilot, gunner or on deck):
+	 * a wider circle round the hull. Off: the chase only, exactly as before (no ship speeds either).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Burrower|Orbit")
+	bool bOrbitEnabled = true;
+
+	/** Radius (cm) of the circle round a player (the path the head flies). Keep it above the turn radius v / TurnRate. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Burrower|Orbit", meta = (ClampMin = "100.0"))
+	float OrbitRadiusPlayer = 2500.f;
+
+	/**
+	 * It starts circling when its horizontal distance to the centre is under radius + this (cm), and stops (chases
+	 * again) beyond radius + twice this.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Burrower|Orbit", meta = (ClampMin = "0.0"))
+	float OrbitCaptureMargin = 800.f;
+
+	/** It steers at the point of the circle this far (degrees) ahead of where it is round the centre. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Burrower|Orbit", meta = (ClampMin = "1.0", ClampMax = "80.0"))
+	float OrbitLeadAngleDeg = 30.f;
+
+	/** Speed (cm/s) along the circle (relative to the ship round a ship). Capped by OrbitTurnSpeedFraction. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Burrower|Orbit", meta = (ClampMin = "100.0"))
+	float OrbitSpeed = 1400.f;
+
+	/** The circling speed is at most this x TurnRate (rad/s) x radius, so the turn the circle needs stays within TurnRate. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Burrower|Orbit", meta = (ClampMin = "0.1", ClampMax = "1.0"))
+	float OrbitTurnSpeedFraction = 0.9f;
+
+	/** Ship circle radius = the hull's flat half diagonal (its local bounds, about 28.5 m) + this (cm). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Burrower|Orbit", meta = (ClampMin = "0.0"))
+	float ShipOrbitMargin = 1500.f;
+
+	/** Ship circle height (cm) relative to the hull's bounds centre. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Burrower|Orbit")
+	float ShipOrbitHeightOffset = 0.f;
+
+	/**
+	 * Most speed (cm/s) added for a moving ship: round it the speed is the ship's velocity plus the circling velocity,
+	 * at most FollowSpeed + this; chasing it, the catch-up speed plus the ship's speed, at most CatchUpSpeed + this.
+	 * A ship faster than that (boost) leaves it behind until it slows down.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Burrower|Orbit", meta = (ClampMin = "0.0"))
+	float ShipChaseSpeed = 6000.f;
+
+	/** CharacterMovement MaxAcceleration (cm/s2) while the target is a ship (it never lowers it); the Blueprint's value otherwise. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Burrower|Orbit", meta = (ClampMin = "0.0"))
+	float ShipChaseAcceleration = 8000.f;
+
+	/** Server, for tests and debugging: 0 chasing (or no target), 1 circling the player, 2 circling a ship. */
+	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Transient, Category = "Burrower|Orbit")
+	uint8 OrbitMode = 0;
+
+	/** Server: centre of the current circle, at its height (also while chasing: the circle it would fly). */
+	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Transient, Category = "Burrower|Orbit")
+	FVector OrbitCentre = FVector::ZeroVector;
+
+	/** Server: radius (cm) of the current circle (also while chasing), 0 with no target. */
+	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Transient, Category = "Burrower|Orbit")
+	float OrbitRadius = 0.f;
+
+	/** Server: +1 the angle round the centre grows (as yaw does: clockwise seen from above), -1 the other way, 0 not circling. */
+	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Transient, Category = "Burrower|Orbit")
+	int32 OrbitDirection = 0;
+
+
+	// -------------------------------------------------------------------------
 	// Rotor box (server)
 	// -------------------------------------------------------------------------
 
@@ -306,6 +378,27 @@ protected:
 	/** Cut the tiles of bottom platforms (BP_MyHexPlatformBottom). */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Burrower|Rotor")
 	bool bCutBottomPlatforms = true;
+
+
+	// -------------------------------------------------------------------------
+	// Bridges (server)
+	// -------------------------------------------------------------------------
+
+	/**
+	 * A bridge (AMyHexBridge) any part of the body touches collapses whole (AMyHexBridge::CollapseWholeFrom, from the
+	 * touch point). The body = the physics asset's capsules at the current bone transforms, plus the rotor box; the
+	 * bridge = its collision (the wooden deck cubes, the stone bridge's walk colliders), by an engine overlap query.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Burrower|Bridges")
+	bool bCollapseBridgesOnTouch = true;
+
+	/** Seconds between the server's bridge checks. 0 = every frame. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Burrower|Bridges", meta = (ClampMin = "0.0"))
+	float BridgeCheckInterval = 0.1f;
+
+	/** Added to every capsule's radius and to the rotor box on every side (cm) for the bridge check. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Burrower|Bridges", meta = (ClampMin = "0.0"))
+	float BridgeTouchPadding = 50.f;
 
 
 	// -------------------------------------------------------------------------
@@ -394,11 +487,30 @@ private:
 	/** RotorBox extent from RotorHalfSize + RotorBoxPadding. */
 	void ApplyRotorBoxExtent();
 
-	/** Server, every tick: steering and speed toward the target. */
+	/** Server, every tick: steering and speed toward the target, or round it (Orbit). */
 	void UpdateFollow(float DeltaTime);
+
+	/**
+	 * Server: the circle for Target this update. Ship (OutMode 2) when UAirshipSubsystem::FindShipCarrying(Target) is a
+	 * living ship that is driven or that Target rides: the hull's local bounds centre (+ ShipOrbitHeightOffset), its flat
+	 * half diagonal + ShipOrbitMargin, the hull's velocity. Else player (1): Target + FollowHeightOffset, OrbitRadiusPlayer.
+	 */
+	void ResolveOrbitCircle(const APawn* Target, uint8& OutMode, FVector& OutCentre, double& OutRadius, FVector& OutCentreVelocity) const;
+
+	/** Server: no circle (no target, or orbit off). */
+	void ResetOrbit();
+
+	/** Server: yaw and pitch each turn toward Goal at TurnRate at most (pitch clamped to MaxPitch); sets and returns the heading. */
+	FRotator SteerToward(const FVector& Goal, float DeltaTime);
 
 	/** Server: collapses the tiles the rotor box touches. */
 	void CheckRotorTiles(float DeltaTime);
+
+	/** Server: collapses (whole) every bridge the body capsules or the rotor box touch. */
+	void CheckBridgeTouch();
+
+	/** Server, once: BridgeTouchCapsules from the physics asset's capsules (fallback: PA_Burrower's numbers). */
+	void BuildBridgeTouchShapes();
 
 	/** Server: nearest living player pawn, or null. */
 	APawn* FindNearestLivingPlayer() const;
@@ -411,6 +523,40 @@ private:
 	/** Rotor box centre at the last check (for bSweepRotorBox). */
 	FVector LastRotorBoxCentre = FVector::ZeroVector;
 	bool bHasLastRotorBoxCentre = false;
+
+	/** The target the current circle is for (a new target leaves the circle). */
+	TWeakObjectPtr<APawn> OrbitTarget;
+
+	/** CharacterMovement MaxAcceleration as the Blueprint set it, read on the first follow update (ship mode raises it). */
+	float BaseMaxAcceleration = 0.f;
+	bool bHasBaseMaxAcceleration = false;
+
+	/** One body capsule for the bridge check. Its axis is its local Z. */
+	struct FBridgeTouchCapsule
+	{
+		/** Mesh bone it moves with; INDEX_NONE: Local is in component space. */
+		int32 BoneIndex = INDEX_NONE;
+
+		/** The capsule's frame relative to the bone (component space without a bone). */
+		FTransform Local = FTransform::Identity;
+
+		/** The bone's reference pose in component space, used while the mesh has no pose. */
+		FTransform RefPoseBone = FTransform::Identity;
+
+		float Radius = 0.f;
+
+		/** Half the cylinder part (without the end caps). */
+		float HalfCore = 0.f;
+	};
+
+	TArray<FBridgeTouchCapsule> BridgeTouchCapsules;
+	bool bBridgeTouchShapesBuilt = false;
+
+	float BridgeCheckTimer = 0.f;
+
+	/** Rotor box centre at the last bridge check (the box is stretched back over the distance moved since). */
+	FVector LastBridgeRotorCentre = FVector::ZeroVector;
+	bool bHasLastBridgeRotorCentre = false;
 
 	/** Captured at death (GetDeathVelocity / GetDeathAngularVelocity). */
 	FVector DeathVelocity = FVector::ZeroVector;

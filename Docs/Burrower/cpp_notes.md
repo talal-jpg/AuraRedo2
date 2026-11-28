@@ -406,3 +406,126 @@ the rig (`CR_Burrower`) and ABP pins are separate steps (bw_04 / bw_05).
 * No UFUNCTION added. The `GENERATED_BODY()` lines did not move (anim instance 26, character 39), so the old
   .generated.h still matched. UHT regenerates on the next real build; restart the editor for the new anim instance
   UPROPERTYs (legacy hot reload).
+
+## Orbit and bridge touch (2026-11-28)
+
+Talal's asks: "burrower circles the player once get to a certain distance near the player and also circles the ship
+(when ship is being driven by the player or the player is on the ship) with a bigger circle distance because ship is way
+bigger", and "as soon as burrower overlaps any part of the bridge the whole bridge should also collapse". Decided: the
+player circle is level with the chase goal, so the rotor cuts a ring of tiles round him (intended); "any part" = the
+whole body (the physics asset's capsules where the bones are) plus the rotor box, against the bridge's collision.
+C++ only in `BurrowerCharacter.h/.cpp`; the bridge side (`AMyHexBridge::CollapseWholeFrom`, `IsCollapsingOrCollapsed`,
+replicated `bWholeCollapse`) is the bridge agent's, see hex_api.md.
+
+### Orbit (server, `UpdateFollow`)
+* New `Burrower|Orbit` properties: `bOrbitEnabled` true, `OrbitRadiusPlayer` 2500, `OrbitCaptureMargin` 800,
+  `OrbitLeadAngleDeg` 30, `OrbitSpeed` 1400, `OrbitTurnSpeedFraction` 0.9, `ShipOrbitMargin` 1500,
+  `ShipOrbitHeightOffset` 0, `ShipChaseSpeed` 6000, `ShipChaseAcceleration` 8000. `bOrbitEnabled` off = the old chase
+  exactly (no ship speeds or acceleration either).
+* The circle, every update (`ResolveOrbitCircle`):
+  * **Ship** (mode 2) when `UAirshipSubsystem::FindShipCarrying(Target)` is a living ship (`!IsAirshipDead()`) that is
+    driven (`HasPilot()`: the target is the ship itself, or anyone aboard) or that the target character rides (attached
+    to it up the attach chain: the seated pilot, a gunner; or `IsRiding` / `IsPassengerCandidate`). FindShipCarrying only
+    returns a ship for those cases anyway, so the test mostly screens out a ship target without a pilot.
+    Centre = the hull's **local** bounds centre (`GetHull()->CalcBounds(FTransform::Identity)`, then the hull's world
+    transform: the world box would grow as the ship yaws) + `ShipOrbitHeightOffset`; radius = the flat half diagonal of
+    the local extent (sqrt(X^2 + Y^2) x scale, about 28.5 m) + `ShipOrbitMargin` = about 43.5 m; centre velocity =
+    `Hull->GetComponentVelocity()`.
+  * **Player** (mode 1) otherwise: centre = target location + `FollowHeightOffset` (-150), radius `OrbitRadiusPlayer`.
+* In / out (hysteresis): it starts circling when the horizontal distance from the actor (head) to the centre is under
+  radius + margin (33 m player, 51.5 m ship), and stops beyond radius + 2 x margin (41 / 59.5 m), or when the target or
+  the mode changes (a player stepping onto a deck); entry is then looked at again on the next update. The direction is
+  picked at entry: the sign of (velocity relative to the centre (minus the hull velocity round a ship), or the heading below 1 m/s, x to-the-centre).Z, the sign of the rate of its
+  angle round the centre, so it keeps turning the way it already turns. Kept while circling. Log lines (LogBurrower):
+  `circles the player|ship (radius R, direction +-1, D cm from the centre)` and `stops circling (new target|new mode|out of reach, ...)`.
+* Goal while circling: the point `OrbitLeadAngleDeg` ahead of its current angle round the centre, at the circle's
+  height, steered at by the existing yaw/pitch code (now `SteerToward`, shared with the chase), throttle 1 (no
+  StopDistance / SlowdownDistance). Two corrections on the point's radius (both measured, not guessed):
+  * Pure pursuit of a point Lead ahead on a circle of radius Rg settles on Rg x cos(Lead) (there the line to the point
+    is the tangent), so the point sits on R / cos(Lead) to fly round R (13 % wider than R at 30 deg).
+  * The flying movement bends the velocity toward the heading only by its acceleration, so the velocity lags the
+    heading in the turn and the circle came out about 10 % wide (2753 cm for 2500 at 4000 cm/s2). The point's radius
+    takes the error back once: (2R - distance) / cos(Lead), clamped to 0.5..1.5 R. Gain 1 is stable down to
+    1000 cm/s2 and a 15 deg lead; gain 2 oscillated there.
+* Speed (MaxFlySpeed):
+  * Player: min(OrbitSpeed, OrbitTurnSpeedFraction x Rad(TurnRate) x R) = min(1400, 0.9 x 0.698 x 2500 = 1571) = 1400,
+    so the needed turn (v / R = 32 deg/s) stays inside TurnRate 40. Floor 300 cm/s.
+  * Ship: the same pursuit at that speed **in the ship's frame** (1400 cm/s; 0.9 x 0.698 x 4345 = 2730). The world
+    velocity it needs is ship velocity + 1400 toward the lead point; it aims where the lead point will be when it gets
+    there (goal += ship velocity x min(distance to the lead point / 1400, 3 s), which makes goal - location point along
+    that velocity) and MaxFlySpeed = |ship velocity + 1400 x direction|, clamped to 300 .. FollowSpeed + ShipChaseSpeed
+    (7400). Deviation from the brief, on purpose: the brief's |ship velocity| + orbit speed is the upper bound of this.
+    Simulated with the brief's rule it races ahead on the side where it has to fall back (64 m/s instead of 36): 41-187 m
+    from the centre of a 50 m/s ship (44-107 m at 20 m/s), so it keeps dropping out; with the actual size 43.6-46.4 m.
+  * Chasing a ship (outside the circle): goal = the hull centre at the circle height; the usual catch-up speed
+    (1400 -> 3200 over 30 -> 80 m) + |ship velocity|, at most CatchUpSpeed + ShipChaseSpeed (9200).
+  * Ship mode (circling or chasing): CMC MaxAcceleration = max(the Blueprint's value, ShipChaseAcceleration 8000); the
+    Blueprint's value (read on the first follow update) otherwise, and with no target.
+* Simulated (scratch `bwob/orbit_sim.py`, not kept: the steering and a CMC flying CalcVelocity model, 60 fps, 2D), last
+  20 s of 60, distance from the centre:
+  * player still: 2626 (R 2500); with 1000 cm/s2: 2907; with a 15 deg lead: 2562; entering at 3200 cm/s straight at
+    the player: dips to 9.7 m once, peaks at 39.7 m (under the 41 m exit), then 2626.
+  * ship (R 4345, 8000 cm/s2): parked 4415; 20 m/s 4352-4502; 50 m/s 4358-4640; 70 m/s 4040-5095.
+  * **Accepted limits** (brief: spiralling/chasing allowed): a player running steadily at 6 m/s is circled loosely
+    (23-49 m, so it drops out past 41 m, chases and enters again). The player circle doesn't add his velocity (brief); the
+    ship formula would do that in one line if he wants tighter circles round a running player. A ship faster than
+    74 m/s (boost 96, cap 110) leaves the circle; the chase tops out at 92 m/s, so a boosting ship gets away until it
+    slows down.
+* State for tests (server, Transient, VisibleInstanceOnly + BlueprintReadOnly, no replication, no UFUNCTION): `OrbitMode`
+  (uint8: 0 chasing or no target, 1 player, 2 ship), `OrbitCentre` (the circle's centre **at its height**), `OrbitRadius`
+  (the flown radius R, not the pursuit point's), `OrbitDirection` (+1 the angle round the centre grows, as yaw does:
+  clockwise seen from above; -1 the other way; 0 not circling). Centre and radius are set while chasing too (the circle
+  it would fly), all zero with no target or with orbit off. Python names: `orbit_mode`, `orbit_centre`, `orbit_radius`,
+  `orbit_direction`, `orbit_enabled` (read the server world's Burrower).
+* CVar `Aura.Burrower.DebugOrbit 1`: the server draws, each update, the circle (green player, cyan ship, grey while
+  chasing), the enter and leave rings, the centre, the goal and a line to it (yellow) and a text "ORBIT PLAYER|ORBIT
+  SHIP|CHASE|CHASE SHIP dir r dist v" above the head (host window only; DrawDebugString duration 0 = this frame).
+* Unchanged: `IsLivingTarget` (ship-borne targets don't count while a team match runs, so no ship circle then), the
+  rotor cutting, death, the path-follow bend (it bends with the circle like any turn).
+
+### Bridge touch (server, `CheckBridgeTouch`, from Tick next to the rotor check)
+* New `Burrower|Bridges` properties: `bCollapseBridgesOnTouch` true, `BridgeCheckInterval` 0.1 s (remainder carried
+  like the rotor timer), `BridgeTouchPadding` 50 cm. Alive only (Tick returns once dead).
+* Shapes, built once at BeginPlay on the server (`BuildBridgeTouchShapes`): every `FKSphylElem` of every
+  `SkeletalBodySetups` body of `GetMesh()->GetPhysicsAsset()`, kept in its bone's space (`GetTransform()`; the capsule
+  axis is the element's Z, so no hand-made rotation is needed). Fallback with a warning when the asset has no capsules:
+  PA_Burrower's numbers (J0 (830,0,187) r160 core 40, J1 (460,0,195) r185 core 30, J2 (0,0,200) r175 core 170,
+  J3 (-410,0,210) r125 core 50, J4 (-785,0,205) r85 core 290, axis = component X), put in bone space with the
+  reference pose so they still follow the bones.
+* Each check: capsule world = element x the bone's current component-space transform
+  (`GetComponentSpaceTransforms()`) x the mesh's component transform; radius and half height + padding. A server that
+  doesn't render the Burrower doesn't refresh its bones (`bRefreshBonesOnServer` off): then it is the last pose it
+  evaluated (at least the reference pose, which InitAnim sets) at the mesh's current transform, so the wave and path
+  bend are missing there (tens of cm at the tail). Acceptable. Plus the RotorBox (scaled extent + padding), stretched
+  back along its X over the distance moved since the last bridge check (under 30 m): chasing a ship it moves up to
+  about 9 m per check, more than the head is wide.
+* Query: `World->OverlapMultiByObjectType(..., FCollisionObjectQueryParams(ECC_WorldStatic), MakeCapsule / MakeBox at
+  the shape's rotation, FCollisionQueryParams(.., this))`. Why engine overlap queries: they test the bridge's real
+  collision, exactly: the wooden bridge's deck cubes and the stone bridge's invisible walk colliders are PCG ISMs with
+  the BlockAll profile (WorldStatic, per-instance bodies). Cheap: 6 queries (5 capsules + box) per 0.1 s per Burrower.
+  WorldDynamic is left out on purpose: the hex tiles are WorldDynamic (hundreds of instance bodies round the rotor) and
+  no bridge piece is. The tile props (WorldStatic) come back too and are skipped by owner.
+* A hit counts when its component's owner is an `AMyHexBridge`, or an actor attached to one (a torch), that is not
+  `IsCollapsingOrCollapsed()`. Each bridge once per check, after all six queries: `CollapseWholeFrom(touch point)`,
+  where the touch point is the closest point of the touched instance's body to the shape's centre
+  (`GetBodyInstance(NAME_None, true, ItemIndex)->GetSquaredDistanceToBody`), else the shape's centre. Log:
+  `<Burrower> touched <Bridge> at X=.. Y=.. Z=..: the whole bridge collapses`.
+* What it misses, by design: anything of a bridge without collision: the stone bridge's visible spans, edge stones,
+  snow and rock layers are NoCollision (only the walk colliders collide), so a body passing under the stone deck through
+  the rock layers alone does not collapse it. Bridge debris is spawned on a separate holder actor, so it never counts.
+* Debug: `Aura.Burrower.DebugRotorBox 2` also draws the bridge check's capsules and box at each check (magenta, red
+  where they touch a bridge piece).
+
+### Compile check (2026-11-28)
+* Nothing run in Unreal. `BurrowerCharacter.cpp` compiled with the SDK clang 20 from `Engine/Source`, the real
+  `Module.Aura.1.cpp.o.rsp` with the source swapped and the outputs in the scratchpad: **no errors, no warnings**
+  (-Wall -Werror -Wshadow). This clone's own UHT dir is from 2026-11-21 and has no Airship generated headers, so the
+  include dir was a scratch overlay (`bwob/tools/make_uht_overlay.py` -> `bwob/bc_uht`: byte-identical headers take
+  AuraRedo3's generated.h, changed ones get the line numbers remapped). The Burrower header adds only UPROPERTYs (no
+  UFUNCTION) and its `GENERATED_BODY()` stays on line 39, so no stale-UHT symbol is involved there. The call to
+  `CollapseWholeFrom` / `IsCollapsingOrCollapsed` compiled against the bridge agent's new declarations in MyHexBridge.h
+  (present at check time). New engine symbols (`FBodyInstance::GetSquaredDistanceToBody`,
+  `FAnimationRuntime::GetComponentSpaceTransformRefPose`, `FOverlapResult::GetItemIndex`,
+  `USkinnedMeshComponent::GetPhysicsAsset`, `DrawDebugCircle` / `DrawDebugCapsule`) are exported by
+  libUnrealEditor-Engine.so. Real verification = the lead's UBT build (UHT regenerates; restart the editor for the new
+  UPROPERTYs).

@@ -471,3 +471,30 @@ since the last check (centre moved back by half of it, `Extent.X` grown by half 
 2. The burrower's capsule should not be blocked by the tiles (it cuts through them): ignore or overlap WorldStatic
    (and the skeletal fall pillars' object type, if Geometry Collections aren't set).
 3. RotorBox collision: `NoCollision` or QueryOnly without overlap events (see section 4).
+
+## 8. Whole-bridge collapse (2026-11-28)
+
+For "as soon as the burrower overlaps any part of the bridge the whole bridge should collapse". Bridge side only;
+the Burrower decides what counts as a touch (PA capsules + rotor box against the bridge's colliding ISMs: wooden
+cube ISMs, the stone bridge's walk colliders) and calls this on the server.
+
+| What | Where | Notes |
+|---|---|---|
+| `void CollapseWholeFrom(FVector WorldPoint)` | `AMyHexBridge`, BlueprintCallable, BlueprintAuthorityOnly | Server. Does nothing on a client, while the bridge is being destroyed, or once any collapse has started (`IsCollapsingOrCollapsed`), so calling it every check while touching is fine. Rounds the point to whole cm (what `FVector_NetQuantize` sends), sets `bWholeCollapse` + `WholeCollapseOrigin` (replicated, normal condition), `ForceNetUpdate`, then `MulticastCollapseWholeFrom` (NetMulticast, Reliable). |
+| `bool IsCollapsingOrCollapsed() const` | BlueprintPure | `bEndTileCollapsed \|\| bWholeCollapse \|\| bCollapsing`: true once an end tile fell or a whole collapse started, also after it finished. Use it to skip bridges in the touch check. |
+| `RunWholeCollapse(Origin)` | private, every machine, once | Reached from the multicast (the server's own call runs it first) or `OnRep_WholeCollapse` (a client that missed the multicast, or a late joiner); `bWholeCollapseRun` makes it run once. Skipped when an end tile already brought the bridge down on that machine. Sets `bEndTileCollapsed` (`MarkCollapsed`), puts the front at the deck point nearest Origin, then `CollapseOrDestroy(IsNearLocalPlayer())`: the same code the end-tile path uses (StartCollapse, or with `CollapseMode` None the server destroys / sets `DestroyDelay`). The server's `FinishCollapse` destroys or sets the lifespan exactly as for an end tile. |
+| The front | `StartCollapse` | Piece time = `abs(distance along spline - FrontDistance) / CollapseSpeed + seeded jitter`. FrontDistance is 0 / spline length for the end-tile path (same times as before) or the touch point's distance for a whole collapse, so it spreads both ways from the touch point. Debris only near the local player (DebrisMaxDistance), as before. |
+| Late joiner | `OnRep_WholeCollapse` before BeginPlay | Marks the bridge collapsed and returns; BeginPlay then skips the PCG generate (`!bEndTileCollapsed`), as for a late join after an end tile fell. A bridge the server has already destroyed never reaches the client. |
+| No rebuild | `UMyHexBridgeSubsystem::NotifyBridgeCollapsing` | `MarkCollapsed` on the server (both triggers, and DebugCollapse) tells the planner; it adds the record's two end edges (tile + missing neighbour) to the platform entry's `CollapsedEdges`, which `FPlanner::LiveEdges` skips, so no later batch builds a bridge on those edges. The next batch prunes the record (`IsCollapsingOrCollapsed` added to the drop rule), like a bridge whose end tile fell; the planner never destroys the collapsing actor. |
+| Walkway | `AMyHexPlatform::UnregisterPathBridge` | Now tests `IsCollapsingOrCollapsed()`: the bridge's end tiles stay in `RetainedPathStarts`, so the walkway and props are not rebuilt when the collapsed bridge is destroyed. |
+
+Not changed: `HandleEndTileCollapsed` / `OnEndTileCollapsed` fire only for an end tile, never for a whole collapse.
+`Aura.CollapseBridges` / `DebugCollapse` stay local-only from the nearer end. The planner can still link the same two
+platforms on OTHER edges in a later batch (near the generation front, ROUTE / RESCUE repairing a split route); only the
+collapsed bridge's own edges are blocked.
+
+Testing from Python on the server (PIE) world, after the next stub regeneration: `bridge.collapse_whole_from(unreal.Vector(x, y, z))`,
+`bridge.is_collapsing_or_collapsed()`; `bWholeCollapse` / `WholeCollapseOrigin` are VisibleInstanceOnly, so
+`bridge.get_editor_property("whole_collapse")` / `("whole_collapse_origin")`. A client world shows the same through
+`whole_collapse` once replicated. `log LogTemp Verbose` prints "collapsing N pieces from D cm along the deck (touch
+point, both ways, debris 0/1)" on every machine.

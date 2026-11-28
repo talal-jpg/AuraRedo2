@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Engine/NetSerialization.h"
 #include "GameFramework/Actor.h"
 #include "MyHexBridge.generated.h"
 
@@ -88,6 +89,9 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(
  * With a CollapseMode, the collapse then runs from that end to the other on every machine: each PCG
  * instance (walk colliders included) is removed when the front reaches it and, near the local
  * player, is replaced by falling debris. The server destroys the bridge once the front is through.
+ *
+ * CollapseWholeFrom (server, e.g. the Burrower touching the bridge) runs the same collapse with the
+ * front starting at a point of the deck and spreading both ways.
  */
 UCLASS(Blueprintable)
 class AURA_API AMyHexBridge : public AActor
@@ -104,9 +108,24 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Hex Bridge")
 	const FMyHexBridgeEnds& GetEnds() const { return Ends; }
 
-	/** True once either end tile has collapsed. */
+	/** True once either end tile has collapsed, or the whole bridge has (CollapseWholeFrom): the bridge is on its way out. */
 	UFUNCTION(BlueprintPure, Category = "Hex Bridge")
 	bool HasEndTileCollapsed() const { return bEndTileCollapsed; }
+
+	/**
+	 * Server: the whole bridge collapses now, the front starting at the deck point nearest WorldPoint
+	 * and spreading both ways (the Burrower touched it there). Runs on every machine
+	 * (MulticastCollapseWholeFrom; a late joiner gets bWholeCollapse), with debris near the local
+	 * player, and the server destroys the bridge once the front is through, as when an end tile falls.
+	 * Does nothing once a collapse has started or while the bridge is being destroyed. The planner never
+	 * builds a new bridge on its two end edges (UMyHexBridgeSubsystem::NotifyBridgeCollapsing).
+	 */
+	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Hex Bridge")
+	void CollapseWholeFrom(FVector WorldPoint);
+
+	/** True once a collapse has started (an end tile fell, or CollapseWholeFrom), also after it has finished. */
+	UFUNCTION(BlueprintPure, Category = "Hex Bridge")
+	bool IsCollapsingOrCollapsed() const;
 
 	/** Fires once, on every machine, when the first of the two end tiles collapses. */
 	UPROPERTY(BlueprintAssignable, Category = "Hex Bridge")
@@ -246,6 +265,30 @@ private:
 	UFUNCTION()
 	void OnRep_Ends();
 
+	/**
+	 * CollapseWholeFrom ran on the server. Replicated (not InitialOnly) for a client that joins while
+	 * the bridge is coming down, or that missed the multicast: it then skips the PCG or runs the collapse.
+	 */
+	UPROPERTY(ReplicatedUsing = OnRep_WholeCollapse, VisibleInstanceOnly, Category = "Hex Bridge|Collapse")
+	bool bWholeCollapse = false;
+
+	/** Where the whole collapse started (CollapseWholeFrom's point, rounded to the cm the net quantization keeps). */
+	UPROPERTY(Replicated, VisibleInstanceOnly, Category = "Hex Bridge|Collapse")
+	FVector_NetQuantize WholeCollapseOrigin = FVector::ZeroVector;
+
+	UFUNCTION()
+	void OnRep_WholeCollapse();
+
+	/** Runs RunWholeCollapse on the server and every client. */
+	UFUNCTION(NetMulticast, Reliable)
+	void MulticastCollapseWholeFrom(FVector_NetQuantize WorldPoint);
+
+	/**
+	 * Every machine, once (the multicast and OnRep_WholeCollapse can both reach a client): the
+	 * collapse from Origin, both ways. Nothing when an end tile already brought the bridge down here.
+	 */
+	void RunWholeCollapse(const FVector& Origin);
+
 	/** Puts the spline on the two end points, with the custom tangents when there are any and the dip of a top bridge. */
 	void ApplyEnds();
 
@@ -263,6 +306,19 @@ private:
 
 	void NotifyEndTileCollapsed(AMyHexPlatform* Platform, const FIntVector& Tile);
 
+	/**
+	 * Sets bEndTileCollapsed. On the server also tells UMyHexBridgeSubsystem, so no new bridge is ever
+	 * built on this one's two end edges.
+	 */
+	void MarkCollapsed();
+
+	/** The collapse (CollapseMode) on this machine, or with None the server's destroy. Both triggers end here. */
+	void CollapseOrDestroy(bool bWithDebris);
+
+	/**
+	 * A collapse has started on this machine: an end tile fell, or the whole bridge went (CollapseWholeFrom).
+	 * The bridge is on its way out (no PCG on a late BeginPlay, the walkway to it stays).
+	 */
 	bool bEndTileCollapsed = false;
 
 	/** The end tile went down while this machine watched. False on a late join: the pieces just vanish. */
@@ -270,6 +326,17 @@ private:
 
 	/** The end the collapse starts from (the tile that broke first) is Ends.Start. */
 	bool bCollapseFromStart = true;
+
+	/**
+	 * A whole collapse: the front starts at the deck point nearest CollapseFrontPoint and spreads both
+	 * ways, instead of at the bCollapseFromStart end.
+	 */
+	bool bCollapseFromPoint = false;
+
+	FVector CollapseFrontPoint = FVector::ZeroVector;
+
+	/** RunWholeCollapse has run on this machine. */
+	bool bWholeCollapseRun = false;
 
 	// ---- Collapse (every machine) ----
 
@@ -306,7 +373,10 @@ private:
 		UGeometryCollection* Collection = nullptr;
 	};
 
-	/** Starts the front at the bCollapseFromStart end. bWithDebris false = pieces just vanish. */
+	/**
+	 * Starts the front at the bCollapseFromStart end, or at CollapseFrontPoint (bCollapseFromPoint).
+	 * bWithDebris false = pieces just vanish.
+	 */
 	void StartCollapse(bool bWithDebris);
 
 	/** Removes every piece the front has reached by CollapseElapsed. */
