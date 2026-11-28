@@ -194,11 +194,9 @@ quarter of it. A gunner on a ship nobody drives is the swarm's target himself: m
     7.9 m from it. A running jump from its edge should land on the deck (about 9.8 m of reach for that drop, worked
     out from the measured jump and walking speed; not yet played there). Back up to the platform needs the hover and
     the boost.
-* **The forward deck** (the machine guns) is 4.2 m above the main deck and has no stairs. The air jump does not reach
-  it from the main deck, and F does not reach a machine gun from the main deck either. **Known limit:** on foot you
-  get there only by hover and boost (as above). Stairs or a ladder come with the model detail pass after this PR. One
-  way works today by accident: jump under the forward deck near a machine gun and press F at the top of the jump. The
-  gun is then in range, you are put on it, and leaving it puts you on the forward deck.
+* **The forward deck** (the machine guns) is 4.2 m above the main deck. Since the round 3 detail pass, stairs lead up
+  to it from the main deck (two flights with a landing, steel hand rails); you can walk them parked or in flight.
+  Hover and boost still work too.
 * **Jumping on deck in flight.** A jump or air jump on the deck stays with the ship: you come down where you took off,
   at any speed, and a direction key turns only your own movement. Jump past the rail and you leave the ship with its
   speed. Hovering does not hold you to the ship: it flies on without you (read from the code, not flown yet).

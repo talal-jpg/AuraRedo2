@@ -1,0 +1,253 @@
+{
+ "about": "Round 3 listen-server PIE (EDITOR_STAGE_R3.md 4.2), 2026-11-29: ONE listen-server session (Play As Listen Server, 2 players, one process, L_AirshipTest, fixed 30 fps) with Docs/Airship/scripts/ue/as_96_r3_pie_mp.py (as_60 run class + round 3 phases), plus one fix round of the two failing phases. Final result per check = the latest run of that check.",
+ "runner": "_AirshipWork_logs/scratch/r3ue/run_r3_pie_mp.sh (ini listen 2 -> standalone after; launch, viewable check, xgrab_mp.sh, arm, poll, quit_keep_lock)",
+ "final_counts": {
+  "PASS": 20,
+  "INFO": 3,
+  "FAIL": 1
+ },
+ "final": {
+  "T6.1_turrets_L": {
+   "status": "PASS",
+   "run": 3,
+   "summary": "ship 1's two turrets on the server and the client: at the mounts +-1 cm (hull space), attached to that machine's ship, 400 health: {'server': [{'index': 0, 'turret': 'BP_AirshipTurret_C_0', 'hull_loc': [2100.0, -245.0, 655.0], 'mount': [2100.0, -245.0, 655.0], 'off_cm': 0.0, 'parent': 'BP_AirshipPawn_C_0', 'health': 400.0, 'class': 'BP_AirshipTurret_C'}, {'index': 1, 'turret': 'BP_AirshipTurret_C_1', 'hull_loc': [2100.0, 245.0, 655.0], 'mount': [2100.0, 245.0, 655.0], 'off_cm': 0.0, 'parent': 'BP_AirshipPawn_C_0', 'health': 400.0, 'class': 'BP_AirshipTurret_C'}], 'client': [{'index': 0, 'turret': 'BP_AirshipTurret_C_1', 'hull_loc': [2100.0, -245.0, 655.0], 'mount': [2100.0, -245.0, 655.0], 'off_cm': 0.0, 'parent': 'BP_AirshipPawn_C_0', 'health': 400.0, 'class': 'BP_AirshipTurret_C'}, {'index': 1, 'turret': 'BP_AirshipTurret_C_0', 'hull_loc': [2100.0, 245.0, 655.0], 'mount': [2100.0, 245."
+  },
+  "setup_ship2": {
+   "status": "PASS",
+   "run": 3,
+   "summary": "ship 2 (Aura.Airship.Spawn) parked at (0.0, 40000.0, 1600.0): server BP_AirshipPawn_C_1, client copy BP_AirshipPawn_C_1, turrets server [True, True] client [True, True]"
+  },
+  "g1_setup_host_pilot": {
+   "status": "PASS",
+   "run": 2,
+   "summary": "the host flies ship 1 (server pilot BP_MyCharMech_C_0, host pawn is the ship True, the client sees a pilot True), the client on foot True; ship 1 at [0.0, 2500.0, 1621.0], scheme CLASSIC"
+  },
+  "T5.1_client_F_mounts_L1": {
+   "status": "PASS",
+   "run": 2,
+   "summary": "client F at {'hull': [-294.0, -346.0, 345.0], 'traced': True, 'seat_h_cm': 200.0, 'seat_dz_cm': 1.0, 'helm_cm': 570.0}: server StationGunners[0] = client 0.07 s after F (want <= 0.5); client copy attached to BP_AirshipPawn_C_0, CMC ticking False (want off), IMC_Airship on the client True; client copy vs server copy, hull space: 0.0 cm apart (want <= 5); server copy vs the seat (seat + half height + clearance) 0.0 cm; client sees the gunner True"
+  },
+  "T5.14_gunner_collision_L": {
+   "status": "PASS",
+   "run": 2,
+   "summary": "mounted gunner: server copy actor collision True capsule QUERY_ONLY; client copy actor collision True capsule QUERY_ONLY (want on, QUERY_ONLY on both)"
+  },
+  "fix6.1_flags_at_mount": {
+   "status": "PASS",
+   "run": 2,
+   "summary": "review fix 6.1 while mounted: server copy bIgnoreClientMovementErrorChecksAndCorrection True (MountGunner), client copy bClientIgnoreMovementCorrections True (BeginLocalGunner); want both true"
+  },
+  "T5.3_client_aim_L1_replicated": {
+   "status": "PASS",
+   "run": 2,
+   "summary": "client control rotation at the port wall [1456.0, -9300.0, 1944.0]: cannon L1 (anim) over the last second: {'target': [1456.0, -9300.0, 1944.0], 'expected_abs_yaw': 7.75, 'server_yaw': 7.75, 'server_elev': 3.84, 'client_yaw': 7.75, 'client_elev': 3.83, 'yaw_at_start': -0.32, 'server_half_way_s': 0.433, 'yaw_diff': 0.002, 'elev_diff': 0.004}; want server and client within 1 deg (yaw and elevation) and |yaw| within 2.5 deg of the bearing from the muzzle. StationAims itself is not readable from Python; yaw_at_start and server_half_way_s are reported, not judged"
+  },
+  "T5.4_client_cannon_fire": {
+   "status": "PASS",
+   "run": 2,
+   "summary": "client LMB (IA_AirshipFire) at the wall, again 0.5 s later: server balls 1 (1 from L1, 0 after the second press: want 1 / 1 / 0), client copies 1 (want 1); recoil peaks L1 server / client (1, 1) (want 1 / 1: the client's prediction and the multicast shown once), L2 (0, 0) (want 0); new muzzle FX server 1 client 1 (want >= 1 each)"
+  },
+  "T5.10_board_refused_while_mounted_L": {
+   "status": "PASS",
+   "run": 2,
+   "summary": "Aura.Airship.Board 1 while the client mans L1 (ship 2 is free): {'still_gunner_L1': True, 'client_pawn_is_char': True, 'ship2_pilot': None} (want still the gunner, its character, ship 2 without a pilot)"
+  },
+  "T5.8_client_F_dismount_L": {
+   "status": "PASS",
+   "run": 2,
+   "summary": "client F (IA_AirshipExit) on L1: station free on the server 0.07 s after F; at +1.7 s server copy {'loc': [-333.9, 2191.2, 1934.1], 'mode': 'MOVE_WALKING', 'cmc_tick': True, 'coll': 'QUERY_ONLY', 'actor_coll': True, 'att': None, 'health': 110.0, 'role': 'ROLE_AUTHORITY', 'name': 'BP_MyCharMech_C_1', 'rel': [-136.2, -348.5, 313.6]}, client copy {'loc': [-334.7, 2191.8, 1934.1], 'mode': 'MOVE_WALKING', 'cmc_tick': True, 'coll': 'QUERY_ONLY', 'actor_coll': True, 'att': None, 'health': 110.0, 'role': 'ROLE_AUTONOMOUS_PROXY', 'name': 'BP_MyCharMech_C_0', 'rel': [-136.6, -347.9, 313.6]}, IMC_Airship on the client False (want off); movement modes seen server ['MOVE_NONE', 'MOVE_FALLING', 'MOVE_WALKING'] client ['MOVE_NONE', 'MOVE_FALLING', 'MOVE_WALKING'] (want falling / walking, last walking); W for 1 s moved server 529.0 cm client 529.3 cm (want >= 100)"
+  },
+  "T5.6_client_turret_burst": {
+   "status": "PASS",
+   "run": 2,
+   "summary": "client F behind turret L {'hull': [1850.0, -245.0, 754.0], 'traced': True, 'seat': [2000.0, -245.0, 655.0]} (client gunner True, attached on the client to BP_AirshipPawn_C_0, its CMC ticking False (want off: BeginLocalGunner ran there), IMC_Airship True); client LMB held 1.0 s at the port wall: server shots 11 (want 9-11), client tracers 11 (want 9-11: its predicted rounds, the multicast skipped while it predicts), server heat max 0.367 (want ~0.33), muzzle flash server True client True"
+  },
+  "T5.3_client_aim_turret_replicated": {
+   "status": "PASS",
+   "run": 2,
+   "summary": "client gunner on turret L aims at the port wall: turret GetAimYawDeg / GetAimPitchDeg {'target': [2397.0, -9300.0, 2424.0], 'frames': 15, 'view_hits': 11, 'view_hit': [2775.0, -9300.0, 2396.0], 'expected_view_ray': (-85.68, -0.13), 'expected_target': (-87.54, 0.01), 'view_hit_from_target_cm': 379.0, 'server': (-84.35, -0.26), 'client': (-84.79, -0.22), 'ok': True}; want the server within 3 deg of the bearing from the pivot to where the client's view ray meets the wall (what ComputeGunnerAim traces; the bearing to the harness's target point is reported) and the client copy within 2 deg of the server"
+  },
+  "R3L.1_same_ship_look_both_machines": {
+   "status": "PASS",
+   "run": 3,
+   "summary": "both ships and their turrets, server copy vs the client's copy, at the start of the look views and after them: every Static / Skeletal mesh component with the same mesh, materials, visibility, LOD count / forced LOD, update-rate optimisation, attachment, hull-space place (1 cm; turrets: not compared, their guns turn with the aim) and bounds (10 cm: the rotor bodies spin with each machine's own animation time); SK_Airship with 3 LODs on the R3 slots ['/Game/Assets/MyShip/Drivable/Materials/MI_AirshipR3_Hull', '/Game/Assets/MyShip/Drivable/Materials/MI_AirshipR3_Props', '/Game/Assets/MyShip/Drivable/Materials/MI_AirshipR3_Moving'], HullDetail = SM_AirshipR3_HullDetail on MI_AirshipR3_HullDetail under Mesh, both turret meshes on MI_AirshipR3_Props, nothing on an engine material. Problems: none / none; summary {'sk_asset_slots': ['/Game/Assets/MyShip/Drivable/Materials/MI_AirshipR3_Hull', '/"
+  },
+  "R3L.2_pa_boxes_on_the_client": {
+   "status": "PASS",
+   "run": 3,
+   "summary": "Mesh line traces (that component alone) on ship 1, the server copy and the client's copy, 12 probes (stairs and decks from above, port hull side, the landing's hand rail, both fan backs from 30 m behind): want every probe hitting on both machines, hull-space hit points within 1 cm and the same body; failing none; deck / tread tops (server, hull z) {'main_deck': 238.4, 'flight1': 351.28, 'landing': 458.2, 'flight2': 545.66, 'top_step': 655.02, 'turret_deck': 653.0}; all {'main_deck': ([220.0, -63.0, 238.4], 'Hull', 0.0), 'flight1': ([513.4, -63.0, 351.28], 'Hull', 0.0), 'landing': ([735.0, -63.0, 458.2], 'Hull', 0.0), 'flight2': ([900.0, -63.0, 545.66], 'Hull', 0.0), 'top_step': ([1050.0, -63.0, 655.02], 'Hull', 0.0), 'turret_deck': ([1200.0, -63.0, 653.0], 'Hull', 0.0), 'bow_deck': ([2850.0, 0.0, 733.0], 'Hull', 0.0), 'helm_deck': ([-890.0, -0.0, 264.3], 'Hull', 0.0), 'hull_side_port': ("
+  },
+  "R3L.0_look_grabs": {
+   "status": "INFO",
+   "run": 3,
+   "summary": "r3_look grabs (look at them: the same ship on both windows, LOD colours where the distances say): [('look_50m', ['client', 'main'], 53.1, 67.2), ('lodcolor_50m', ['client', 'main'], 53.1, 67.2), ('statunit_50m', ['client', 'main'], 53.1, 67.2), ('look_120m', ['client', 'main'], 123.0, 67.2), ('lodcolor_120m', ['client', 'main'], 123.0, 67.2)]; the client on ship 2's deck {'hull': [220.0, -63.0, 339.0], 'traced': True, 'after_2s': {'server': {'loc': [-14780.0, 5936.9, 1885.6], 'mode': 'MOVE_WALKING', 'cmc_tick': True, 'coll': 'QUERY_ONLY', 'actor_coll': True, 'att': None, 'health': 110.0, 'role': 'ROLE_AUTHORITY', 'name': 'BP_MyCharMech_C_1', 'rel': [220.0, -63.0, 311.3]}, 'client': {'loc': [-14780.0, 5937.0, 1886.0], 'mode': 'MOVE_WALKING', 'cmc_tick': True, 'coll': 'QUERY_ONLY', 'actor_coll': True, 'att': None, 'health': 110.0, 'role': 'ROLE_AUTONOMOUS_PROXY', 'name': 'BP_MyCharMech_C_0"
+  },
+  "R3L.3_client_stairs_up_flying": {
+   "status": "PASS",
+   "run": 3,
+   "summary": "the host flies ship 1 (Classic, throttle 1, from 30.222935 m/s); the CLIENT walks with its own IA_Move (nothing teleported on the way) from the main deck (220.0, -63.0) up flight 1, the landing and flight 2 toward (1200.0, -63.0): {'arrived': True, 't_s': 1.9, 'frames': 58, 'start': [204.1, -63.0, 310.3], 'end': [1186.6, -63.0, 724.5], 'client': {'not_walking_frames': 0, 'not_walking_at': [], 'floor_bad_frames': 0, 'floor_bad': [], 'floor_dist': [2.07, 2.4], 'bases': ['BP_AirshipPawn_C_0'], 'snaps': [], 'snap_limits_cm_per_frame': {'dz': 22.5, 'dxy': 45.0}, 'max_dz_frame': 15.3, 'max_dxy_frame': 21.4, 'stuck_at': []}, 'server': {'not_walking_frames': 0, 'not_walking_at': [], 'floor_bad_frames': 0, 'floor_bad': [], 'floor_dist': [2.08, 2.39], 'bases': ['BP_AirshipPawn_C_0']}, 'copies_apart_cm': {'n': 58, 'mean': 19.27, 'p95': 22.05, 'max': 22.43}, 'copies_apart_limit_cm': 60.0, 'ship_spee"
+  },
+  "R3L.4_client_stairs_down_flying": {
+   "status": "PASS",
+   "run": 3,
+   "summary": "back down from the turret deck to (220.0, -63.0) (the ship still flying, after the turn): {'arrived': True, 't_s': 1.8, 'frames': 54, 'start': [1214.5, -63.0, 726.1], 'end': [225.3, -63.0, 311.3], 'client': {'not_walking_frames': 0, 'not_walking_at': [], 'floor_bad_frames': 0, 'floor_bad': [], 'floor_dist': [0.13, 2.39], 'bases': ['BP_AirshipPawn_C_0'], 'snaps': [], 'snap_limits_cm_per_frame': {'dz': 22.5, 'dxy': 45.0}, 'max_dz_frame': 20.9, 'max_dxy_frame': 21.0, 'stuck_at': []}, 'server': {'not_walking_frames': 0, 'not_walking_at': [], 'floor_bad_frames': 0, 'floor_bad': [], 'floor_dist': [0.23, 2.39], 'bases': ['BP_AirshipPawn_C_0']}, 'copies_apart_cm': {'n': 54, 'mean': 20.12, 'p95': 24.76, 'max': 28.73}, 'copies_apart_limit_cm': 60.0, 'ship_speed_ms': [48.05, 48.14]}; then 0.8 s standing: {'frames': 24, 'client': {'not_walking_frames': 0, 'floor_bad_frames': 0, 'bases': ['BP_Airship"
+  },
+  "R3L.5_client_rides_through_turns": {
+   "status": "PASS",
+   "run": 3,
+   "summary": "the host turns ship 1 at throttle 1 (steer +0.7 on the turret deck, -0.7 on the main deck, 4.0 s each and as long as the window grab runs, steer back to 0 after 90 deg); the client stands: turret deck {'frames': 330, 'client': {'not_walking_frames': 0, 'floor_bad_frames': 0, 'bases': ['BP_AirshipPawn_C_0'], 'drift_cm': 20.8, 'last_hull': [1214.4, -62.9, 726.1], 'feet_over_deck_cm': 2.3, 'deck_top_z': 653.0, 'want_top_z': 653.0}, 'server': {'not_walking_frames': 0, 'floor_bad_frames': 0, 'bases': ['BP_AirshipPawn_C_0'], 'drift_cm': 21.0, 'last_hull': [1214.4, -63.0, 726.1], 'feet_over_deck_cm': 2.3, 'deck_top_z': 653.0, 'want_top_z': 653.0}, 'copies_apart_cm': {'n': 330, 'mean': 0.21, 'p95': 0.51, 'max': 0.67}, 'copies_apart_all_cm': {'n': 330, 'mean': 0.21, 'p95': 0.51, 'max': 0.67}, 'limits': {'drift_cm': 30.0, 'copies_apart_cm': 10.0, 'apart_from_s': 0.0, 'feet_over_deck_cm': [-6.0, 12"
+  },
+  "R3L.6_no_rubber_banding": {
+   "status": "FAIL",
+   "run": 3,
+   "summary": "movement corrections logged (p.NetShowCorrections 1) from the client's first step up to the end of the second turn: {'walk_up+stand': 0, 'turn_top+straight': 0, 'walk_down+stand': 1, 'turn_main': 0} (want 0 client corrections: no rubber-banding); server-side error lines 1; before the walk (the teleport onto the deck and the take-off, not judged) {'client': 0, 'server': 0}"
+  },
+  "R3L.7_ride_grabs": {
+   "status": "INFO",
+   "run": 3,
+   "summary": "grabs during the turns: [('ride_turret_deck', ['client', 'main'], 10.1), ('ride_main_deck', ['client', 'main'], 10.8)]; take-off {'t_s': 2.6, 'tele': {'ForwardSpeedMS': 30.222935, 'PitchDeg': -12.686725, 'RollDeg': -0.006361, 'Throttle': 0.999828, 'Scheme': 0.0}}; end {'ForwardSpeedMS': 48.09864, 'PitchDeg': -1.745893, 'RollDeg': -0.000261}"
+  },
+  "g4_setup_bow_to_bow": {
+   "status": "INFO",
+   "run": 2,
+   "summary": "ship 1 bow to bow with the client's ship 2, the host on its forward deck: {'ship1': [9499.0, 39732.0, 1573.0], 'host': [6649.0, 39731.0, 2407.0], 'deck_traced': True}; host camera [6371.0, 39953.0, 2335.0], first Visibility hit toward ship 2's turret L HitBox [2092.0, 39493.0, 2323.0]: {'hit': True, 'at': [2152.4, 39499.1, 2322.9], 'actor': 'BP_AirshipTurret_C_2', 'comp': 'HitBox', 'cls': 'BP_AirshipTurret_C'}"
+  },
+  "crew_share_host_gun_client_pilot": {
+   "status": "PASS",
+   "run": 2,
+   "summary": "the host (on ship 1's deck) fires GA_GunShoot at ship 2's bow below its deck (60 frames of IA_LMB): drops {'ship_s': 9.0, 'ship_c': 9.0, 'pilot_s': 2.25, 'pilot_c': 2.25} (want ship > 0 on both machines, the client pilot 2.25 = 0.25 x the ship's loss, on the server and in its own view, +-max(0.5, 5 %)); track [(0.033, {'ship_s': 1962.953613, 'ship_c': 1962.953613, 'pilot_s': 110.0, 'pilot_c': 110.0}), (1.267, {'ship_s': 1961.953613, 'ship_c': 1961.953613, 'pilot_s': 110.0, 'pilot_c': 110.0}), (1.3, {'ship_s': 1961.953613, 'ship_c': 1961.953613, 'pilot_s': 109.75, 'pilot_c': 110.0}), (1.467, {'ship_s': 1960.953613, 'ship_c': 1960.953613, 'pilot_s': 109.75, 'pilot_c': 110.0}), (1.5, {'ship_s': 1960.953613, 'ship_c': 1960.953613, 'pilot_s': 109.5, 'pilot_c': 110.0}), (1.7, {'ship_s': 1959.953613, 'ship_c': 1959.953613, 'pilot_s': 109.5, 'pilot_c': 110.0}), (1.733, {'ship_s': 1959.953613, 's"
+  },
+  "crew_share_sentinel_bullet_client_pilot": {
+   "status": "PASS",
+   "run": 2,
+   "summary": "Aura.MechSentinel.TestBullet (3) from 37 m to port at ship 2's hull side (a PA_Airship box, as T3.1): drops {'ship_s': 3.0, 'ship_c': 3.0, 'pilot_s': 0.75, 'pilot_c': 0.75} (want ship 3, the client pilot 0.75 on the server and in its own view); first Visibility hit {'hit': True, 'at': [-10.8, 38936.7, 1672.8], 'actor': 'BP_AirshipPawn_C_1', 'comp': 'Mesh', 'cls': 'BP_AirshipPawn_C'}"
+  },
+  "R3L.8_route_clear": {
+   "status": "PASS",
+   "run": 3,
+   "summary": "ship 1's health over the flight 2000.0 -> 2000.0 (want unchanged: the route hit nothing, so R3L.3 - R3L.6 measure the ship, not a crash); ship 2 2000.0 -> 2000.0; ship 1 from [-0.0, 2500.0, 1609.0] to [-74968.0, -77079.0, 1602.0]; turns {'turn_top': {'capped_at_s': 4.1, 'yaw0': 180.0, 'yaw1': -80.56}, 'turn_main': {'capped_at_s': 4.1, 'yaw0': -80.56, 'yaw1': 179.55}}"
+  }
+ },
+ "runs": {
+  "1": {
+   "what": "full",
+   "result": "stopped in r3_look by a harness bug (as_96 kept its records in D[rec], the key as_60 rec_update reads every tick: KeyError, too many script errors); 12 PASS before it (the g1_ subset)",
+   "files": "Saved/Airship/round3_mp_run1_crash/"
+  },
+  "2": {
+   "what": "full (settle, spawn2, g1_board, g1_mount, g1_aim, g1_fire, r3_cannongrab, g1_exit, g1_turret, r3_gungrab, r3_look, r3_stairs_fly, g4_setup, g4_hull, g4_bullet)",
+   "counts": {
+    "PASS": 15,
+    "FAIL": 5,
+    "INFO": 3
+   },
+   "game_s": 172.4,
+   "wall_s": 182.7,
+   "fail_causes": {
+    "R3L.1": "harness: the only mismatches were the CameraProxyMeshComponent(s) of the ship cameras (editor-only camera visualisers, hidden in game, at each machine's own camera boom, on /Engine/EditorMaterials/MatineeCam_mat). Every real mesh component (Mesh = SK_Airship on the 3 R3 MIs, HullDetail, both turret meshes on MI_AirshipR3_Props, HullCollision) matched",
+    "R3L.3": "harness measure: the walk itself passed on both copies; the stand check measured the server copy's drift from the first frame of the stand, while it was still replaying the walk's last 20 cm (37.4 cm vs 30); from 0.3 s on the copies were 0.28 cm apart",
+    "R3L.4/R3L.5/R3L.6": "route: after a 134 deg turn (steer 0.7, stretched to 9.6 s by the window grab) ship 1 flew into AS_CannonWall_Stbd at 61 m/s during the walk down (17 m/s in 0.1 s, hull 2000 -> 1726.5). The client was thrown off flight 2 (falling 28 frames, landed on the main deck 1.4 m to port of the stairs) on both machines alike (copies <= 35 cm apart), with one 52 cm correction. The second turn later hit ship 2 parked at PARK2. Also ship 2 at the old LOOK2 (0, 14000) overlapped the same wall and was pushed up 3 m and tilted in r3_look"
+   },
+   "files": "Saved/Airship/round3_mp_run2_full/"
+  },
+  "3": {
+   "what": "fix round: AS96_ONLY = (r3_look, r3_stairs_fly) (+ settle, spawn2)",
+   "counts": {
+    "PASS": 8,
+    "FAIL": 1,
+    "INFO": 2
+   },
+   "game_s": 99.6,
+   "wall_s": 106.0,
+   "files": "Saved/Airship/round3_mp/",
+   "route": {
+    "ship1_hp": [
+     2000.0,
+     2000.0
+    ],
+    "ship2_hp": [
+     2000.0,
+     2000.0
+    ]
+   }
+  }
+ },
+ "r3l6_correction": {
+  "when": "run 3, walking down flight 1 (hull x ~500, z ~400) with the ship at 48 m/s, game t ~81.2",
+  "server_error_cm": 1.763,
+  "server_line": "LocDiff(X=-0.212 Y=1.377 Z=-1.080), ServerVel Z 4.22 vs client 0 (on the 36 deg ramp), Base Mesh / Hull",
+  "ue_default_tolerance_cm": 1.73,
+  "client_line_error_cm": 158.8,
+  "client_line_note": "the client logs the correction in world space: 157 cm = one frame of ship travel at 48 m/s; it is applied relative to the base (NewBase Mesh / Hull) and the client's hull-space track shows no jump (largest per-frame step 20.9 cm z / 21.0 cm xy, the walk itself)",
+  "walk_up_corrections": 0,
+  "turn_corrections": 0
+ },
+ "stat_unit_run3": {
+  "host": {
+   "frame_ms": 35.67,
+   "game_ms": 21.28,
+   "draw_ms": 0.0,
+   "rhit_ms": 0.14,
+   "gpu_ms": 34.58
+  },
+  "client": {
+   "frame_ms": 35.26,
+   "game_ms": 21.99,
+   "draw_ms": 0.01,
+   "rhit_ms": 0.09,
+   "gpu_ms": 34.76
+  },
+  "note": "one process draws both 2533x1358 windows (two full scene renders per frame): a rough check only; Draw reads ~0 in this editor (as the CSV RenderThreadTime, r3_perf.json)"
+ },
+ "grabs": {
+  "run2": [
+   "gunner_cannon",
+   "gunner_turret",
+   "look_50m",
+   "lodcolor_50m",
+   "statunit_50m",
+   "look_120m",
+   "lodcolor_120m",
+   "ride_turret_deck",
+   "ride_main_deck"
+  ],
+  "run3": [
+   "look_50m",
+   "lodcolor_50m",
+   "statunit_50m",
+   "look_120m",
+   "lodcolor_120m",
+   "ride_turret_deck",
+   "ride_main_deck"
+  ],
+  "media": [
+   "Docs/Airship/round3/media/ue/r3ue_mp_gunner_cannon.jpg",
+   "Docs/Airship/round3/media/ue/r3ue_mp_gunner_turret.jpg",
+   "Docs/Airship/round3/media/ue/r3ue_mp_look50m.jpg",
+   "Docs/Airship/round3/media/ue/r3ue_mp_lodcolor50m.jpg",
+   "Docs/Airship/round3/media/ue/r3ue_mp_look120m.jpg",
+   "Docs/Airship/round3/media/ue/r3ue_mp_lodcolor120m.jpg",
+   "Docs/Airship/round3/media/ue/r3ue_mp_statunit.jpg",
+   "Docs/Airship/round3/media/ue/r3ue_mp_ride_turret_deck.jpg",
+   "Docs/Airship/round3/media/ue/r3ue_mp_ride_main_deck.jpg"
+  ],
+  "raw": [
+   "Saved/Airship/round3_mp_run2_full/xgrab/",
+   "Saved/Airship/round3_mp/xgrab/"
+  ]
+ },
+ "look_probe_tops_hull_z": {
+  "main_deck": 238.4,
+  "flight1": 351.28,
+  "landing": 458.2,
+  "flight2": 545.66,
+  "top_step": 655.02,
+  "turret_deck": 653.0,
+  "bow_deck": 733.0,
+  "helm_deck": 264.3,
+  "hull_side_port": 100.0,
+  "rail_landing_stbd": 520.0,
+  "fan_back_L": 140.0,
+  "fan_back_R": 140.0
+ }
+}

@@ -1,0 +1,271 @@
+{
+ "about": "EDITOR_STAGE_R3.md 4.1 solo PIE (2026-11-29): one standalone PIE session on L_AirshipTest with as_95_r3_pie_solo.py (as_59 subset + stairs + fan backs + flying perf), re-runs of the failing phases twice; the chase flight in StartupMap with as_94 (run sm_fly_a2). Latest result per check.",
+ "counts": {
+  "PASS": 38,
+  "INFO": 4
+ },
+ "checks": {
+  "T6.1_turrets_S": {
+   "status": "PASS",
+   "run": "run 1 (full)",
+   "summary": "ship 1 has 2 turrets (want 2) at the mounts +-1 cm, attached, 400 health: [{'turret': 'BP_AirshipTurret_C_0', 'index': 0, 'hull_loc': [2100.0, -245.0, 655.0], 'mount': [2100.0, -245.0, 655.0], 'off_cm': 0.0, 'parent': 'BP_AirshipPawn_C_0', 'health': 400.0, 'class': 'BP_AirshipTurret_C'}, {'turret': 'BP_AirshipTurret_C_1', 'index': 1, 'hull_loc': [2100.0, 245.0, 655.0], 'mount': [2100.0, 245.0, 655.0], 'off_cm': 0.0, 'parent': 'BP_AirshipPawn_C_0', 'health': 400.0, 'class': 'BP_AirshipTurret_C'}]"
+  },
+  "setup_ship2": {
+   "status": "PASS",
+   "run": "run 1 (full)",
+   "summary": "ship 2 spawned and parked at (0.0, 40000.0, 1600.0): BP_AirshipPawn_C_1"
+  },
+  "setup_board": {
+   "status": "PASS",
+   "run": "run 1 (full)",
+   "summary": "player 0 at the helm of ship 1: True"
+  },
+  "T1.1_muzzle_lifetime": {
+   "status": "PASS",
+   "run": "run 1 (full)",
+   "summary": "port broadside: NS_AirshipMuzzle components under the Mesh 2 at +0.3 s (want >= 2), 0 at +1.5 s (want 0); measured smoke life {'components_max': 2, 'first_after_input_s': 0.033, 'life_s': 0.867}"
+  },
+  "T1.3_muzzle_captures": {
+   "status": "INFO",
+   "run": "run 1 (full)",
+   "summary": "captures to look at, 0.1 s, 0.3 s and 1.2 s after the port broadside, from off the port bow along the hull's side (the muzzles of L1 and L2 with the sky behind what they blow out), and the pilot's own view at 0.2 s. This line does not read the pictures and does not show that smoke is visible; T1.1 (the effect's components and their life) is the measured part: ['/mnt/new_partition/UnrealProjects/_AirshipWork/Saved/Airship/captures/round3_pie/t1_muzzle_0.1s_muzzle.png', '/mnt/new_partition/UnrealProjects/_AirshipWork/Saved/Airship/captures/round3_pie/t1_muzzle_0.2s_pilot_player.png', '/mnt/new_p"
+  },
+  "T2.1_ball_props": {
+   "status": "PASS",
+   "run": "run 1 (full)",
+   "summary": "2 port balls (want 2): [{'radius': 50.0, 'mesh_scale': [1.0, 1.0, 1.0], 'gravity': 0.6, 'launch_cms': 6998.5, 'ship_v_at_shot': [-0.0, -0.0, 0.2], 'ship_v_after_recoil': [-0.4, 159.2, -14.2]}, {'radius': 50.0, 'mesh_scale': [1.0, 1.0, 1.0], 'gravity': 0.6, 'launch_cms': 6998.3, 'ship_v_at_shot': [-0.0, -0.0, 0.2], 'ship_v_after_recoil': [-0.4, 159.2, -14.2]}] (want radius 50, mesh scale 1.0, gravity 0.6, 7000 +-1 % relative to the muzzle)"
+  },
+  "T2.2_ballistic_150m": {
+   "status": "PASS",
+   "run": "run 1 (full)",
+   "summary": "aim [-594.0, -9300.0, 1944.0] (camera ray {'hit': True, 'at': [-554.0, -9300.0, 1939.0], 'actor': 'StaticMeshActor_2', 'off_cm': 40.3}): balls [{'impact': [-501.4, -9248.8, 1831.5], 'off_cm': 154.3, 'apex_cm': 319.4, 'flight_s': 2.1}, {'impact': [-599.2, -9248.8, 2015.2], 'off_cm': 88.2, 'apex_cm': 329.2, 'flight_s': 2.13}] (want impact within 3 m, apex >= 2 m above the muzzle-impact line)"
+  },
+  "T5.16a_gunner_R1_pose": {
+   "status": "INFO",
+   "run": "run 1 (full)",
+   "summary": "gunner at cannon R1: hull [-136.3, 468.5, 319.5], feet 8.0 cm over the deck box at hull z 240.7"
+  },
+  "T5.9a_mount_R1_no_pilot": {
+   "status": "PASS",
+   "run": "run 1 (full)",
+   "summary": "Aura.Airship.Mount 0 2 with no pilot: station 2 gunner BP_MyCharMech_C_0, character {'loc': [-142.3, 6892.2, 1920.1], 'mode': 'MOVE_NONE', 'cmc_tick': False, 'coll': 'QUERY_ONLY', 'actor_coll': True, 'att': 'BP_AirshipPawn_C_0', 'health': 110.0, 'rider': True}, StationMask 4.0, ship mode 3"
+  },
+  "T5.14_gunner_collision_S": {
+   "status": "PASS",
+   "run": "run 1 (full)",
+   "summary": "mounted gunner: actor collision True, capsule QUERY_ONLY (want on, QUERY_ONLY)"
+  },
+  "T5.9_station_fire_S": {
+   "status": "PASS",
+   "run": "run 1 (full)",
+   "summary": "StationFire at [-57.0, 14300.0, 1924.0], again 0.5 s later: 1 ball(s) [('BP_AirshipCannonball_C_2', [-47.1, 7520.0, 1937.4])] (want 1, from R1 near [-50.0, 7190.0, 1926.0]), recoil R1 max 44.976 cm, ship mode 3 -> 3 (unchanged)"
+  },
+  "T5.10_board_refused_S": {
+   "status": "PASS",
+   "run": "run 1 (full)",
+   "summary": "Aura.Airship.Board 0 while mounted: {'pawn_is_char': True, 'ship_pilot': None} (want refused: still the character, no pilot)"
+  },
+  "T5.8_dismount_S": {
+   "status": "PASS",
+   "run": "run 1 (full)",
+   "summary": "Aura.Airship.Dismount 0: {'loc': [-147.5, 6755.5, 1915.6], 'mode': 'MOVE_WALKING', 'cmc_tick': True, 'coll': 'QUERY_ONLY', 'actor_coll': True, 'att': None, 'health': 110.0, 'rider': True}, station 2 None (want detached, CMC ticking, walking / falling, free)"
+  },
+  "T6.4_turrets_hit_ship2": {
+   "status": "PASS",
+   "run": "run 1 (full)",
+   "summary": "TurretFire 1 s at [0.0, 40000.0, 1893.0]: ship 2 2000.0 -> 1916.0 (drop 84.0, want 80 +-25 % = 20 x 4 x gun 1.00); ship 1 shots 21, ship 2 shots [0, 0] -> [0, 0] (its turrets face away: want unchanged)"
+  },
+  "T6.8_bullet_damage": {
+   "status": "PASS",
+   "run": "run 1 (full)",
+   "summary": "damage per bullet 4.0 (drop 84.0 / 21 shots) vs 4 x GE_GunShootDamage 1.000 = 4.000"
+  },
+  "T6.9_turret_through_hull": {
+   "status": "PASS",
+   "run": "run 1 (full)",
+   "summary": "TurretFire 1 s from ship 1 at ship 2's port turret HitBox [2100.0, 39755.0, 2324.0]: first Visibility hit from ship 1's muzzle {'hit': True, 'at': [1054.0, 39754.8, 2331.8], 'actor': 'BP_AirshipPawn_C_1', 'comp': 'Mesh'} (the turret itself, or ship 2's Mesh: a PA_Airship box in front of it; the hull's collision ignores Visibility); turret 400.0 -> 356.0 (drop 44.0 = 11.0 bullets of 4.00, want > 0 whole bullets); ship 2 1916.0 -> 1896.0 (the spread's misses hit its boxes); 21 shots"
+  },
+  "T6.5_no_own_rider_damage": {
+   "status": "PASS",
+   "run": "run 1 (full)",
+   "summary": "TurretFire at the rider on ship 1's deck (rider True): rider 110.0 -> 110.0, ship 1 2000.0 -> 2000.0, 21 shots fired"
+  },
+  "T5.16b_gunner_turret_pose": {
+   "status": "INFO",
+   "run": "run 1 (full)",
+   "summary": "gunner at the port turret: hull [2000.0, -245.0, 730.8], feet 7.0 cm over the deck box at hull z 653.0"
+  },
+  "T5.6_turret_station_S": {
+   "status": "PASS",
+   "run": "run 1 (full)",
+   "summary": "Mount 0 4 (gunner BP_MyCharMech_C_0, attached to BP_AirshipPawn_C_0); StationFire 1.0 s at [-1780.0, 40000.0, 2400.0]: 11 shots (want 9-11), heat 0.3133 (want ~0.33)"
+  },
+  "T5.7_overheat_S": {
+   "status": "PASS",
+   "run": "run 1 (full)",
+   "summary": "trigger held 3.5 s from 3.5 s: overheat at 2.9 s into the hold (want ~3), 0 shots while overheated (want 0), recovered at 8.2 (1.2 s after release, heat 0.3467, want <= 0.35)"
+  },
+  "T3.1_bullet_hull": {
+   "status": "PASS",
+   "run": "run 1 (full)",
+   "summary": "TestBullet 25 m to port at the hull's side (1 m above the hull origin): ship 2000.0 -> 1997.0 (want -3); first Visibility hit on the line {'hit': True, 'at': [0.0, 1699.5, 1702.9], 'actor': 'BP_AirshipPawn_C_0', 'comp': 'Mesh'} (want ship 1's Mesh: a PA_Airship box; the hull's collision ignores Visibility since the helm / deck change, component Mesh)"
+  },
+  "T3.2_bullet_turret": {
+   "status": "PASS",
+   "run": "run 1 (full)",
+   "summary": "TestBullet from 25 m outboard at the HitBox: turret 400.0 -> 397.0 (want -3), ship 1997.0 -> 1997.0 (want unchanged); first Visibility hit on the line {'hit': True, 'at': [2100.2, 2194.6, 2364.3], 'actor': 'BP_AirshipTurret_C_0', 'comp': 'HitBox'} (BP_AirshipTurret_C_0: the redirect was not needed (the line reached the turret directly))"
+  },
+  "T3.3_bullet_character": {
+   "status": "PASS",
+   "run": "re-run 1",
+   "summary": "TestBullet at the on-foot player: 110.0 -> 107.0 (want -3 through the Pawn sweep, as before)",
+   "run1": "FAIL 110 -> 110: harness (the player still rode ship 1 when t3_bullets teleported it 375 m; he was carried off and fell through the world at x -566 y -9228)"
+  },
+  "T8.2_no_helm_2p5m_S": {
+   "status": "PASS",
+   "run": "run 1 (full)",
+   "summary": "the player on the planks 250.0 cm behind the wheel (hull [-935.0, 0.0, 337.2], 195.0 cm from the standing spot, feet 2.1 cm over the deck box at hull z 264.3, MOVE_WALKING), F (IA_AirshipBoard): boarded False, pilot None (want not boarded); helm {'seat': [-740.0, -0.0, 264.2], 'wheel': [-685.0, 0.0, 360.5], 'deck_is_pa': True}; settings {'HelmReach': 150.0, 'HelmReachHeight': 100.0, 'BoardDistance': 0.0, 'BoardHullDistance': 0.0, 'BoardBelowDistance': 0.0}"
+  },
+  "T8.3_helm_at_wheel_S": {
+   "status": "PASS",
+   "run": "run 1 (full)",
+   "summary": "the player on the planks at the wheel (hull [-740.0, 0.0, 329.1], 0.0 cm from the standing spot, 55.0 cm from the wheel hub, feet 2.1 cm over the deck box, MOVE_WALKING), F: {'boarded': True, 'pilot_is_char': True, 'att': 'BP_AirshipPawn_C_0'} (want boarded, the pilot, attached to the ship)"
+  },
+  "T8.4_exit_in_place_S": {
+   "status": "PASS",
+   "run": "run 1 (full)",
+   "summary": "pilot F (IA_AirshipExit) at rest (ship [0.0, -0.1, -0.0] cm/s): on foot 0.03 s after F; driving pose (hull) [-740.0, -0.0, 340.0], 0.6 s after the exit [-740.0, -0.0, 329.1]: 0.0 cm apart in the hull's xy (want <= 10; first frame on foot 0.0 cm), -10.9 cm in z (the seat's clearance down onto the deck box; 3D 10.9 cm); MOVE_WALKING, attached to None, base BP_AirshipPawn_C_0 (want walking, detached, the ship), rider True, capsule QUERY_ONLY; feet 2.2 cm over the deck box at hull z 256.2 (want within 5: on the planks' boxes); modes after the exit ['MOVE_WALKING'] (want no falling: no launch); mov"
+  },
+  "T8.6_deck_player_hit_by_trace_S": {
+   "status": "PASS",
+   "run": "run 1 (full)",
+   "summary": "the player on the planks at the wheel (inside the hull's UCX lid): first Visibility hit from 10 m above {'hit': True, 'at': [-739.8, 2499.1, 2010.8], 'actor': 'BP_MyCharMech_C_0', 'comp': 'CharacterMesh0', 'is_char': True, 'is_ship': False}, from 25 m to port {'hit': True, 'at': [-739.8, 2444.3, 1949.6], 'actor': 'BP_MyCharMech_C_0', 'comp': 'CharacterMesh0', 'is_char': True, 'is_ship': False} (want the player BP_MyCharMech_C_0 on both: the hull's collision ignores Visibility); from above past the player {'hit': True, 'at': [-739.8, 2499.2, 1876.7], 'actor': 'BP_AirshipPawn_C_0', 'comp': 'Mesh"
+  },
+  "T8.5_walker_carried_S": {
+   "status": "PASS",
+   "run": "run 1 (full)",
+   "summary": "the player standing on the planks 1.5 m behind the helm (hull [-890.0, 0.0, 337.2], deck traced True), Classic, throttle 1 for 8.3 s with a 3 s turn (steer 0.4): top 53.21 m/s, roll up to 7.1 deg, yaw rate up to 14.1 deg/s; the player moved at most 20.2 cm in the hull's xy (want <= 100), modes ['MOVE_WALKING'] (want walking), rider all the time True, movement base ['BP_AirshipPawn_C_0'] (want the ship), feet 0.4 .. 2.2 cm over the deck box (want -6 .. 12), 83 samples"
+  },
+  "T8.7_deck_jump_in_flight_S": {
+   "status": "PASS",
+   "run": "run 1 (full)",
+   "summary": "the player jumps (ACharacter::Jump) on the planks at 49.65 m/s, throttle still 1: 12 samples in the air (hull z up to 513.0 from 337.24133674338293), back on the deck (walking) at 1.3 s after the jump, 1.0 cm from the take-off point in the hull's xy (want <= 400: the ship gains about a x t^2 / 2 on it; without the base's velocity it would be 60.0 m behind), end {'rel': [-889.4, -1.7, 337.3], 'mode': 'MOVE_WALKING', 'rider': True, 'base': 'BP_AirshipPawn_C_0'}"
+  },
+  "T8.8_deck_landing_no_slide_S": {
+   "status": "PASS",
+   "run": "run 1 (full)",
+   "summary": "after that landing (ship 47.79 m/s): the walker moved at most 5.0 cm from the landing point in the hull's xy over the next 1.5 s (want <= 50: the ship's velocity it got at the take-off must be taken off again on landing, else it slides along the deck at the ship's speed until the ground friction stops it, 2.7 m at 48 m/s); furthest forward 0.0 cm; 16 samples, landing [-884.4, -1.9, 337.2], 1.5 s later [-889.4, -1.7, 337.3]"
+  },
+  "T8.9_deck_air_jump_keeps_ship_speed_S": {
+   "status": "PASS",
+   "run": "run 1 (full)",
+   "summary": "a second jump from the planks, 0.5 s later the air jump (ACharacter::Jump while MOVE_FALLING) with the movement input to starboard, ship [3615.0, 3134.0, 7.0] cm/s, player [-18.0, 21.0, 98.0] cm/s: air jumps 0 -> 1 (want +1); 0.5 s later the player is -5.0 cm along the hull's x and 300.0 cm to starboard of the air-jump point (want within 150 cm along x: the ship's speed is kept; 75.0 .. 700.0 cm to starboard: MaxWalkSpeed 600.0 cm/s relative to the ship; turning the whole velocity leaves it 24.0 m behind), player velocity then [-393.0, 453.0, 98.0]"
+  },
+  "R3.1_stairs_up_parked": {
+   "status": "PASS",
+   "run": "re-run 3 (2026-11-29, after the stairs lip fix: as_92 + AS95_ONLY r3_dismount r3_stairs r3_stairs_fly r3_fanback)",
+   "summary": "parked ship: the player walks (IA_Move, nothing teleported) from the main deck at hull (220.0, -63.0) up flight 1, the landing and flight 2 toward (1200.0, -63.0): {'arrived': True, 't_s': 1.73, 'frames': 52, 'modes': ['WALKING'], 'not_walking_frames': 0, 'not_walking_at': [], 'cmc_floor_bad_frames': 0, 'cmc_floor_bad': [], 'cmc_floor_dist': [2.15, 2.37], 'cmc_floor_bones': ['Hull'], 'fod_min': 2.1, 'fod_max': 10.2, 'fod_min_limit': -6.0, 'no_deck_frames': 0, 'bases': ['BP_AirshipPawn_C_0'], 'snaps': [], 'snap_limits_cm_per_frame': {'dz': 22.5, 'dxy': 45.0}, 'max_dz_frame': 14.6, 'max_dxy_frame': 20.0, 'stuck_at': [], 'z_range': [310.3, 727.9], 'start': [220.0, -63.0, 311.3], 'end': [1181.9, -63.0, 725.9], 'ship_speed_ms': [0.0, 0.0]}; then 0.8 s standing: {'mode': 'WALKING', 'feet_over_deck': 2.2, 'deck_top_z': 653.0, 'want_top_z': 653.0, 'hull': [1193.4, -63.0, 725.9], 'base': 'BP_AirshipPawn_C_0', 'drift_cm': 11.5} (want arrived, walking every frame, feet on the boxes every frame, no per-frame jump in z or xy over the limits, never under a quarter of the walking speed for 0.6 s, based on the ship; at the end on the turret deck top z 653.0 +-6). Walk settings {'max_walk': 600.0, 'max_step': 45.0, 'floor_deg': 44.77, 'max_accel': 2048.0, 'radius': 34.0, 'half_height': 70.79}"
+  },
+  "R3.2_stairs_down_parked": {
+   "status": "PASS",
+   "run": "re-run 3 (2026-11-29, after the stairs lip fix: as_92 + AS95_ONLY r3_dismount r3_stairs r3_stairs_fly r3_fanback)",
+   "summary": "parked ship: back down from the turret deck to (220.0, -63.0): {'arrived': True, 't_s': 1.73, 'frames': 52, 'modes': ['WALKING'], 'not_walking_frames': 0, 'not_walking_at': [], 'cmc_floor_bad_frames': 0, 'cmc_floor_bad': [], 'cmc_floor_dist': [2.09, 2.16], 'cmc_floor_bones': ['Hull'], 'fod_min': 2.1, 'fod_max': 10.2, 'fod_min_limit': -6.0, 'no_deck_frames': 0, 'bases': ['BP_AirshipPawn_C_0'], 'snaps': [], 'snap_limits_cm_per_frame': {'dz': 22.5, 'dxy': 45.0}, 'max_dz_frame': 14.6, 'max_dxy_frame': 20.0, 'stuck_at': [], 'z_range': [310.1, 727.9], 'start': [1193.4, -63.0, 725.9], 'end': [231.5, -63.0, 310.8], 'ship_speed_ms': [0.0, 0.0]}; then 0.8 s standing: {'mode': 'WALKING', 'feet_over_deck': 2.1, 'deck_top_z': 238.4, 'want_top_z': 238.4, 'hull': [220.0, -63.0, 311.3], 'base': 'BP_AirshipPawn_C_0', 'drift_cm': 11.5} (want the same as on the way up; at the end on the main deck top z 238.4 +-6)"
+  },
+  "R3.3_stairs_jump_on_ramp": {
+   "status": "PASS",
+   "run": "re-run 3 (2026-11-29, after the stairs lip fix: as_92 + AS95_ONLY r3_dismount r3_stairs r3_stairs_fly r3_fanback)",
+   "summary": "a jump (ACharacter::Jump) standing on flight 1 at hull [513.4, -62.9, 432.3]: up 176.4 cm (want >= 40), back on the treads (walking) after 1.23 s; 1 s later: WALKING, feet 10.2 cm over the ramp box, moved 0.0 cm in the hull's xy (want <= 15: no slide down the 36 deg ramp), base BP_AirshipPawn_C_0"
+  },
+  "R3.4_stairs_hand_rails_block": {
+   "status": "PASS",
+   "run": "re-run 3 (2026-11-29, after the stairs lip fix: as_92 + AS95_ONLY r3_dismount r3_stairs r3_stairs_fly r3_fanback)",
+   "summary": "pushing sideways for 1.2 s (capsule radius 34.0 cm): {'rail_land_stbd': {'y_reached': -23.2, 'y_limit': -23.0, 'not_walking_frames': 0, 'fod_max': 2.2, 'ok': True}, 'rail_land_port': {'y_reached': -102.8, 'y_limit': -103.0, 'not_walking_frames': 0, 'fod_max': 2.2, 'ok': True}, 'rail_f1_stbd': {'y_reached': -23.2, 'y_limit': -23.0, 'not_walking_frames': 0, 'fod_max': 10.2, 'ok': True}} (the capsule centre stops at the rail's inner face minus the radius, +-3 cm; walking, not lifted onto the rail)"
+  },
+  "R3.5_platform_guard_rails_block": {
+   "status": "PASS",
+   "run": "re-run 3 (2026-11-29, after the stairs lip fix: as_92 + AS95_ONLY r3_dismount r3_stairs r3_stairs_fly r3_fanback)",
+   "summary": "walking aft for 1.5 s on the turret deck toward its aft edge (4.2 m above the main deck) beside the stairs: {'stbd': {'x_reached': 1100.2, 'x_limit': 1100.0, 'not_walking_frames': 0, 'deck_top_z_at_end': 653.0, 'ok': True}, 'port': {'x_reached': 1100.2, 'x_limit': 1100.0, 'not_walking_frames': 0, 'deck_top_z_at_end': 653.0, 'ok': True}} (want stopped at the guard rail x 1066.0 + radius, still walking on the platform, top z 653.0)"
+  },
+  "R3.6_stairs_up_flying": {
+   "status": "PASS",
+   "run": "re-run 3 (2026-11-29, after the stairs lip fix: as_92 + AS95_ONLY r3_dismount r3_stairs r3_stairs_fly r3_fanback)",
+   "summary": "flying (Classic, throttle 1, from 30.41 m/s) ship: the player walks (IA_Move, nothing teleported) from the main deck at hull (220.0, -63.0) up flight 1, the landing and flight 2 toward (1200.0, -63.0): {'arrived': True, 't_s': 1.9, 'frames': 57, 'modes': ['WALKING'], 'not_walking_frames': 0, 'not_walking_at': [], 'cmc_floor_bad_frames': 0, 'cmc_floor_bad': [], 'cmc_floor_dist': [1.9, 2.4], 'cmc_floor_bones': ['Hull'], 'fod_min': 0.0, 'fod_max': 16.7, 'fod_min_limit': -6.0, 'no_deck_frames': 0, 'bases': ['BP_AirshipPawn_C_0'], 'snaps': [], 'snap_limits_cm_per_frame': {'dz': 22.5, 'dxy': 45.0}, 'max_dz_frame': 12.7, 'max_dxy_frame': 21.3, 'stuck_at': [], 'z_range': [309.1, 726.4], 'start': [204.6, -63.0, 310.2], 'end': [1186.6, -63.0, 724.5], 'ship_speed_ms': [30.41, 48.83]}; then 0.8 s standing: {'mode': 'WALKING', 'feet_over_deck': 1.4, 'deck_top_z': 653.0, 'want_top_z': 653.0, 'hull': [1201.6, -63.0, 725.2], 'base': 'BP_AirshipPawn_C_0', 'drift_cm': 15.0} (want arrived, walking every frame, feet on the boxes every frame, no per-frame jump in z or xy over the limits, never under a quarter of the walking speed for 0.6 s, based on the ship; at the end on the turret deck top z 653.0 +-6). Walk settings {'max_walk': 600.0, 'max_step': 45.0, 'floor_deg': 44.77, 'max_accel': 2048.0, 'radius': 34.0, 'half_height': 70.79}"
+  },
+  "R3.7_stairs_down_flying": {
+   "status": "PASS",
+   "run": "re-run 3 (2026-11-29, after the stairs lip fix: as_92 + AS95_ONLY r3_dismount r3_stairs r3_stairs_fly r3_fanback)",
+   "summary": "flying (Classic, throttle 1, from 30.41 m/s) ship: back down from the turret deck to (220.0, -63.0): {'arrived': True, 't_s': 1.83, 'frames': 55, 'modes': ['WALKING'], 'not_walking_frames': 0, 'not_walking_at': [], 'cmc_floor_bad_frames': 0, 'cmc_floor_bad': [], 'cmc_floor_dist': [2.15, 2.4], 'cmc_floor_bones': ['Hull'], 'fod_min': 1.2, 'fod_max': 14.5, 'fod_min_limit': -6.0, 'no_deck_frames': 0, 'bases': ['BP_AirshipPawn_C_0'], 'snaps': [], 'snap_limits_cm_per_frame': {'dz': 22.5, 'dxy': 45.0}, 'max_dz_frame': 14.1, 'max_dxy_frame': 20.4, 'stuck_at': [], 'z_range': [310.1, 727.3], 'start': [1201.9, -63.0, 725.0], 'end': [229.8, -63.0, 310.9], 'ship_speed_ms': [48.73, 50.41]}; then 0.8 s standing: {'mode': 'WALKING', 'feet_over_deck': 2.2, 'deck_top_z': 238.4, 'want_top_z': 238.4, 'hull': [220.7, -63.0, 311.3], 'base': 'BP_AirshipPawn_C_0', 'drift_cm': 11.1} (want the same as on the way up; at the end on the main deck top z 238.4 +-6)"
+  },
+  "R3.8_fan_back_collision": {
+   "status": "PASS",
+   "run": "re-run 3 (2026-11-29, after the stairs lip fix: as_92 + AS95_ONLY r3_dismount r3_stairs r3_stairs_fly r3_fanback)",
+   "summary": "Visibility lines from 30 m behind each fan rotor along the ship's axis (the open fan backs are mesh only): {'L': {'rotor_hull': [-1721.9, -760.0, 140.0], 'bone': 'Turbine_L', 'at': [-1856.8, 1739.8, 1785.4], 'expect': {'bone': 'Turbine_L', 'shape': 'Turbine_L_Nacelle', 'at': [-1856.8, 1739.8, 1785.4]}, 'off_cm': 0.0}, 'R': {'rotor_hull': [-1719.2, 760.0, 140.0], 'bone': 'Turbine_R', 'at': [-1494.1, 3259.5, 1782.7], 'expect': {'bone': 'Turbine_R', 'shape': 'Turbine_R_Nacelle', 'at': [-1494.1, 3259.5, 1782.7]}, 'off_cm': 0.0}} (want ship 1's Mesh, the PA body the line enters first, at its box face within 3 cm). PA_Airship Turbine bodies now {'Turbine_L': {'Turbine_L_Nacelle': {'type': 'Box', 'center': [-45.84, -227.805, 12.265], 'rot': [0.0, 0.0, 0.0], 'ext': [453.52, 870.23, 900.07]}}, 'Turbine_L_Rod': {'Turbine_L_Rod_Box': {'type': 'Box', 'center': [0.0, -0.0, -53.3], 'rot': [0.0, 0.0, 0.0], 'ext': [39.0, 39.0, 110.6]}}, 'Turbine_R': {'Turbine_R_Nacelle': {'type': 'Box', 'center': [-45.84, 222.195, 12.265], 'rot': [0.0, 0.0, 0.0], 'ext': [453.52, 870.23, 900.07]}}, 'Turbine_R_Rod': {'Turbine_R_Rod_Box': {'type': 'Box', 'center': [0.0, 0.0, -53.3], 'rot': [0.0, 0.0, 0.0], 'ext': [39.0, 39.0, 110.6]}}}; round 2 (as_11) {'Turbine_L': [{'shape': 'Turbine_L_Nacelle', 'centre_local': [-45.8, -227.8, 12.3], 'size': [453.5, 870.2, 900.1]}], 'Turbine_L_Rod': [{'shape': 'Turbine_L_Rod_Box', 'centre_local': [0.0, -0.0, -53.3], 'size': [39.0, 39.0, 110.6]}], 'Turbine_R': [{'shape': 'Turbine_R_Nacelle', 'centre_local': [-45.8, 222.2, 12.3], 'size': [453.5, 870.2, 900.1]}], 'Turbine_R_Rod': [{'shape': 'Turbine_R_Rod_Box', 'centre_local': [0.0, 0.0, -53.3], 'size': [39.0, 39.0, 110.6]}]}"
+  },
+  "R3.9_fan_back_bullet": {
+   "status": "PASS",
+   "run": "re-run 3 (2026-11-29, after the stairs lip fix: as_92 + AS95_ONLY r3_dismount r3_stairs r3_stairs_fly r3_fanback)",
+   "summary": "Aura.MechSentinel.TestBullet from 30 m behind each fan at its rotor: ship health {'L': {'health': [2000.0, 1997.0]}, 'R': {'health': [1997.0, 1994.0]}} (want -3 each)"
+  },
+  "R3.10_fly_perf_capture": {
+   "status": "INFO",
+   "run": "run 1 (full)",
+   "summary": "flying chase-camera perf windows (csvprofile, GPU stats; summarised offline with csvsum.py against the as_94 baseline): {'fly_chase_solo': ['/mnt/new_partition/UnrealProjects/_AirshipWork/Saved/Profiling/CSV/Profile(20261129_010541).csv'], 'fly_chase_fleet4': ['/mnt/new_partition/UnrealProjects/_AirshipWork/Saved/Profiling/CSV/Profile(20261129_010614).csv']}; camera / speed {'fly_chase_solo': ({'cam_dist_m': 77.3, 'fov': 95.0, 'speed_ms': 49.79}, {'cam_dist_m': 76.8, 'speed_ms': 48.0}), 'fly_chase_fleet4': ({'cam_dist_m': 77.5, 'fov': 95.0, 'speed_ms': 49.84}, {'cam_dist_m': 77.4, 'speed_ms': "
+  },
+  "T10.1_console": {
+   "status": "PASS",
+   "run": "run 1 (full)",
+   "summary": "new console commands: {'Aura.Airship.Mount': 'ok (2 log lines)', 'Aura.Airship.Dismount': 'ok (2 log lines)', 'Aura.Airship.TurretFire': 'ok (6 log lines)', 'Aura.Airship.StationFire': 'ok (4 log lines)', 'Aura.Airship.Telemetry': 'ok (1 log lines)', 'Aura.MechSentinel.TestBullet': 'ok (5 log lines)', 'Telemetry line 3': 'ok: [2026.11.28-17.03.49:438][706]LogAirship: BP_AirshipPawn_C_0: unpiloted 3 (drift 0 hold 1, drift target 0.0 m/s, hold offset 0.0 m), stations 0x00 gunners 0 [], turrets [0: heat 0.00 health 400 shots 0, 1: heat 0.00 heal'}"
+  }
+ },
+ "runs": {
+  "run 1 full": "Saved/Airship/round3_pie_prev_171038/ (32 PASS / 6 FAIL / 4 INFO)",
+  "re-run 1": "_AirshipWork_logs/scratch/r3ue/pie_a2/r2_report.txt (r3_dismount, t3_bullets, r3_stairs, r3_stairs_fly, r3_fanback)",
+  "re-run 2": "Saved/Airship/round3_pie/ (r3_dismount, r3_stairs, r3_stairs_fly, r3_fanback)",
+  "startupmap flight": "Saved/Airship/r3views/sm_fly_a2/report.json + xgrab/x_sm_fly_a2_*",
+  "re-run 3 (lip fix)": "Saved/Airship/round3_pie/ (r2_report.txt, r2_result.json); runner _AirshipWork_logs/scratch/r3fix/run_as95_insession.sh (AS95_ONLY r3_dismount r3_stairs r3_stairs_fly r3_fanback): 12 PASS / 0 FAIL / 1 WARN (T10.1: the subset sends no Mount / Dismount / TurretFire, not counted here; run 1 has it PASS)"
+ },
+ "chase_flight_startupmap": {
+  "flight": "Board 0 (team 0's practice ship), the ship's own chase camera, Aura.Airship.Input 0.5 0, ~100 s, 44-49 m/s, 3.4 km +X then a 0.3 turn; zoom by IA_AirshipZoom to arm 45 / 65 / 90 / 120 m = 55.7 / 76 / 100.7 / 130.4 m from the ship (the speed adds ~10 m)",
+  "ink": "stills only (xgrab, 7 grabs): no broken, dashed or doubled plate lines at 56-130 m, lines stay thin navy; no navy wash at 130 m (the yellow stays yellow, the stern's dense plate lines read as fine stipple); port side after the turn clean at 62 m. Temporal crawl could not be measured: an xgrab of the 5094 px window takes ~7 s, and the two 65 m grabs differ by pose and fan spin, not by ink.",
+  "media": "Docs/Airship/round3/media/ue/r3ue_fly_*.jpg"
+ },
+ "fixes_2026_11_29": {
+  "stairs_lip": "stairs_collision.json: Stairs_TopStep x 1050 .. 1065 (was 1035 .. 1065, 10.9 cm above Stairs_Ramp2 at its aft edge), Stairs_Landing x 660 .. 815 (was 655, a 3.6 cm lip); generator detail_z7_stairs.collision edited to match; as_92 PASS 12/0/0 (corners within 0.098 cm). Largest step per frame now = the ramp itself (limit 22.5 cm): parked 14.6 up / 14.6 down (was 23.7 / 25.1), flying 12.7 / 14.1 (was 21.2 / 21.4).",
+  "max_steps": {
+   "R3.1_stairs_up_parked": {
+    "max_dz_cm_per_frame": 14.6,
+    "max_dxy_cm_per_frame": 20.0
+   },
+   "R3.2_stairs_down_parked": {
+    "max_dz_cm_per_frame": 14.6,
+    "max_dxy_cm_per_frame": 20.0
+   },
+   "R3.6_stairs_up_flying": {
+    "max_dz_cm_per_frame": 12.7,
+    "max_dxy_cm_per_frame": 21.3
+   },
+   "R3.7_stairs_down_flying": {
+    "max_dz_cm_per_frame": 14.1,
+    "max_dxy_cm_per_frame": 20.4
+   }
+  },
+  "fan_back_bone": "R3.8 PASS: the bone is read through HitResult.to_tuple() (Turbine_L / Turbine_R, 0.0 cm from the nacelle box face)",
+  "changed_checks": [
+   [
+    "R3.1_stairs_up_parked",
+    "FAIL",
+    "PASS"
+   ],
+   [
+    "R3.2_stairs_down_parked",
+    "FAIL",
+    "PASS"
+   ],
+   [
+    "R3.8_fan_back_collision",
+    "FAIL",
+    "PASS"
+   ]
+  ]
+ }
+}
