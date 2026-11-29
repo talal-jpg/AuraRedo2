@@ -10,6 +10,7 @@
 class UCameraShakeBase;
 class UMaterialInterface;
 class ACharacter;
+class AMyBeamSplashSphere;
 
 /**
  * 
@@ -20,6 +21,8 @@ class AURA_API UGA_Beam : public UMyGameplayAbility
 	GENERATED_BODY()
 	
 public:
+	UGA_Beam();
+	
 	// Plays the hit impact on the hit player's own screen: impact frames post process (HitPostProcessMaterial), FOV kick (HitFOVOffset) and HitCameraShake.
 	// Call it where the beam lands, from the server or from the hit player's own machine: a locally controlled character plays it directly, otherwise the server sends it
 	UFUNCTION(BlueprintCallable,Category="Beam|HitImpact")
@@ -94,7 +97,8 @@ public:
 	
 	/**
 	 * Server: finds what the beam hit along the aim in TargetData (AT_SendMouseCursorData's crosshair hit) and damages it
-	 * and every enemy within Splash.Radius of it. The hit enemy is the first one along the beam: a Mech Sentinel (swept
+	 * and every enemy within the splash radius of it (Splash.Radius scaled by the charge, GetSplashRadiusForChargeTime).
+	 * The hit enemy is the first one along the beam: a Mech Sentinel (swept
 	 * against their hit capsules, which the crosshair trace passes through) or the character the crosshair hit, whichever
 	 * is closer. The client reports that character hit, so the server only takes it when the hit point lies on its own
 	 * beam line (stopped by the first wall it finds), on that character's collision on the server, within a slack for
@@ -127,7 +131,7 @@ public:
 	/**
 	 * Who the splash reaches: radius around the hit, falloff, characters / players / sentinels, caps. Its damage effects are
 	 * also the ones the hit enemy gets (empty: the built-in SetByCaller damage for characters, the GameMode rules'
-	 * DefaultSentinelDamageEffect for sentinels).
+	 * DefaultSentinelDamageEffect for sentinels). Radius is the radius of a full charge (bScaleSplashWithCharge).
 	 */
 	UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Beam|Damage")
 	FMySplashDamageSettings Splash;
@@ -136,9 +140,18 @@ public:
 	UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Beam|Damage")
 	bool bSplashOnlyOnEnemyHit=true;
 	
-	/** Optional cue executed at the splash centre (Location, RawMagnitude = Splash.Radius), e.g. a burst effect. Empty: none. */
+	/**
+	 * Played on every machine when the splash lands (GameplayCue.BeamSplash: GC_BeamSplash draws an arc from the hit enemy
+	 * to each enemy the splash hit, and the zone as a low opacity sphere). Location = the splash centre (the hit enemy),
+	 * RawMagnitude = the splash radius after the charge; the cue's target is an AMyBeamSplashCueRelay that holds the
+	 * splashed enemies' positions (sentinels only exist on the server). Empty: none.
+	 */
 	UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Beam|Damage",meta=(Categories="GameplayCue"))
 	FGameplayTag SplashGameplayCue;
+	
+	/** Arcs the splash cue draws at most, to the enemies closest to the splash centre (each one's position is sent to every machine). */
+	UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Beam|Damage",meta=(ClampMin="0"))
+	int32 MaxSplashArcs=24;
 	
 	/** Thickness of the beam against the sentinels' hit capsules (cm). */
 	UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Beam|Damage",meta=(ClampMin="0",ForceUnits="cm"))
@@ -148,11 +161,62 @@ public:
 	UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Beam|Damage",meta=(ClampMin="100",ForceUnits="cm"))
 	float BeamRange=20000.f;
 	
+	//----------------------------------------------------------------------//
+	// Charge: the longer the hold, the wider the splash
+	//----------------------------------------------------------------------//
+	
+	/** The splash radius grows with how long the beam was held before the release, from MinChargeSplashScale x Splash.Radius to the whole of it. Off: always Splash.Radius. */
+	UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Beam|Charge")
+	bool bScaleSplashWithCharge=true;
+	
+	/** Share of Splash.Radius a release with no hold gets (0.1 = 10%). It grows in a straight line to the whole radius at FullChargeTime. */
+	UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Beam|Charge",meta=(ClampMin="0",ClampMax="1",EditCondition="bScaleSplashWithCharge"))
+	float MinChargeSplashScale=0.1f;
+	
+	/** Seconds of hold for the whole Splash.Radius; holding longer changes nothing. */
+	UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Beam|Charge",meta=(ClampMin="0",ForceUnits="s",EditCondition="bScaleSplashWithCharge"))
+	float FullChargeTime=2.5f;
+	
+	/** The shooter sees a faint sphere at the crosshair while charging: the splash zone a release now would get. Only on the shooter's own screen. */
+	UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Beam|Charge")
+	bool bShowChargePreview=true;
+	
+	/** The preview's sphere actor (its mesh, default material and parameter names). */
+	UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Beam|Charge",meta=(EditCondition="bShowChargePreview"))
+	TSubclassOf<AMyBeamSplashSphere> ChargePreviewClass;
+	
+	/** Translucent material with the sphere class's Color and Opacity parameters. Empty: the class's default (M_BeamSplashZone). */
+	UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Beam|Charge",meta=(EditCondition="bShowChargePreview"))
+	TObjectPtr<UMaterialInterface> ChargePreviewMaterial;
+	
+	UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Beam|Charge",meta=(EditCondition="bShowChargePreview"))
+	FLinearColor ChargePreviewColor=FLinearColor(0.35f,0.75f,1.f);
+	
+	UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Beam|Charge",meta=(EditCondition="bShowChargePreview",ClampMin="0",ClampMax="1"))
+	float ChargePreviewOpacity=0.08f;
+	
+	/**
+	 * Seconds the beam was held in this activation: from activation to the release, or to now while still held. On the
+	 * server the release is when the release's aim arrives. 0 before the first activation.
+	 */
+	UFUNCTION(BlueprintPure,Category="Beam|Charge")
+	float GetChargeTime() const;
+	
+	/** The splash radius a release after ChargeTime seconds of hold gets (Splash.Radius when bScaleSplashWithCharge is off). */
+	UFUNCTION(BlueprintPure,Category="Beam|Charge")
+	float GetSplashRadiusForChargeTime(float ChargeTime) const;
+	
 	/** Server: the release's target data from AT_SendMouseCursorData; applies the beam damage (bApplyDamageOnRelease). */
 	virtual void OnServerMouseCursorData(const FGameplayAbilityTargetDataHandle& Data) override;
 	
-	// virtual void ActivateAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo* ActorInfo, const FGameplayAbilityActivationInfo ActivationInfo, const FGameplayEventData* TriggerEventData) override;
-	//
+	/** Starts the charge clock, then the graph; the shooter's machine also shows the charge preview. */
+	virtual void ActivateAbility(const FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* ActorInfo,const FGameplayAbilityActivationInfo ActivationInfo,const FGameplayEventData* TriggerEventData) override;
+	
+	/** Shooter's machine: the release stops the charge clock and removes the preview. */
+	virtual void InputReleased(const FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* ActorInfo,const FGameplayAbilityActivationInfo ActivationInfo) override;
+	
+	virtual void EndAbility(const FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* ActorInfo,const FGameplayAbilityActivationInfo ActivationInfo,bool bReplicateEndAbility,bool bWasCancelled) override;
+	
 	// UPROPERTY(EditAnywhere)
 	// UAnimMontage* BeamAbilityMontageCharge;
 	//
@@ -168,4 +232,17 @@ public:
 private:
 	/** The last target data damaged, kept alive so a replay of it is told apart from new data that reused its memory. */
 	TSharedPtr<FGameplayAbilityTargetData> LastDamagedTargetData;
+	
+	/** World time this activation started, and when it was released (below 0 while held). Below 0 before the first activation. */
+	double ChargeStartTime=-1.0;
+	double ChargeReleaseTime=-1.0;
+	
+	/** Stops the charge clock (the first call after an activation counts). */
+	void MarkChargeReleased();
+	
+	/** Shooter's machine: the charge preview at the crosshair. */
+	TWeakObjectPtr<AMyBeamSplashSphere> ChargePreview;
+	
+	void StartChargePreview();
+	void StopChargePreview();
 };
