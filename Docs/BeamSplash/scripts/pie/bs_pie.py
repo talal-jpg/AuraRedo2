@@ -8,7 +8,8 @@
 #            optional per shot: 'aim' ('sentinel' default, 'ground', 'swing'), 'min_nb' (sentinels around the target),
 #            'prefer' ('below' default: a target below the camera, the crosshair trace hits the ground behind it;
 #            'above': above the camera, the sky behind it), 'grab_at' (preview grab, seconds of the hold),
-#            'no_cast_impact' (the caster's impact frames off for the shot)
+#            'no_cast_impact' (the caster's impact frames off for the shot), 'zone_grab_at' (zone grab, seconds after
+#            the relay, default 0.2: later lets every arc's particles be sampled before the pause)
 #
 # Per shot: aim the shooter's crosshair at a sentinel with others around it (server positions, camera feedback loop
 # on the control rotation), wait for the beam to be ready, hold IA_RMB (Enhanced Input injection on the shooter's
@@ -650,7 +651,7 @@ def bs_tick(dt):
             if 'charge_server' not in S and sab is not None and t - S['t_release'] > 0.15:
                 S['charge_server'] = sab.get_charge_time()
             relays = [o for o in S['objs'].values() if o['kind'] == 'relay']
-            if relays and spec.get('grabs') and 'zone' not in S['grabbed'] and t - min(o['first'] for o in relays) >= 0.2:
+            if relays and spec.get('grabs') and 'zone' not in S['grabbed'] and t - min(o['first'] for o in relays) >= spec.get('zone_grab_at', 0.2):
                 S['grabbed'].add('zone')
                 bs_grab('s%d_zone' % BS['shot'], sw)
                 return

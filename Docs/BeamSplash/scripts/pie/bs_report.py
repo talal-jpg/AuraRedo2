@@ -203,7 +203,10 @@ def shot_report(s, log_line):
         # line, past the beam's reach of BeamSentinelRadius 40 + capsule radius 70). There the beam would hit nothing,
         # so with the sky behind it the preview must hide (the C++ Hide case). Whether the aim was on a sentinel is
         # row[6]: the server's first sentinel along this frame's aim line (camera through the crosshair, swept with the
-        # beam's 40 cm), the same line and radius UGA_Beam sweeps. So per frame:
+        # beam's 40 cm), close to the line and radius UGA_Beam sweeps. It is only a proxy: it starts at the camera after
+        # the frame (UGA_Beam's trace started at the one before), it is meaningless when the crosshair hit is near the
+        # camera (an enemy character in front: the preview then sits on it, which is correct), and for a client shooter
+        # it uses the server's sentinels while the client tests its own replicas. So per frame:
         #   on    : the preview within PREVIEW_SENTINEL_TOL of the target or of row[6]
         #   miss  : row[6] found a sentinel but the preview is not on one, or the preview shows with the sky behind it
         #           and no sentinel there
@@ -211,7 +214,7 @@ def shot_report(s, log_line):
         #   edge  : row[6] found a sentinel only at the edge of the reach (its capsule axis more than
         #           BEAM_REACH - EDGE_TOL from the harness's aim line) and the preview hid. The harness's line runs from
         #           the camera after the frame; the crosshair trace UGA_Beam uses ran from the camera before it (the
-        #           controller's tick), and the two lines part by up to ~20 cm at 40 m while the aim loop turns the
+        #           controller's tick), and the two lines part by up to ~35 cm at 40 m while the aim loop turns the
         #           camera (seen 2026-11-29: 105 cm from the harness's line, 123 cm from the one through the previous
         #           frame's camera). Not counted as a miss, but printed
         late = rows[1:]
