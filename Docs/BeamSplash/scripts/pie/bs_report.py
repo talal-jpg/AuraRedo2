@@ -98,13 +98,13 @@ def shot_report(s, log_line):
     checked = {'arc_worlds': set(), 'sky_frames': 0, 'sentinel_preview': False}
     if s.get('phase') == 'skipped' or s.get('held') is None:
         return False, ['shot %d: SKIPPED (%s): FAIL' % (s['index'], s.get('why'))], checked
-    if s.get('fallback'):
-        out.append('  note: no target had the planned sentinels around it in 25 s: took one with %s' % s['target'].get('neighbours'))
     held = s.get('held') or 0.0
     charge = s.get('charge_server')
     exp = expected(charge if charge is not None else held)
     out.append('shot %d: %s holds %.3f s (server charge %s) -> expected radius %.1f cm' % (
         s['index'], s['shooter'], held, '%.3f s' % charge if charge is not None else '?', exp))
+    if s.get('fallback'):
+        out.append('  note: no target had the planned sentinels around it in 25 s: took one with %s' % (s.get('target') or {}).get('neighbours'))
     if not server_relays:
         if s.get('aim_mode') == 'sentinel':
             ok = False
@@ -161,7 +161,8 @@ def shot_report(s, log_line):
                 wr = next((o for o in relays.values() if o['world'] == world), rl)
                 runs = arc_runs(a, wr['center'], wr['arc_targets'])
                 hit = sorted(r[3] for r in runs if r[3] is not None)
-                good = all(r[1] > 0 and r[2] <= ARC_END_TOL and r[4] <= ARC_END_TOL and r[5] <= ARC_LINE_TOL for r in runs) \
+                good = all(r[1] > 0 and r[3] is not None and r[2] is not None and r[2] <= ARC_END_TOL and r[4] <= ARC_END_TOL
+                           and r[5] <= ARC_LINE_TOL for r in runs) \
                     and hit == list(range(len(wr['arc_targets'])))
                 ok &= good
                 if runs and wr['arc_targets']:
@@ -320,7 +321,7 @@ def main(argv):
             ok, out, checked = shot_report(s, ll)
             # what the plan meant to exercise must have been checked: arc positions in every world for a shot with
             # sentinels around its target, the preview on a sentinel with the sky behind it for 'above'
-            if spec.get('min_nb', 0) > 0 and not s.get('fallback'):
+            if spec.get('min_nb', 0) > 0:
                 missing = sorted(worlds - checked['arc_worlds'])
                 if missing:
                     ok = False
