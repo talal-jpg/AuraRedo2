@@ -55,11 +55,36 @@
 # judged on its own ISM removals (not the server's destroy); a stone bridge touched from below through the rock layers;
 # a forced planner batch (ExtendPath) for the no-rebuild check, judged per end edge (no batch: WARN "not exercised");
 # server Burrowers keep their class-default VisibilityBasedAnimTickOption (the harness forces it on the client copies
-# only) and the run records whether the C++ switches it near bridges / while circling; BridgeCheckLastMs / MaxMs / Count.
+# only) and the run records whether the C++ switches it near bridges (judged while circling since 2026-11-29b: the
+# switch is on only near a live bridge); BridgeCheckLastMs / MaxMs / Count.
 # BW_CONFIG_OVERRIDE (optional global, popped): a dict merged over the config (the orbit wrapper's solo run).
-import json, os, time, math, traceback, glob, shutil, re
+# 2026-11-29b (the hovering player died in p): player diagnostics in every orbit phase (server world, per frame + every
+# 0.5 s: pawn, alive, Health, z, tile under him, rotor boxes / Burrower bones near him, sentinels near him, active
+# effects, the LogGameplayEffects "Executed:" / Health lines of the damage frame) -> R['player_deaths'] with a verdict
+# (burrower_rotor / burrower_body / sentinel / fall / other; a Burrower kill makes p FAIL); keep-alive (orbit.keep_alive:
+# the pawn's VitalAttributesEffect every 1 s, drops logged first, the dead never revived); OrbitRadius 0 = no target:
+# OrbitCentre is None in every orbit metric, 'target lost' spans reported apart; orbit.ship_drive_solo_only; a spawned
+# ship is moved clear of the level before boarding (ship_clear_place) and a stalled drive is diagnosed from the flight
+# telemetry (one console Aura.Airship.Input retry); the deck rider must stay a passenger of the ship for 1 s (else
+# teleported onto the deck, else WARN 'not on deck'); a_spawn without a client world expects no client copy; the server
+# tick option while circling is judged against the 2026-11-29 C++ (class default far from live bridges, refreshing near
+# one: orbit.tick_expect); t_match_ship (last check of the ship part: Burrowers circle ships in team matches too,
+# UBurrowerSettings::bTargetShipBorneDuringMatch; needs a session started with the match on, else WARN). README.md
+# "Orbit variant", "Player diagnostics and keep-alive", "Match case".
+# 2026-11-29c: the keep-alive crashed the match session's editor (SIGSEGV in AMyCharPlayer::GetLevel_Implementation: the
+# pilot's controller possesses the ship, so his character has no PlayerState and every IMyPlayerInterface getter
+# dereferences null): bw_call never calls a PlayerState-backed function (BW_PLAYER_STATE_FNS) on a pawn without an
+# AMyPlayerState, the refill then uses level 1. Two checks, off by default (orbit.circle_pose, orbit.spawn_ship):
+# u_circle_pose (MP, part 'player': the server refreshes the circling Burrower's bones ~10 a second so its physics asset
+# hit bodies follow the bend: counters, tail bone vs the circle and vs the client copy, a Visibility trace probe) and
+# v_spawn_ship (part 'ship': a ship-borne player's new Burrower spawns behind the SHIP, out past its circle; as a deck
+# rider and as a gunner on the moving ship). README.md "Circle pose and ship spawn".
+# 2026-11-29d: q's windows (pilot, drives, rider) open at the steady state (orbit.ship_steady): the ship's speed steady
+# at the case's speed, the Burrower at circle height, d / R settled since the ship is steady; else 'never steady' (FAIL)
+# at the cap; the transient before each window is reported, not judged. README.md "Orbit variant" (q).
+import json, os, time, math, traceback, glob, shutil, re, calendar
 
-BW_SCRIPT_VERSION = 'bw_pie_test 2026-11-29'
+BW_SCRIPT_VERSION = 'bw_pie_test 2026-11-29d'
 BW_DEFAULT_CONFIG = '/mnt/new_partition/UnrealProjects/_BurrowerWork/Docs/Burrower/scripts/pie/bw_pie_config.json'
 
 # Defaults; the config JSON is merged over this (so it may be partial). README.md documents every key.
@@ -171,8 +196,77 @@ BW_DEFAULTS = {
               'ship_drive_capture_slack_s': 3.0, 'ship_brake_s': 4.0,
               'ship_rider': True, 'ship_exit_wait_s': 4.0, 'ship_rider_settle_s': 3.0, 'ship_rider_measure_s': 8.0,
               'ship_rider_zone_cm': 400.0,
+              # the rider window opens only once the character is a passenger of the ship (AAirshipPawn::GetPassengers =
+              # IsPassengerCandidate) inside its hull box: waited for ship_rider_deck_wait_s, then the character is put on
+              # the deck behind the wheel (deck trace) and waited for ship_rider_tp_wait_s; never: rider WARN 'not on deck'
+              'ship_rider_deck_wait_s': 5.0, 'ship_rider_tp_wait_s': 2.5, 'ship_rider_tp_back_cm': 150.0,
+              # ... and it must stay a passenger that long without a break (at Aura.Airship.Exit an airborne character is
+              # one for a frame: the 2026-11-29 MP rider drifted 300 m off)
+              'ship_rider_deck_hold_s': 1.0,
+              # True: the drives run only without a client world (solo); a multiplayer run skips them (said in q's summary)
+              'ship_drive_solo_only': False,
+              # A ship from ship_spawn_cmd is put where its hull's world box (+ pad) overlaps no WorldStatic / WorldDynamic
+              # actor (other than itself, the players, the Burrowers), raised in ship_clear_step_cm steps up to
+              # ship_clear_steps times, pitch / roll 0, velocities 0, then braked for ship_clear_brake_s (the brake edge
+              # re-latches the altitude hold there) before boarding. 2026-11-29 MP: the spawned hull dropped 5.5 m and slid
+              # 3.5 m in 0.5 s (pushed out of the platforms) and never moved under DebugSetInput.
+              'ship_clear_place': True, 'ship_clear_pad_cm': 300.0, 'ship_clear_step_cm': 1500.0, 'ship_clear_steps': 6,
+              'ship_clear_brake_s': 0.3,
+              # each drive: ship_drive_stall_check_s in, a forward speed under ship_drive_stall_ms is logged with the flight
+              # telemetry; when the shaped throttle is ~0 (the order did not reach the controls) the same order goes once more
+              # through the console Aura.Airship.Input (the airship thread's as_74 route) when ship_drive_console_retry
+              'ship_drive_stall_check_s': 3.0, 'ship_drive_stall_ms': 1.0, 'ship_drive_console_retry': True,
+              # q's windows open at the steady state (2026-11-29d; the 2026-11-29 08:29 / 08:32 pie_orbit_player runs, MP and solo,
+              # failed q only on two transients at window starts: the climb after the ship was raised 30 m, the fall-out while
+              # the ship ran up to SLOW).
+              # Each q window (pilot, drives, rider) opens once, from its settle_s after the capture: (a) the ship's speed
+              # is steady: the hull bounds centre's horizontal speed (over ship_speed_base_s) within
+              # max(ship_steady_speed_frac x the case's speed, ship_steady_speed_abs_ms) of it (parked cases: 0) in every
+              # sample of the last ship_steady_lookback_s, varying by at most ship_steady_rate_ms_s per second there
+              # (max - min); (b) the Burrower at circle height: |z - (hull centre z + ShipOrbitHeightOffset)| <=
+              # ship_settle_z_tol_cm (None = z_tol_mean_cm) for ship_settle_z_hold_s; (c) d / R inside
+              # 1 -+ ship_settle_band_frac (None = settle_band_frac) for settle_hold_s counted from when (a) began. At the
+              # latest ship_steady_max_s after the capture the window opens anyway and the case FAILs 'never steady'.
+              # The window keeps its length (the phase waits longer). The transient before it (d / R peak, time above
+              # 1 + ship_transient_dr, the ship's run-up, the climb) is reported, not judged. False: the old opening.
+              'ship_steady': True, 'ship_steady_speed_frac': 0.10, 'ship_steady_speed_abs_ms': 1.0,
+              'ship_steady_rate_ms_s': 0.5, 'ship_steady_lookback_s': 1.5, 'ship_speed_base_s': 0.5,
+              'ship_settle_z_tol_cm': None, 'ship_settle_z_hold_s': 1.5, 'ship_settle_band_frac': 0.10,
+              'ship_steady_max_s': 20.0, 'ship_transient_dr': 0.10,
+              # parked cases: any held speed counts as steady (the match session's team ship cruises its lane on its own)
+              'ship_steady_parked_any_speed': False,
+              # t_match_ship (last check of the 'ship' part; False: not in the check order): needs a PIE session started
+              # with the team match on (match_enable 1 at InitGame: bw_pie_run_orbit_player.py's BW_ORBIT_MATCH), else WARN
+              # 'not exercised'
+              'match_ship': True,
+              # server tick option while circling (C++ 2026-11-29: AlwaysTickPoseAndRefreshBones only while a live bridge's
+              # pieces are within reach of the head = BridgeBodyLength x mesh scale + BridgeTouchPadding + speed x
+              # (max(BridgeCheckInterval, frame) + 0.1 s), and 1 s after; then the option of the switch-on back). Per p / q
+              # sample the head's distance to every live AMyHexBridge's actor bounds: 'near' within reach - near margin
+              # (must read AlwaysTickPoseAndRefreshBones after 0.2 s: else WARN above tick_near_mismatch_max_frac), 'far'
+              # beyond reach + far margin and no bridge within reach + far margin for tick_hold_s + 0.5 s (must keep the
+              # class default: else FAIL above tick_far_mismatch_max_frac); in between not judged. BridgeBodyLength is not
+              # a UPROPERTY: tick_body_length_cm (PA_Burrower capsules + rotor box, ~21.4 m)
+              'tick_expect': True, 'tick_body_length_cm': 2140.0, 'tick_near_margin_cm': 300.0, 'tick_far_margin_cm': 1000.0,
+              'tick_hold_s': 1.0, 'tick_near_min_s': 0.2, 'tick_far_mismatch_max_frac': 0.05, 'tick_near_mismatch_max_frac': 0.25,
+              'tick_bridge_list_dt': 1.0,
+              # ---- player diagnostics + keep-alive (2026-11-29b; every orbit phase, server world)
+              # player_diag: per frame alive / Health / pawn change, every player_diag_dt a full sample (tile under him,
+              # rotor boxes and Burrower bones near him, sentinels within diag_sentinel_radius_cm); a death or a Health drop
+              # gets the evidence of that frame and the LogGameplayEffects lines of it (diag_log_ge: 'log LogGameplayEffects
+              # Log' for the run, put back to Display at the end) -> R['player_deaths'], R['player_health_drops']
+              'player_diag': True, 'player_diag_dt': 0.5, 'player_diag_series_max': 1500, 'diag_log_ge': True,
+              'diag_rotor_window_s': 2.0, 'diag_rotor_pad_cm': 50.0, 'diag_body_window_s': 2.0, 'diag_body_pad_cm': 100.0,
+              'diag_body_check_cm': 2400.0, 'diag_sentinel_radius_cm': 6000.0, 'diag_fall_drop_cm': 1500.0,
+              'diag_fall_killz_margin_cm': 500.0, 'diag_drop_lines_max': 80, 'diag_log_window_s': 3.0,
+              # keep_alive: every keep_alive_dt (and at once below keep_alive_low_frac x MaxHealth) a living player's
+              # Health goes back to MaxHealth: his pawn's VitalAttributesEffect (keep_alive_ge if unreadable) applied to his
+              # ASC on the server, after the drop was logged; a dead player is never revived
+              'keep_alive': True, 'keep_alive_dt': 1.0, 'keep_alive_low_frac': 0.5,
+              'keep_alive_ge': '/Game/Level/GAS/GameplayEffects/AttributeEffects/BP_VitalAttributesEffect.BP_VitalAttributesEffect_C',
               # server Burrowers keep their class-default VisibilityBasedAnimTickOption (force_refresh_bones only on the
-              # client copies): the bridge touch then uses the server's own pose, as in the game
+              # client copies): the bridge touch then uses the server's own pose, as in the game, and the C++ switch is
+              # judged (tick_expect: default while circling far from live bridges, refreshing near one)
               'server_default_tick': True,
               # s: a server Burrower teleported onto one bridge of each kind ('stone_below': under a stone deck, through
               # its NoCollision rock layers, bridge_below_* deep, clear of the walk colliders)
@@ -191,7 +285,32 @@ BW_DEFAULTS = {
               'bridge_rebuild_extend_fallback': True, 'bridge_rebuild_wait_s': 25.0, 'bridge_rebuild_after_s': 3.0,
               'bridge_rebuild_near_gap_cm': 15000.0,
               # BridgeCheckLastMs (whole bridge pass incl. the geometric part): WARN above this p95 (None: report only)
-              'bridge_check_warn_ms': 2.0},
+              'bridge_check_warn_ms': 2.0,
+              # ---- u_circle_pose (2026-11-29c; circle_pose False: not in the check order; MP only, after r): while p's
+              # window measures, the server copy of the Burrower circling the CLIENT player (out of the listen host's
+              # view) is sampled every orbit.dt (its circle_pose_refresh_* counters, tick option, rendered flag) and every
+              # u_j4_dt (its tail bone, the client copy's, a Visibility trace down through the tail's PA capsule). Only
+              # samples where the server mesh was not rendered and read its class default ALWAYS_TICK_POSE count.
+              # (a) refreshes per game second within u_rate_min..u_rate_max, the stale counter never grows; (b) the tail
+              # bone's horizontal distance to OrbitCentre within R -+ u_tail_band_cm (except u_tail_outlier_frac), server
+              # vs client tail within u_sc_median_cm (median) / u_sc_p95_cm (p95); (c) the probe from u_probe_up_cm above
+              # the capsule centre hits the Burrower's mesh in >= u_probe_hit_frac_min of the samples. Fewer than
+              # u_min_counted_s of counted counter time or u_min_j4_samples counted tail samples: WARN 'not exercised'.
+              'circle_pose': False, 'u_tail_bone': 'J4_Tail', 'u_head_bone': 'J0_Head', 'u_j4_dt': 0.5,
+              'u_rate_min': 7.0, 'u_rate_max': 13.0, 'u_tail_band_cm': 400.0, 'u_tail_outlier_frac': 0.05,
+              'u_sc_median_cm': 300.0, 'u_sc_p95_cm': 600.0, 'u_probe_up_cm': 300.0, 'u_probe_hit_frac_min': 0.8,
+              'u_min_counted_s': 3.0, 'u_min_j4_samples': 4,
+              # ---- v_spawn_ship (2026-11-29c; spawn_ship False: not in the check order; after q, before t): q's deck
+              # rider on the ship driven at v_drive_label's order (unpiloted: the server copy's DebugSetInput flies it),
+              # then as a gunner (Aura.Airship.Mount <ship_board_index> v_gunner_station; v_gunner False: rider only).
+              # Each case: KillAll, the corpse, Aura.Burrower.SpawnNow for him; the new Burrower's spawn point must lie
+              # >= max(hull half diagonal + ShipOrbitMargin + OrbitCaptureMargin, SpawnDistanceBehind) - v_dist_slack_cm
+              # from the hull bounds centre (horizontal), dot(direction, -ship velocity_2d, or -forward_2d when slower
+              # than MinSpeedForVelocityDirection) >= v_dir_dot_min, outside the hull box + v_hull_pad_cm.
+              'spawn_ship': False, 'v_drive_label': 'drive_slow', 'v_drive_wait_s': 12.0, 'v_speed_hold_s': 1.0,
+              'v_deck_hold_s': 0.5, 'v_deck_wait_s': 3.0, 'v_kill_wait_s': 3.0, 'v_corpse_s': 0.5, 'v_spawn_wait_s': 2.0,
+              'v_gunner': True, 'v_gunner_station': 0, 'v_mount_wait_s': 1.5, 'v_dismount_wait_s': 0.5,
+              'v_dist_slack_cm': 100.0, 'v_dir_dot_min': 0.7, 'v_hull_pad_cm': 300.0},
 }
 
 BW_CHECK_ORDER = ['setup', 'a_spawn', 'b_follow', 'c_wave', 'd_rotor', 'e_tiles', 'f_pipes', 'g_damage', 'h_death',
@@ -230,12 +349,28 @@ BW_SETTINGS_KEYS = ['bEnabled', 'FirstSpawnDelay', 'SpawnInterval', 'PlayerRespa
                     'SpawnHeightOffset', 'MinSpeedForVelocityDirection', 'MaxAlivePerPlayer', 'bRespawnAfterDeath',
                     'DespawnDistance', 'bOnlyCombatPawns', 'PollInterval', 'AllowedMaps']
 # Orbit variant (orbit.enabled): checks per part, the phases it runs, the ABurrowerCharacter properties it reads.
-BW_ORBIT_CHECKS = {'player': ['p_orbit_player', 'r_orbit_leave'], 'ship': ['q_orbit_ship'], 'bridges': ['s_bridge_collapse']}
+BW_ORBIT_CHECKS = {'player': ['p_orbit_player', 'r_orbit_leave'], 'ship': ['q_orbit_ship', 't_match_ship'], 'bridges': ['s_bridge_collapse']}
 BW_ORBIT_PHASES = {'orbit_approach': 'ph_orbit_approach', 'orbit': 'ph_orbit', 'orbit_leave': 'ph_orbit_leave',
                    'ship_spawn': 'ph_ship_spawn', 'ship_pilot': 'ph_ship_pilot', 'ship_drive': 'ph_ship_drive',
                    'ship_brake': 'ph_ship_brake', 'ship_exit': 'ph_ship_exit', 'ship_rider': 'ph_ship_rider',
+                   'ship_v': 'ph_ship_v',
                    'bridge_wood': 'ph_bridge', 'bridge_stone': 'ph_bridge', 'bridge_stone_below': 'ph_bridge',
                    'bridge_rebuild': 'ph_bridge_rebuild', 'bridge_watch': 'ph_bridge_watch'}
+# Checks of the orbit variant that a config switches on (2026-11-29c): (check, orbit.<switch>, the check it follows,
+# needs a client world). Off by default, so every config without the switch orders its checks as before.
+BW_ORBIT_EXTRA = (('u_circle_pose', 'circle_pose', 'r_orbit_leave', True),
+                  ('v_spawn_ship', 'spawn_ship', 'q_orbit_ship', False))
+# ABurrowerCharacter circling pose refresh counters (2026-11-29c C++, server): refreshes after which the mesh's bone
+# revision moved, those that needed a second RefreshBoneTransforms, those whose revision stayed after two calls
+BW_CIRCLE_POSE = {'count': ['circle_pose_refresh_count', 'CirclePoseRefreshCount'],
+                  'retry': ['circle_pose_refresh_retry_count', 'CirclePoseRefreshRetryCount'],
+                  'stale': ['circle_pose_refresh_stale_count', 'CirclePoseRefreshStaleCount']}
+BW_TICK_POSE = 'ALWAYS_TICK_POSE'
+# IMyPlayerInterface functions (Python names) whose AMyCharPlayer implementations read GetPlayerState<AMyPlayerState>()
+# without a null check (MyCharPlayer.cpp:440-495): on a character without one (a pilot: his controller possesses the
+# ship) the call is a SIGSEGV in the editor (2026-11-29 match session, MyPlayerState.h:54). bw_call refuses them there.
+BW_PLAYER_STATE_FNS = ('get_level', 'get_xp', 'add_to_xp', 'add_to_level', 'add_to_attrib_points', 'get_attrib_points',
+                       'add_to_spell_points', 'get_spell_points', 'level_up')
 # every drive of orbit.ship_drives runs as phase 'ship_<label>' (e.g. ship_drive_slow) through ph_ship_drive
 BW_ORBIT_PHASE_PREFIXES = (('ship_drive', 'ph_ship_drive'),)
 BW_ORBIT_TILE_PHASES = ('orbit_approach', 'orbit', 'orbit_leave')
@@ -274,6 +409,20 @@ BW_ORBIT_NEW_CFG = ('enabled', 'radius_player', 'capture_margin', 'lead_deg', 's
                     'ship_chase_speed', 'ship_chase_accel', 'bridges_on', 'bridge_dt', 'bridge_pad')
 BW_BRIDGE_CLASS = '/Script/Aura.MyHexBridge'
 BW_AIRSHIP_CLASS = '/Script/Aura.AirshipPawn'
+# UBurrowerSettings::bTargetShipBorneDuringMatch (2026-11-29, Config EditAnywhere, default true; read in
+# ABurrowerCharacter::IsLivingTarget): names tried on the CDO (unexported class: the C++ name first)
+BW_MATCH_FLAG = ['bTargetShipBorneDuringMatch', 'target_ship_borne_during_match']
+# Player diagnostics (orbit variant): the death verdicts that make p FAIL, and the editor log lines read for a damage
+# frame. UE log prefix: [YYYY.MM.DD-HH.MM.SS:mmm][GFrameCounter % 1000]Category: text (UTC). LogGameplayEffects at Log:
+# "Executed: <GE def>" (UGameplayEffect::OnExecuted, GameplayEffect.cpp:998) and "[ROLE_x] InternalUpdateNumericalAttribute
+# Health OldValue = a  NewValue = b." (GameplayEffect.cpp:3948), neither names the owner: matched by frame and values.
+BW_BURROWER_CAUSES = ('burrower_rotor', 'burrower_body')
+BW_LOG_STAMP_RE = re.compile(r'^\[(\d{4})\.(\d{2})\.(\d{2})-(\d{2})\.(\d{2})\.(\d{2}):(\d{3})\]\[\s*(\d+)\](\w+): (.*)$')
+# (the line ends "NewValue = 38.00." : the number must not take the sentence's full stop)
+BW_ATTR_LINE_RE = re.compile(r'\[(\w+)\] InternalUpdateNumericalAttribute (\w+) OldValue = (-?\d+(?:\.\d+)?)\s+NewValue = (-?\d+(?:\.\d+)?)')
+BW_EXEC_LINE_RE = re.compile(r'Executed: (\S+)')
+BW_CREW_LINE_RE = re.compile(r'crew damage (\S+) ([\d.]+) \(([\d.]+) of ([\d.]+)\)')
+BW_FALL_LINE_RE = re.compile(r'fall death of (.+?) at z')
 
 
 # =====================================================================================================================
@@ -818,6 +967,166 @@ def bw_arc_cover(angles_deg):
     return 360.0 - max(gaps)
 
 
+def bw_orbit_progress_segments(seq):
+    """bw_orbit_progress summed over the runs of offsets (dx, dy) between None separators (a target-lost span: the
+    angle before and after it belongs to different circles, so no step across it is counted)."""
+    total = 0.0
+    run = []
+    for x in list(seq) + [None]:
+        if x is None:
+            if run:
+                total += bw_orbit_progress(run)
+            run = []
+        else:
+            run.append(x)
+    return total
+
+
+def bw_log_stamp(ln):
+    """One editor log line -> {'epoch' (UTC seconds), 'frame' (GFrameCounter % 1000), 'cat', 'text'}; None if it has
+    no UE time stamp."""
+    m = BW_LOG_STAMP_RE.match(ln)
+    if not m:
+        return None
+    try:
+        g = [int(x) for x in m.groups()[:8]]
+        epoch = calendar.timegm((g[0], g[1], g[2], g[3], g[4], g[5], 0, 0, 0)) + g[6] / 1000.0
+    except Exception:
+        return None
+    return {'epoch': epoch, 'frame': g[7], 'cat': m.group(9), 'text': m.group(10)}
+
+
+def bw_frame_near(frame, f0, back=4, fwd=1):
+    """frame (mod 1000, a log line's) within back frames before or fwd after f0 (mod 1000, the harness's)."""
+    k = (int(f0) - int(frame)) % 1000
+    return k <= back or k >= 1000 - fwd
+
+
+def bw_ge_source(name):
+    """Short source class of a gameplay effect name from the log ('Default__MechSentinelAttackEffect', 'GE_Fire_C')."""
+    n = str(name or '')
+    if 'Sentinel' in n:
+        return 'sentinel'
+    if 'Airship' in n:
+        return 'airship'
+    if 'Vital' in n:
+        return 'keep_alive_refill'
+    if 'GunShoot' in n:
+        return 'gun'
+    if 'Projectile' in n:
+        return 'projectile'
+    if 'Burrower' in n:
+        return 'burrower'
+    return n.replace('Default__', '') or None
+
+
+def bw_log_damage_match(lines, frame, wall, h_before, h_after, pawn_name, window_s=3.0, tol=0.06):
+    """The log evidence of one Health drop / death: lines = bw_log_stamp dicts in file order (LogGameplayEffects,
+    crew damage, fall death); frame / wall = the harness's GFrameCounter and time.time() at the drop. Returns
+    {'health_line', 'ge' (the GE executed right after the matching authority Health line in that frame), 'ge_candidates'
+    (every 'Executed:' name of those frames), 'crew' (this pawn's crew damage lines), 'match_fall', 'n_lines'}."""
+    near = [x for x in lines if abs(x['epoch'] - wall) <= window_s]
+    fr = [x for x in near if bw_frame_near(x['frame'], frame)]
+    out = {'health_line': None, 'ge': None, 'ge_candidates': [], 'crew': [], 'match_fall': None, 'n_lines': len(fr)}
+    for i, x in enumerate(fr):
+        m = BW_ATTR_LINE_RE.search(x['text'])
+        if not m or m.group(2) != 'Health' or 'Authority' not in m.group(1):
+            continue
+        old, new = float(m.group(3)), float(m.group(4))
+        if h_before is not None and h_after is not None and (abs(old - h_before) > tol or abs(new - h_after) > tol):
+            continue
+        if new >= old:
+            continue
+        out['health_line'] = x['text'][:200]
+        for y in fr[i + 1:i + 30]:
+            if y['frame'] != x['frame']:
+                continue
+            e = BW_EXEC_LINE_RE.search(y['text'])
+            if e:
+                out['ge'] = e.group(1)
+                break
+        break
+    cand = {}
+    for x in fr:
+        e = BW_EXEC_LINE_RE.search(x['text'])
+        if e and 'Vital' not in e.group(1):
+            cand[e.group(1)] = cand.get(e.group(1), 0) + 1
+    out['ge_candidates'] = sorted(cand.items(), key=lambda kv: -kv[1])[:8]
+    for x in near:
+        c = BW_CREW_LINE_RE.search(x['text'])
+        if c and pawn_name and c.group(1) == pawn_name:
+            out['crew'].append({'damage': float(c.group(2)), 'hull_loss': float(c.group(4)), 'dt': round(x['epoch'] - wall, 2)})
+        f = BW_FALL_LINE_RE.search(x['text'])
+        if f and out['match_fall'] is None:
+            out['match_fall'] = x['text'][:200]
+    return out
+
+
+def bw_diag_verdict(d):
+    """Cause of a player death (or the source of a Health drop): d = the record (evidence of that frame in d['ev'], the
+    resolved log evidence in d['log'], d['damage_death']: Health reached 0). Returns (cause, [evidence lines]) with cause
+    burrower_rotor (a rotor box over him, or the tile under him cut by a rotor before he fell), burrower_body (a
+    Burrower's body capsule touching him), sentinel (a sentinel attack effect in the damage frame, the ship's crew share
+    of hull hits with sentinels near, or no effect logged and sentinels near: 'probable'), fall (KillZ / a long drop) or
+    other. A damage effect named in the log wins over the geometry when Health reached 0 (the Burrower C++ applies no
+    effect to players)."""
+    ev = d.get('ev') or {}
+    lg = d.get('log') or {}
+    rot = ev.get('rotor') or {}
+    body = ev.get('body') or {}
+    fall = ev.get('fall') or {}
+    tile = ev.get('tile') or {}
+    sen = ev.get('sentinels') or {}
+    why = []
+    ge = lg.get('ge')
+    cands = [n for n, _c in (lg.get('ge_candidates') or [])]
+    names = [ge] if ge else cands
+    src = [bw_ge_source(n) for n in names]
+    if rot.get('hit'):
+        why.append('rotor box of %s %.0f cm from him (reach %.0f), %.1f s before' % (rot.get('burrower'), rot.get('d_h') or 0.0,
+                                                                                    rot.get('reach') or 0.0, rot.get('ago_s') or 0.0))
+    if body.get('contact'):
+        why.append('body of %s %.0f cm from his capsule (%s), %.1f s before' % (body.get('burrower'), body.get('gap_cm') or 0.0,
+                                                                              body.get('bone'), body.get('ago_s') or 0.0))
+    if fall.get('fell'):
+        why.append('fell: %s' % fall.get('why'))
+    if tile.get('exists') is False:
+        why.append('the tile under him (%s %s) is gone (%s)' % (tile.get('platform'), tile.get('key'), tile.get('cut_by')))
+    if names:
+        why.append('damage effect %s%s' % (', '.join(str(n) for n in names[:3]), ' (matched to his Health line)' if ge else ' (frame)'))
+    if lg.get('crew'):
+        why.append('%d crew damage lines (ship hull hits shared to him)' % len(lg['crew']))
+    if lg.get('match_fall'):
+        why.append(lg['match_fall'])
+    if sen.get('n'):
+        why.append('%d sentinels within %.0f m (nearest %.0f m)' % (sen['n'], (sen.get('radius_cm') or 0.0) / 100.0, (sen.get('nearest_cm') or 0.0) / 100.0))
+    if d.get('damage_death') and names:
+        if 'sentinel' in src:
+            return 'sentinel', why
+        if rot.get('hit'):
+            return 'burrower_rotor', why
+        if body.get('contact'):
+            return 'burrower_body', why
+        if 'airship' in src and sen.get('n'):
+            return 'sentinel', why + ['(the ship\'s crew share of hull hits, sentinels near: probable)']
+        return 'other', why
+    if rot.get('hit'):
+        return 'burrower_rotor', why
+    if body.get('contact'):
+        return 'burrower_body', why
+    if fall.get('fell'):
+        if tile.get('exists') is False and tile.get('cut_by') == 'rotor':
+            return 'burrower_rotor', why + ['(he fell after a rotor cut the tile under him)']
+        return 'fall', why
+    if 'sentinel' in src:
+        return 'sentinel', why
+    if lg.get('crew') and sen.get('n'):
+        return 'sentinel', why + ['(the ship\'s crew share of hull hits, sentinels near: probable)']
+    if sen.get('n') and not names and d.get('damage_death') is not False:
+        return 'sentinel', why + ['(no damage effect in the log: probable)']
+    return 'other', why or ['no evidence (not near a rotor, a Burrower body, sentinels; no fall)']
+
+
 def bw_ratio_stats(d, R):
     """Distances d over the radius R: mean, p5, p95, spread (p95 - p5), min, max; None without samples or radius."""
     if not d or not R:
@@ -825,6 +1134,116 @@ def bw_ratio_stats(d, R):
     x = [v / float(R) for v in d]
     p5, p95 = bw_quantile(x, 0.05), bw_quantile(x, 0.95)
     return {'mean': sum(x) / len(x), 'p5': p5, 'p95': p95, 'spread': p95 - p5, 'min': min(x), 'max': max(x)}
+
+
+# ---- q's steady-state window opening (orbit.ship_steady, 2026-11-29d)
+
+def bw_speed_h(hist, base_s):
+    """Horizontal speed (m/s) of a tracked point at the newest entry of hist [(game t, (x, y, z) cm)] (oldest first):
+    over the newest entry at least base_s older; None without one."""
+    if not hist:
+        return None
+    tn, cn = hist[-1]
+    for tp, cp in reversed(hist[:-1]):
+        if tn - tp >= base_s - 1e-6:
+            return bw_dist_h(cn, cp) / (tn - tp) / 100.0
+    return None
+
+
+def bw_speed_steady(vh, target_ms, tol_ms, rate_ms_s, lookback_s):
+    """Is the speed steady at the newest entry of vh [(window t, speed m/s or None)] (oldest first): every entry of the
+    last lookback_s has a speed within tol_ms of target_ms, they differ by at most rate_ms_s x lookback_s (max - min)
+    and vh reaches back that far (its oldest entry in that span at most 0.15 s after its start). (ok, why not)."""
+    if not vh or vh[-1][1] is None:
+        return False, 'no speed yet'
+    t0 = vh[-1][0] - float(lookback_s)
+    win = [(t, v) for t, v in vh if t >= t0 - 1e-6]
+    if win[0][0] > t0 + 0.15:
+        return False, 'less than %.1f s of speed' % float(lookback_s)
+    vs = [v for t, v in win]
+    if any(v is None for v in vs):
+        return False, 'less than %.1f s of speed' % float(lookback_s)
+    # target_ms None: any speed, only held (orbit.ship_steady_parked_any_speed: the match session's team ship cruises
+    # its lane at its own pace while 'parked' for the harness)
+    off = max(abs(v - target_ms) for v in vs) if target_ms is not None else 0.0
+    if off > tol_ms:
+        return False, 'speed %.2f m/s (%.2f..%.2f over %.1f s), %.2f off the wanted %.1f (tol %.2f)' % (
+            vs[-1], min(vs), max(vs), float(lookback_s), off, target_ms, tol_ms)
+    rng = max(vs) - min(vs)
+    if rng > float(rate_ms_s) * float(lookback_s):
+        return False, 'speed %.2f m/s still changing: %.2f m/s in %.1f s (max %.2f per s)' % (vs[-1], rng, float(lookback_s), float(rate_ms_s))
+    return True, None
+
+
+def bw_steady_gate(G, rel, cap_t, dn, dz, ship_ok, ship_since, P):
+    """One sample of a q window's opening rule: the window opens once (from settle_s after the capture) the ship's speed
+    is steady (ship_ok, steady since window second ship_since: bw_speed_steady), the Burrower has been at circle height
+    (|dz| = |z - goal| <= z_tol_cm) for z_hold_s, and its horizontal d / R inside 1 -+ band_frac for hold_s counted from
+    the later of the two starts (a hold under an accelerating ship does not count); at the latest max_s after the
+    capture ('cap' = never steady). G: the record's state (h_since, z_since in window seconds, tracked from the capture).
+    Returns None (not yet), 'steady' or 'cap'."""
+    if cap_t is None:
+        return None
+    h = dn is not None and abs(dn - 1.0) <= float(P['band_frac'])
+    z = dz is not None and abs(dz) <= float(P['z_tol_cm'])
+    G['h_since'] = (G['h_since'] if G.get('h_since') is not None else rel) if h else None
+    G['z_since'] = (G['z_since'] if G.get('z_since') is not None else rel) if z else None
+    if rel < cap_t + float(P['settle_s']) - 1e-6:
+        return None
+    if (ship_ok and ship_since is not None and h and z and rel - max(G['h_since'], ship_since) >= float(P['hold_s']) - 1e-6
+            and rel - G['z_since'] >= float(P['z_hold_s']) - 1e-6):
+        return 'steady'
+    if rel >= cap_t + float(P['max_s']) - 1e-6:
+        return 'cap'
+    return None
+
+
+def bw_q_transient(pre, win_dz, cap_t, ws, P):
+    """The transient before a q window opened (reported, not judged). pre: [(window t, d / R, z - goal cm, ship speed
+    m/s, ship steady, mode)] of the samples before the window; win_dz: [(window t, z - goal)] of the window's samples;
+    P: the window's steady rule (speed_ms, speed_tol_ms, z_tol_cm, transient_dr). Returns the ship's run-up (speed at
+    the start, first at speed, first steady, at the opening), d / R after the capture (peak, min, time above
+    1 + transient_dr) and the climb (z - goal at the start, the capture and the opening, first at circle height,
+    overshoot past the goal on the far side)."""
+    out = {'window_opened_s': bw_r(ws, 2), 'after_capture_s': bw_r(ws - cap_t, 2) if (ws is not None and cap_t is not None) else None}
+    if not pre:
+        return out
+    want, tol = P.get('speed_ms'), float(P.get('speed_tol_ms') or 0.0)
+    want = float(want) if want is not None else None
+    vs = [(t, v) for t, dn, dz, v, ok, m in pre if v is not None]
+    out['ship'] = {'wanted_ms': want, 'tol_ms': round(tol, 2), 'speed_at_start_ms': bw_r(vs[0][1], 2) if vs else None,
+                   'at_speed_after_s': next((t for t, v in vs if abs(v - want) <= tol), None) if want is not None else None,
+                   'steady_after_s': next((t for t, dn, dz, v, ok, m in pre if ok), None),
+                   'speed_at_open_ms': bw_r(vs[-1][1], 2) if vs else None}
+    thr = 1.0 + float(P.get('transient_dr') or 0.10)
+    after = [x for x in pre if cap_t is not None and x[0] >= cap_t - 1e-6]
+    drs = [x[1] for x in after if x[1] is not None]
+    above, first, last = 0.0, None, None
+    for a, b in zip(after, after[1:] + [None]):
+        if a[1] is not None and a[1] > thr:
+            dt = (b[0] - a[0]) if b is not None else ((ws - a[0]) if ws is not None else 0.1)
+            above += max(0.0, dt)
+            first = a[0] if first is None else first
+            last = a[0]
+    out['d_over_R'] = {'from_capture': True, 'peak': bw_r(max(drs), 3) if drs else None, 'min': bw_r(min(drs), 3) if drs else None,
+                       'threshold': round(thr, 3), 'above_s': round(above, 2), 'above_from_s': first, 'above_last_s': last}
+    zs = [(t, dz) for t, dn, dz, v, ok, m in pre if dz is not None]
+    allz = zs + [(t, dz) for t, dz in (win_dz or []) if dz is not None]
+    zt = float(P.get('z_tol_cm') or 150.0)
+    zc = [abs(dz) for t, dz in zs if cap_t is not None and t >= cap_t - 1e-6]
+    c = {'z_tol_cm': zt, 'dz_start_cm': bw_r(zs[0][1]) if zs else None,
+         'dz_at_capture_cm': bw_r(next((dz for t, dz in zs if cap_t is not None and t >= cap_t - 1e-6), None)),
+         'dz_at_open_cm': bw_r(zs[-1][1]) if zs else None, 'dz_max_abs_after_capture_cm': bw_r(max(zc)) if zc else None,
+         'started_at_height': bool(zs) and abs(zs[0][1]) <= zt, 'at_height_after_s': None, 'overshoot_cm': None}
+    i_at = next((i for i, (t, dz) in enumerate(allz) if abs(dz) <= zt), None)
+    if i_at is not None:
+        c['at_height_after_s'] = allz[i_at][0]
+        if not c['started_at_height']:
+            # a climb (or descent) to the circle height: how far it went past the goal on the far side, window included
+            sgn = 1.0 if allz[0][1] >= 0.0 else -1.0
+            c['overshoot_cm'] = bw_r(max(0.0, max(-sgn * dz for t, dz in allz[i_at:])))
+    out['climb'] = c
+    return out
 
 
 def bw_enum_name(v):
@@ -864,6 +1283,98 @@ def bw_below_depth(deck_z, walk_bottom, body_top_extra, pad, margin, depth, dmin
         return None, 'the walk colliders reach %.0f cm under the deck point: the body would have to be %.0f cm deep (max %.0f)' % (
             deck_z - (walk_bottom if walk_bottom is not None else deck_z), deck_z - z, float(dmax))
     return min(z, deck_z - float(dmin)), None
+
+
+def bw_behind_dir(vel, fwd, min_speed):
+    """ABurrowerCharacter::GetBehindDirection: against the horizontal velocity when faster than min_speed, else against
+    the horizontal facing (-X without one). Returns (unit vector (x, y, 0), 'velocity' | 'facing')."""
+    v2 = (vel[0], vel[1], 0.0)
+    if bw_len2d(v2) > max(float(min_speed), 1.0):
+        return bw_mul(bw_norm(v2), -1.0), 'velocity'
+    f2 = bw_norm((fwd[0], fwd[1], 0.0))
+    return (bw_mul(f2, -1.0) if bw_len(f2) > 0.0 else (-1.0, 0.0, 0.0)), 'facing'
+
+
+def bw_in_box(lp, mn, mx, pad, s):
+    """Is the local point lp inside the local box mn..mx grown by pad world cm (pad / |scale| per axis)?"""
+    for i in range(3):
+        p = float(pad) / abs(s[i]) if abs(s[i]) > 1e-8 else float(pad)
+        if not (mn[i] - p <= lp[i] <= mx[i] + p):
+            return False
+    return True
+
+
+def bw_spawn_ship_judge(loc, ship, pawn, c):
+    """v: a ship-borne player's new Burrower's spawn point loc against his ship, for the 2026-11-29c C++ rule (behind the
+    SHIP, out past its circle). ship: 'c' hull bounds centre, 'half' its flat half diagonal, 'xf' (t, q, s) and 'box'
+    (mn, mx) of the hull's local bounds, 'vel', 'fwd'; pawn: 'loc', 'vel', 'fwd' (the old rule: behind the player by his
+    own velocity / facing); c: ship_margin, capture_margin, sdb (SpawnDistanceBehind), sho (SpawnHeightOffset),
+    min_speed (MinSpeedForVelocityDirection), slack, dot_min, pad. Judged: horizontal distance to the hull centre >=
+    max(half + ship_margin + capture_margin, sdb) - slack, dot(direction from the centre, behind the ship) >= dot_min,
+    outside the hull box + pad. Returns (data, fails)."""
+    need = max(float(ship['half']) + float(c['ship_margin']) + float(c['capture_margin']), float(c['sdb'])) - float(c['slack'])
+    back, frm = bw_behind_dir(ship['vel'], ship['fwd'], c['min_speed'])
+    off = bw_sub(loc, ship['c'])
+    d_h = bw_len2d(off)
+    dirv = bw_norm((off[0], off[1], 0.0))
+    dot = bw_dot(dirv, back) if d_h > 1.0 else 0.0
+    t, q, s = ship['xf']
+    mn, mx = ship['box']
+    lp = bw_inv_xf_point(t, q, s, loc)
+    inside = bw_in_box(lp, mn, mx, c['pad'], s)
+    # the old rule (2026-11-28 C++): behind the player himself
+    pb, pfrm = bw_behind_dir(pawn['vel'], pawn['fwd'], c['min_speed'])
+    old = bw_add(pawn['loc'], (pb[0] * float(c['sdb']), pb[1] * float(c['sdb']), float(c['sho'])))
+    ooff = bw_sub(old, ship['c'])
+    o_dh = bw_len2d(ooff)
+    o_dot = bw_dot(bw_norm((ooff[0], ooff[1], 0.0)), back) if o_dh > 1.0 else 0.0
+    o_in = bw_in_box(bw_inv_xf_point(t, q, s, old), mn, mx, c['pad'], s)
+    vs_old = bw_len(bw_sub(loc, old))
+    d = {'spawn': bw_r(loc), 'hull_centre': bw_r(ship['c']), 'dist_h_cm': round(d_h, 1), 'need_dist_h_cm': round(need, 1),
+         'need_from': {'half_diag_cm': round(float(ship['half']), 1), 'ship_orbit_margin': c['ship_margin'],
+                       'orbit_capture_margin': c['capture_margin'], 'spawn_distance_behind': c['sdb'], 'slack_cm': c['slack']},
+         'behind_from': frm, 'ship_speed2d_cm_s': round(bw_len2d(ship['vel']), 1), 'behind_dot': round(dot, 3),
+         'dz_to_hull_centre_cm': round(off[2], 1), 'hull_local': bw_r(lp), 'inside_hull_box_padded': inside, 'pad_cm': c['pad'],
+         'old_rule': {'spawn': bw_r(old), 'behind_from': pfrm, 'pawn_speed2d_cm_s': round(bw_len2d(pawn['vel']), 1),
+                      'dist_h_to_hull_centre_cm': round(o_dh, 1), 'behind_ship_dot': round(o_dot, 3), 'inside_hull_box_padded': o_in,
+                      'would_pass': bool(o_dh >= need and o_dot >= float(c['dot_min']) and not o_in)},
+         'spawn_vs_old_rule_cm': round(vs_old, 1), 'matches_old_rule': vs_old <= 100.0}
+    fails = []
+    if d_h < need:
+        fails.append('%.0f cm from the hull centre (min %.0f = max(half diagonal %.0f + ShipOrbitMargin %.0f + OrbitCaptureMargin %.0f, '
+                     'SpawnDistanceBehind %.0f) - %.0f)' % (d_h, need, float(ship['half']), float(c['ship_margin']), float(c['capture_margin']),
+                                                             float(c['sdb']), float(c['slack'])))
+    if dot < float(c['dot_min']):
+        fails.append('direction from the hull centre . behind the ship (by its %s) %.2f (min %.2f)' % (frm, dot, float(c['dot_min'])))
+    if inside:
+        fails.append('inside the hull box + %.0f cm (hull local %s)' % (float(c['pad']), bw_r(lp, 0)))
+    return d, fails
+
+
+def bw_hit_info(res):
+    """(blocking, impact point, actor, component, bone name) of a SystemLibrary trace result (a HitResult, a tuple holding
+    one, or None = no hit). HitResult.to_tuple() (UE 5.8 Python has no GameplayStatics.break_hit_result; the airship
+    harness's hit_info) gives BreakHitResult's order: blocking_hit, initial_overlap, time, distance, location,
+    impact_point, normal, impact_normal, phys_mat, hit_actor, hit_component, hit_bone_name, ...; by type if it is shorter."""
+    if res is None:
+        return False, None, None, None, None
+    hit = res
+    if isinstance(res, tuple):
+        hit = next((x for x in res if isinstance(x, unreal.HitResult)), None)
+        if hit is None:
+            return False, None, None, None, None
+    t = tuple(hit.to_tuple())
+    if len(t) >= 12:
+        act, comp = t[9], t[10]
+        if act is None and comp is not None:
+            act = comp.get_owner()
+        return bool(t[0]), bw_vec(t[5]) if t[5] is not None else None, act, comp, str(t[11])
+    act = next((x for x in t if isinstance(x, unreal.Actor)), None)
+    comp = next((x for x in t if isinstance(x, unreal.PrimitiveComponent)), None)
+    vecs = [x for x in t if isinstance(x, unreal.Vector)]
+    if act is None and comp is not None:
+        act = comp.get_owner()
+    return bool(t[0]) if t and isinstance(t[0], bool) else False, (bw_vec(vecs[1]) if len(vecs) > 1 else None), act, comp, None
 
 
 # =====================================================================================================================
@@ -1093,8 +1604,26 @@ def bw_has(obj, name):
         return False
 
 
+def bw_has_my_player_state(pawn):
+    """True when pawn's PlayerState is an AMyPlayerState (what AMyCharPlayer's IMyPlayerInterface functions read). A
+    character whose controller possesses something else (the pilot: the ship) has none: APawn::UnPossessed clears it.
+    Without the MyPlayerState Python class any PlayerState counts (the property read itself is safe)."""
+    try:
+        ps = bw_get(pawn, 'player_state') if pawn is not None else None
+    except Exception:
+        return False
+    if ps is None:
+        return False
+    cls = getattr(unreal, 'MyPlayerState', None)
+    return bw_is_a(ps, cls) if cls is not None else True
+
+
 def bw_call(obj, name, *args, **kw):
-    """obj.name(*args); kw 'default' when obj has no such method (an older build, the airship C++ missing) or it raises."""
+    """obj.name(*args); kw 'default' when obj has no such method (an older build, the airship C++ missing) or it raises.
+    A PlayerState-backed IMyPlayerInterface function (BW_PLAYER_STATE_FNS) is never called on a pawn without an
+    AMyPlayerState: the C++ dereferences null there and the editor crashes (no Python exception to catch)."""
+    if name in BW_PLAYER_STATE_FNS and not bw_has_my_player_state(obj):
+        return kw.get('default')
     try:
         f = getattr(obj, name, None) if obj is not None else None
     except Exception:
@@ -1214,9 +1743,26 @@ class BwRun(object):
         # orbit variant (off by default): setup, a, then p, r / q / s per orbit.parts, o; no follow / cut / damage / kill
         self.O = cfg.get('orbit') or {}
         self.orbit_on = bool(self.O.get('enabled'))
+        self.extra_off = {}        # orbit variant: switched-on extra checks left out of this run, and why
         if self.orbit_on:
             parts = [p for p in (self.O.get('parts') or []) if p in BW_ORBIT_CHECKS]
-            self.check_order = ['setup', 'a_spawn'] + [k for p in parts for k in BW_ORBIT_CHECKS[p]] + BW_LOG_CHECKS
+            skip = set() if self.O.get('match_ship', True) else {'t_match_ship'}
+            order = [k for p in parts for k in BW_ORBIT_CHECKS[p] if k not in skip]
+            # u / v (2026-11-29c) right after the check they follow, when their switch is on; u needs a client world
+            # (the server copy circling the client player, out of the listen host's view): a solo run leaves it out
+            pl = cfg.get('play') or {}
+            solo = pl.get('net_mode') == 'PIE_Standalone' or int(pl.get('num_clients') or 1) < 2
+            for key, flag, after, need_client in BW_ORBIT_EXTRA:
+                if not self.O.get(flag):
+                    continue
+                if need_client and solo:
+                    self.extra_off[key] = 'no client world (solo run): skipped'
+                elif after not in order:
+                    self.extra_off[key] = '%s is not in this run (orbit.parts %s)' % (after, parts)
+                else:
+                    order.insert(order.index(after) + 1, key)
+            self.check_order = ['setup', 'a_spawn'] + order + BW_LOG_CHECKS
+            self.R['orbit_extra_off'] = self.extra_off
         self.ow = None             # the active orbit sampling window (orbit_sample)
         self.orbit_names = None    # BW_ORBIT_STATE key -> resolved property name or False
         self.orbit_last = {}       # pid -> (centre, radius) of its Burrower's last server sample (shots)
@@ -1226,6 +1772,14 @@ class BwRun(object):
         self.Q = {}
         self.SB = {}
         self.batches = []          # orbit variant: UMyHexBridgeSubsystem batch log lines ('Bridged N new platforms ...')
+        self.DG = None             # orbit variant: player diagnostics + keep-alive state (diag_tick), None until started
+        self.U = {}                # u_circle_pose: the client player's Burrower in p's window (u_step)
+        self.V = {}                # v_spawn_ship: the ship-borne spawn cases (ph_ship_v)
+        self.TB = {'t': -1e9, 'cls': None, 'list': [], 'bounds': {}}   # orbit variant: live bridges for the tick expectation
+        if self.orbit_on:
+            self.R['player_deaths'] = []
+            self.R['player_health_drops'] = []
+            self.R['keep_alive'] = {}
         self.bcost_names = None    # BW_BRIDGE_COST key -> resolved property name or False
         self.R['check_order'] = self.check_order
         self.fly_speed = {}        # pawn path -> max_fly_speed set by ensure_flying
@@ -1603,6 +2157,20 @@ class BwRun(object):
                 rs['cvar_debug_orbit'] = unreal.SystemLibrary.get_console_variable_int_value('Aura.Burrower.DebugOrbit')
             except Exception as e:
                 rs['cvar_debug_orbit'] = 'ERROR %r' % e
+        if self.orig.get('log_gameplay_effects'):
+            # player diagnostics raised LogGameplayEffects to Log; its compile-time default is Display (no [Core.Log] override)
+            try:
+                unreal.SystemLibrary.execute_console_command(None, 'log LogGameplayEffects %s' % self.orig['log_gameplay_effects'])
+                rs['log_gameplay_effects'] = self.orig['log_gameplay_effects']
+                self.orig['log_gameplay_effects'] = None
+            except Exception as e:
+                rs['log_gameplay_effects'] = 'ERROR %r' % e
+        if self.orbit_on and self.Q.get('console_input'):
+            try:
+                self.console_input_clear()
+                rs['airship_console_input_cleared'] = True
+            except Exception:
+                pass
         if self.orbit_on and self.Q.get('input_set'):
             try:
                 bw_call(self.Q.get('ship'), 'debug_clear_input')
@@ -1649,6 +2217,11 @@ class BwRun(object):
             self.err('scan_log')
         if 'o_no_attach_warning' in self.check_order and 'o_no_attach_warning' not in self.R['checks']:
             self.safe_eval('o_no_attach_warning', self.eval_attach_warning)
+        if self.orbit_on:
+            try:
+                self.diag_finish()
+            except Exception:
+                self.err('diag_finish')
         for k in self.check_order:
             if k not in self.R['checks']:
                 self.R['checks'][k] = {'status': 'SKIP', 'summary': 'not reached (%s)' % reason, 'data': {}, 't': round(self.now, 2)}
@@ -2092,6 +2665,12 @@ class BwRun(object):
                         self.rotor_track(role)
                     except Exception:
                         self.err('burrowers_' + role)
+            if self.orbit_on:
+                # player diagnostics + keep-alive (before the phase logic: a death is on record when the windows sample)
+                try:
+                    self.diag_tick()
+                except Exception:
+                    self.diag_err('diag_tick')
             self.step_phase()
             if self.done:
                 return
@@ -2409,7 +2988,9 @@ class BwRun(object):
         for rec in self.alive_burrowers('client'):
             pid = self.target_pid(rec['actor'])
             cl.setdefault(pid, []).append(rec)
-        data = {'mode': self.cfg['spawn_mode'], 'spawns': self.spawn['by_pid'], 'server': {}, 'client': {}}
+        # no client world (solo, PIE_Standalone): no client copy is expected
+        need_client = self.cw is not None
+        data = {'mode': self.cfg['spawn_mode'], 'spawns': self.spawn['by_pid'], 'server': {}, 'client': {}, 'client_world': need_client}
         ok = True
         notes = []
         sett = self.R.get('settings_during') or {}
@@ -2427,7 +3008,7 @@ class BwRun(object):
                 except Exception:
                     pass
             data.setdefault('client_pos_err', {})[pid] = pos_err
-            good = len(s) == 1 and len(c) == 1 and geo_ok and (pos_err is None or pos_err <= self.TH['client_pos_tol_cm'])
+            good = len(s) == 1 and (len(c) == 1 or not need_client) and geo_ok and (pos_err is None or pos_err <= self.TH['client_pos_tol_cm'])
             if self.cfg['spawn_mode'] != 'spawnnow' and sp and 'since_first_pawn_s' in sp[0]:
                 fsd = float(sett.get('FirstSpawnDelay', 0))
                 late = sp[0]['since_first_pawn_s']
@@ -2444,7 +3025,8 @@ class BwRun(object):
             notes.append('automatic spawn missing, SpawnNow fallback used')
         geo = ['p%s %s cm behind (dz %s, dot %s, by %s)' % (pid, x['dist_h'], x['dz'], x['behind_dot'], x['behind_from'])
                for pid, v in self.spawn['by_pid'].items() for x in v[:1]]
-        self.check('a_spawn', 'PASS' if ok else 'FAIL', ('one Burrower per player on server and client; ' + '; '.join(geo)) if ok else '; '.join(notes), data)
+        where = 'on server and client' if need_client else 'on the server (no client world: no client copy expected)'
+        self.check('a_spawn', 'PASS' if ok else 'FAIL', ('one Burrower per player %s; ' % where + '; '.join(geo)) if ok else '; '.join(notes), data)
 
     def eval_follow(self):
         # b: distance to the target over the follow window (server), and on the client for information
@@ -4585,11 +5167,38 @@ class BwRun(object):
                 self.R['orbit_bp'].update({'bridge_cost_props': cost, 'mesh_tick_option_default': tick,
                                            'refresh_bones_on_server': bw_get(bcdo, 'refresh_bones_on_server')})
                 note('PASS' if all(cost.values()) else 'WARN', 'BP_Burrower bridge-check timing properties %s%s; mesh VisibilityBasedAnimTickOption default %s, '
-                     'bRefreshBonesOnServer %s (server copies keep it: orbit.server_default_tick %s)' % (
+                     'bRefreshBonesOnServer %s (server copies keep it: orbit.server_default_tick %s; judged while circling: '
+                     'orbit.tick_expect %s = the default far from live bridges, AlwaysTickPoseAndRefreshBones near one)' % (
                          cost, '' if all(cost.values()) else ' (old build: the bridge pass cost is not reported)', tick,
-                         bw_get(bcdo, 'refresh_bones_on_server'), self.O.get('server_default_tick')))
+                         bw_get(bcdo, 'refresh_bones_on_server'), self.O.get('server_default_tick'), self.O.get('tick_expect')))
+                # u_circle_pose: the circling pose refresh counters (2026-11-29c C++; the Python stub predates them)
+                if 'u_circle_pose' in self.check_order:
+                    cp = dict((k, next((n for n in cands if bw_get(bcdo, n) is not None), None)) for k, cands in BW_CIRCLE_POSE.items())
+                    self.R['orbit_bp']['circle_pose_props'] = cp
+                    note('PASS' if all(cp.values()) and tick == BW_TICK_POSE else 'WARN',
+                         'u_circle_pose: BP_Burrower counters %s, mesh tick option default %s%s' % (
+                             cp, tick, '' if all(cp.values()) else ' (old build: u reports WARN "u not exercised")'))
         except Exception as e:
             note('WARN', 'could not read the orbit properties on the BP_Burrower CDO: %r' % e)
+        for key, why in sorted(self.extra_off.items()):
+            note('INFO', '%s switched on but not in this run: %s' % (key, why))
+        if 'v_spawn_ship' in self.check_order:
+            O = self.O
+            note('INFO' if O.get('ship_rider') else 'WARN', 'v_spawn_ship: deck rider%s on the ship at %s (DebugSetInput on the unpiloted '
+                 'server copy), KillAll + Aura.Burrower.SpawnNow per case%s' % (
+                     (' + gunner (Aura.Airship.Mount %d %d)' % (int(O.get('ship_board_index') or 0), int(O.get('v_gunner_station') or 0)))
+                     if O.get('v_gunner', True) else ' only (orbit.v_gunner off)', O.get('v_drive_label'),
+                     '' if O.get('ship_rider') else '; orbit.ship_rider is off: v will be WARN "not exercised"'))
+        # t_match_ship: the 2026-11-29 settings flag, and whether this run's PIE session will have a team match
+        flag, src = self.match_flag()
+        self.R['match_flag'] = {'bTargetShipBorneDuringMatch': flag, 'read_as': src, 'match_enable_for_run': self.cfg.get('match_enable')}
+        if 't_match_ship' in self.check_order:
+            on = self.cfg.get('match_enable') is not None and int(self.cfg['match_enable']) == 1
+            note('INFO' if flag is not None else 'WARN', 'UBurrowerSettings bTargetShipBorneDuringMatch %s (%s); t_match_ship %s' % (
+                flag, src or 'not on the CDO: old build?',
+                'runs in this session (match_enable 1: the team match starts at InitGame)' if on else
+                'will be WARN "not exercised": match_enable %s for this run (a team match only starts at InitGame; '
+                'bw_pie_run_orbit_player.py BW_ORBIT_MATCH runs the match session)' % self.cfg.get('match_enable')))
         bc = bw_load_cls('MyHexBridge', BW_BRIDGE_CLASS)
         fns = dict((n, bw_has(bc, n)) for n in ('collapse_whole_from', 'is_collapsing_or_collapsed', 'get_ends', 'has_end_tile_collapsed'))
         self.R['orbit_bridge_api'] = fns
@@ -4606,6 +5215,40 @@ class BwRun(object):
         self.R['orbit_path_api'] = {'class': bool(pc), 'extend_path': bw_has(pc, 'extend_path'), 'get_path_spline': bw_has(pc, 'get_path_spline')}
         note('PASS' if pc and bw_has(pc, 'extend_path') else 'WARN', 'AMyHexPathSpawner %s, extend_path %s (s forces a planner batch with it: orbit.bridge_rebuild %s)' % (
             'found' if pc else 'MISSING', bw_has(pc, 'extend_path'), self.O.get('bridge_rebuild')))
+
+    def match_flag(self):
+        """(UBurrowerSettings::bTargetShipBorneDuringMatch on the CDO, the name it was read as); (None, None) on a build
+        without it. UBurrowerSettings is no Python type: the CDO from its class path, as the other Burrower settings."""
+        try:
+            cdo = bw_settings_cdo()
+        except Exception:
+            cdo = None
+        if cdo is None:
+            return None, None
+        for n in BW_MATCH_FLAG:
+            try:
+                return bool(cdo.get_editor_property(n)), n
+            except Exception:
+                continue
+        return None, None
+
+    def match_state(self, w=None):
+        """{'active': UMyTeamLibrary::IsMatchActive (game state phase != None), 'phase': AMyGameState::GetMatchPhase name}
+        of world w (the server world); None values on a build without them."""
+        w = w or self.sw
+        out = {'active': None, 'phase': None}
+        lib = getattr(unreal, 'MyTeamLibrary', None)
+        if lib is not None and w is not None:
+            try:
+                out['active'] = bool(lib.is_match_active(w))
+            except Exception:
+                out['active'] = None
+        try:
+            gs = unreal.GameplayStatics.get_game_state(w)
+            out['phase'] = bw_enum_name(bw_call(gs, 'get_match_phase'))
+        except Exception:
+            pass
+        return out
 
     def orbit_debug(self, on):
         """Aura.Burrower.DebugOrbit orbit.debug_orbit during the orbit parts, the original value after (None: untouched)."""
@@ -4640,6 +5283,689 @@ class BwRun(object):
             self.q_begin()
         else:
             self.s_begin()
+
+    # ---- player diagnostics + keep-alive (2026-11-29b)
+    # Server world, from the warmup to the end of the run. Per frame, for each player's character (a pilot's is his
+    # ship's pilot): alive (IMyCombatInterface IsDead), Health / MaxHealth (his ASC, UMyAttributeSet), the pawn changing
+    # or going; every player_diag_dt a full sample (R['series']['player_diag']). A Health drop or a death gets the
+    # evidence of that frame (diag_evidence) and, >= 1.5 s later, the editor log lines of that frame (diag_resolve:
+    # bw_log_damage_match); a death gets a verdict (bw_diag_verdict) and one log line. What Python cannot read: an instant
+    # effect's spec after it ran (no active effect), AbilityAsync_WaitGameplayEffectApplied / WaitAttributeChanged (their
+    # factories are BlueprintInternalUseOnly: not in the stub), OnGameplayEffectAppliedDelegateToSelf and OnDeathDelegate
+    # (native, not UPROPERTY), AMyHexPlatform's activated / collapsed tiles (no Blueprint access): hence the log lines
+    # (LogGameplayEffects at Log for the run), the ISM tile instances and the rotor boxes the harness records.
+
+    def diag_err(self, where):
+        """self.err for the diagnostics, at most 3 tracebacks per place (it runs every frame: a broken read must neither
+        flood R['errors'] nor end the run); the rest are only counted in R['diag_errors']."""
+        cnt = self.R.setdefault('diag_errors', {})
+        cnt[where] = cnt.get(where, 0) + 1
+        if cnt[where] <= 3:
+            self.err('diag_' + where)
+
+    def diag_begin(self):
+        O = self.O
+        DG = self.DG = {'p': {}, 'pending': [], 'drops_n': 0, 'drop_lines': 0, 'refills_n': 0, 'refills': [], 'log': [],
+                        'log_off': None, 'log_read_wall': 0.0, 'tiles': {}, 'ka_warned': False, 'kill_z': None, 'dead_tag': None,
+                        'ship_cls': bw_load_cls('AirshipPawn', BW_AIRSHIP_CLASS), 'diag': bool(O.get('player_diag', True)),
+                        'ka': bool(O.get('keep_alive')), 't0': self.now,
+                        'series': {'cols': ['t', 'phase', 'pid', 'pawn', 'alive', 'health', 'max', 'z', 'mode', 'tile_platform', 'tile',
+                                            'sentinels', 'sentinel_nearest_cm', 'rotor_margin_cm', 'body_gap_cm', 'ship'], 'rows': []}}
+        self.R['series']['player_diag'] = DG['series']
+        try:
+            DG['kill_z'] = bw_r(bw_get(self.sw.get_world_settings(), 'kill_z'), 1)
+        except Exception:
+            DG['kill_z'] = None
+        try:
+            t = unreal.GameplayTag()
+            t.import_text('(TagName="State.Dead")')
+            DG['dead_tag'] = t
+        except Exception:
+            DG['dead_tag'] = None
+        if self.log_file:
+            try:
+                DG['log_off'] = os.path.getsize(self.log_file)
+            except Exception:
+                DG['log_off'] = None
+        ge_log = None
+        if DG['diag'] and O.get('diag_log_ge'):
+            # "Executed: <GE>" and the Health update lines are LogGameplayEffects at Log; the category's default is Display
+            try:
+                unreal.SystemLibrary.execute_console_command(None, 'log LogGameplayEffects Log')
+                self.orig['log_gameplay_effects'] = 'Display'
+                ge_log = 'Log (Display after the run)'
+            except Exception:
+                self.diag_err('log_verbosity')
+        self.R['keep_alive'] = {'on': DG['ka'], 'dt_s': O.get('keep_alive_dt'), 'low_frac': O.get('keep_alive_low_frac'),
+                                'ge_fallback': O.get('keep_alive_ge'), 'refills': 0}
+        self.R['player_diag_setup'] = {'started_t': round(self.now, 2), 'phase': self.phase, 'kill_z': DG['kill_z'],
+                                       'log_gameplay_effects': ge_log, 'sentinel_lib': getattr(unreal, 'MechSentinelCombatLibrary', None) is not None}
+        self.line('INFO', 'player diagnostics %s (every frame + every %.1f s; KillZ %s; LogGameplayEffects %s), keep-alive %s (every %.1f s, '
+                  'at once under %.0f %% MaxHealth)' % ('on' if DG['diag'] else 'off', float(O.get('player_diag_dt') or 0.5), DG['kill_z'],
+                                                        ge_log or 'unchanged', 'ON' if DG['ka'] else 'off', float(O.get('keep_alive_dt') or 1.0),
+                                                        100.0 * float(O.get('keep_alive_low_frac') or 0.0)))
+
+    def diag_chars(self):
+        """{pid: (character or None, ship or None)} of the server world's players: a pilot's pawn is his ship, so his
+        character is the ship's pilot (else the last character seen for him while it exists); a player known before
+        whose pawn is gone: (None, None)."""
+        DG = self.DG
+        out = {}
+        for pid, pawn in self.players_in(self.sw).items():
+            ship = None
+            ch = pawn
+            if not bw_is_a(pawn, unreal.Character):
+                ship = pawn if bw_is_a(pawn, DG.get('ship_cls')) else None
+                ch = bw_call(pawn, 'get_pilot') if ship is not None else None
+                if ch is None:
+                    last = (DG['p'].get(pid) or {}).get('char')
+                    ch = last if bw_valid(last) else None
+            out[pid] = (ch, ship)
+        for pid in DG['p']:
+            if pid not in out:
+                out[pid] = (None, None)
+        return out
+
+    def diag_tick(self):
+        if self.DG is None:
+            if self.sw is None or self.phase in ('arming', 'wait_pie', 'wait_pawns', 'post_end'):
+                return
+            if not (self.O.get('player_diag', True) or self.O.get('keep_alive')):
+                self.DG = {'off': True}
+                return
+            self.diag_begin()
+        DG = self.DG
+        if DG.get('off') or self.done:
+            return
+        full = DG['diag'] and self.due('diag', float(self.O.get('player_diag_dt') or 0.5))
+        for pid, (ch, ship) in self.diag_chars().items():
+            try:
+                self.diag_player(pid, ch, ship, full)
+            except Exception:
+                self.diag_err('player')
+        if DG['diag'] and time.time() - DG['log_read_wall'] >= 2.0:
+            DG['log_read_wall'] = time.time()
+            self.diag_log_read()
+        try:
+            self.diag_resolve(False)
+        except Exception:
+            self.diag_err('resolve')
+
+    def diag_player(self, pid, ch, ship, full):
+        DG = self.DG
+        O = self.O
+        P = DG['p'].get(pid)
+        if P is None:
+            P = DG['p'][pid] = {'pid': pid, 'char': None, 'key': None, 'name': None, 'h': None, 'm': None, 'dead': False,
+                                'hist': [], 'body': [], 'tile': None, 'last_loc': None, 'ka_next': -1e9, 'deaths': 0, 'ship': None,
+                                'last_drop': None}
+        key = ch.get_path_name() if bw_valid(ch) else None
+        if key != P['key']:
+            if P['key'] is not None and not P['dead']:
+                # the character went (destroyed: KillZ, a respawn) or was replaced without being seen dead
+                self.diag_death(pid, P, ship, 'disappeared' if key is None else 'replaced by %s' % ch.get_name())
+            if P['key'] is not None or key is not None:
+                self.event('player_pawn', pid=pid, old=P['name'], new=ch.get_name() if key else None)
+            P.update({'char': ch if key else None, 'key': key, 'name': ch.get_name() if key else None, 'h': None, 'm': None,
+                      'dead': False, 'hist': [], 'body': [], 'tile': None, 'last_drop': None})
+        if key is None:
+            return
+        P['ship'] = ship.get_name() if ship is not None else None
+        dead = self.diag_is_dead(ch)
+        h, m = self.health(ch)
+        loc = bw_vec(ch.get_actor_location())
+        P['last_loc'] = loc
+        P['hist'].append((self.now, loc[2], h))
+        while P['hist'] and P['hist'][0][0] < self.now - 4.0:
+            P['hist'].pop(0)
+        if DG['diag']:
+            self.diag_body_track(P, loc, ch)
+        if h is not None and P['h'] is not None and h < P['h'] - 0.01:
+            self.diag_drop(pid, P, ch, ship, P['h'], h, m)
+        if h is not None:
+            P['h'] = h
+        if m is not None:
+            P['m'] = m
+        if dead and not P['dead']:
+            self.diag_death(pid, P, ship, 'dead')
+        if full:
+            try:
+                self.diag_sample(pid, P, ch, ship, h, m, dead, loc)
+            except Exception:
+                self.diag_err('sample')
+        # keep-alive: only a living player, after the drop above is on record
+        if DG['ka'] and not dead and not P['dead'] and h is not None and m and 0.0 < h < m - 0.01:
+            if self.now >= P['ka_next'] or h < float(O.get('keep_alive_low_frac') or 0.0) * m:
+                P['ka_next'] = self.now + float(O.get('keep_alive_dt') or 1.0)
+                self.keep_alive_refill(pid, P, ch, h, m)
+
+    def diag_is_dead(self, ch):
+        """IMyCombatInterface::IsDead (AMyCharBase: bIsDead, set in the death multicast); else the State.Dead loose tag on
+        his ASC (it stays on the PlayerState's ASC until the respawned pawn clears it)."""
+        v = bw_call(ch, 'is_dead')
+        if isinstance(v, bool):
+            return v
+        try:
+            asc = unreal.AbilitySystemLibrary.get_ability_system_component(ch)
+            if asc is not None and self.DG.get('dead_tag') is not None:
+                return bool(asc.has_matching_gameplay_tag(self.DG['dead_tag']))
+        except Exception:
+            self.diag_err('is_dead')
+        return False
+
+    def diag_caps(self, ch):
+        try:
+            c = bw_get(ch, 'capsule_component')
+            return float(c.get_scaled_capsule_radius()), float(c.get_scaled_capsule_half_height())
+        except Exception:
+            return 60.0, 90.0
+
+    def diag_body_track(self, P, loc, ch):
+        """Per frame: the nearest Burrower body capsule to him (J0..J4 world positions; each PA capsule as a sphere of its
+        radius + half its core length, bones.capsules), only for Burrowers whose head is within diag_body_check_cm + its
+        length; kept for diag_body_window_s."""
+        O = self.O
+        cap_r, _hh = self.diag_caps(ch)
+        lim = float(O.get('diag_body_check_cm') or 2400.0) + 1500.0
+        best = None
+        for rec in self.alive_burrowers('server'):
+            try:
+                al = bw_vec(rec['actor'].get_actor_location())
+            except Exception:
+                continue
+            if bw_len(bw_sub(al, loc)) > lim:
+                continue
+            for bone in self.B['body']:
+                p = self.bone_world(rec, bone)
+                if p is None:
+                    continue
+                cap = (self.B.get('capsules') or {}).get(bone)
+                rad = (float(cap[3]) + 0.5 * float(cap[4])) if cap else 150.0
+                gap = bw_len(bw_sub(p, loc)) - rad - cap_r
+                if best is None or gap < best[0]:
+                    best = (gap, rec['name'], bone, rec.get('target_pid'))
+        if best is not None:
+            P['body'].append((self.now, round(best[0], 1), best[1], best[2], best[3]))
+        win = float(O.get('diag_body_window_s') or 2.0)
+        while P['body'] and P['body'][0][0] < self.now - win:
+            P['body'].pop(0)
+
+    def diag_body_recent(self, P):
+        """The closest a Burrower body came to him in the last diag_body_window_s: contact when the gap <= diag_body_pad_cm."""
+        if not P.get('body'):
+            return {'contact': False, 'gap_cm': None, 'note': 'no Burrower body within %.0f cm' % (float(self.O.get('diag_body_check_cm') or 2400.0) + 1500.0)}
+        b = min(P['body'], key=lambda x: x[1])
+        return {'contact': b[1] <= float(self.O.get('diag_body_pad_cm') or 100.0), 'gap_cm': b[1], 'burrower': b[2], 'bone': b[3],
+                'burrower_target_pid': b[4], 'ago_s': round(self.now - b[0], 2)}
+
+    def diag_rotor(self, loc, cap_r, cap_hh):
+        """The harness's recorded server rotor boxes (rotor_hist: centre, extent, Burrower) of the last diag_rotor_window_s
+        against his capsule: hit when a box centre is within its flat half diagonal + capsule radius + diag_rotor_pad_cm
+        horizontally and its half height + the capsule half height + the pad vertically."""
+        O = self.O
+        win = float(O.get('diag_rotor_window_s') or 2.0)
+        pad = float(O.get('diag_rotor_pad_cm') or 50.0)
+        best = nearest = None
+        for t, c, ex, bkey in self.rotor_hist['server']:
+            if t < self.now - win:
+                continue
+            dh = bw_dist_h(c, loc)
+            reach = math.hypot(ex[0], ex[1]) + cap_r + pad
+            dz = abs(loc[2] - c[2])
+            x = {'burrower': (self.burrowers['server'].get(bkey) or {}).get('name'), 'd_h': round(dh, 1), 'reach': round(reach, 1),
+                 'dz': round(dz, 1), 'margin_cm': round(dh - reach, 1), 'ago_s': round(self.now - t, 2)}
+            if nearest is None or x['margin_cm'] < nearest['margin_cm']:
+                nearest = x
+            if dh <= reach and dz <= ex[2] + cap_hh + pad and (best is None or x['margin_cm'] < best['margin_cm']):
+                best = x
+        out = dict(best or nearest or {})
+        out['hit'] = best is not None
+        out['window_s'] = win
+        return out
+
+    def diag_tiles_of(self, key, p):
+        """(tiles, hex radius) of a server platform, cached while its ISM instance count stays."""
+        ism = bw_get(p, 'hex_pillars_ism')
+        n = ism.get_instance_count() if ism is not None else None
+        c = self.DG['tiles'].get(key)
+        if c is not None and c[0] == n:
+            return c[1], c[2]
+        tiles = bw_ism_tiles(ism) if ism is not None else None
+        sc = bw_vec(p.get_actor_scale3d())
+        hr = float(bw_get(p, 'hex_radius', default=100.0) or 100.0) * max(abs(sc[0]), abs(sc[1]))
+        self.DG['tiles'][key] = (n, tiles, hr)
+        return tiles, hr
+
+    def diag_tile_under(self, loc):
+        """The server tile under him: the nearest pillar top (HexPillarsISM instance) within 1.2 hex radii horizontally
+        and not above his feet + 150 cm, of the platforms whose bounds hold his position."""
+        best = None
+        for key, p in self.platforms_in('server', self.sw).items():
+            try:
+                o, e = p.get_actor_bounds(False)
+                o, e = bw_vec(o), bw_vec(e)
+                if abs(loc[0] - o[0]) > e[0] + 300.0 or abs(loc[1] - o[1]) > e[1] + 300.0:
+                    continue
+                tiles, hr = self.diag_tiles_of(key, p)
+                for k, pos in (tiles or {}).items():
+                    d = bw_dist_h(pos, loc)
+                    if d <= 1.2 * hr and pos[2] <= loc[2] + 150.0 and (best is None or d < best[0]):
+                        best = (d, key, p.get_name(), k, pos, hr)
+            except Exception:
+                self.diag_err('tile_under')
+        if best is None:
+            return None
+        return {'pkey': best[1], 'platform': best[2], 'key': list(best[3]), 'pos': bw_r(best[4]), 'hex_r': round(best[5], 1),
+                'dist_h': round(best[0], 1), 't': round(self.now, 2)}
+
+    def diag_tile_state(self, P, loc):
+        """The tile under him (the last 0.5 s sample's, else now): does it still exist (a fresh read of that platform's
+        ISM, an instance within 30 cm), and if not, did one of the recorded rotor boxes cover it in the last
+        diag_rotor_window_s ('rotor', as check e classes cuts), else check e's own class of that removal, else 'other'.
+        Activated / collapsing tiles are not readable from Python (AMyHexPlatform has no Blueprint access to them)."""
+        t = P.get('tile') or (self.diag_tile_under(loc) if loc else None)
+        if t is None:
+            return {'platform': None, 'exists': None, 'note': 'no tile under him'}
+        out = dict((k, v) for k, v in t.items() if k != 'pkey')
+        out['activated'] = None
+        p = self.platforms_in('server', self.sw).get(t['pkey'])
+        if not bw_valid(p):
+            out['exists'] = False
+            out['cut_by'] = 'platform gone'
+            return out
+        try:
+            tiles = bw_ism_tiles(bw_get(p, 'hex_pillars_ism')) or {}
+        except Exception:
+            tiles = {}
+        out['exists'] = bw_near_tile(tiles, t['pos'], 30.0)
+        if out['exists']:
+            return out
+        win = float(self.O.get('diag_rotor_window_s') or 2.0)
+        for tt, c, ex, bkey in self.rotor_hist['server']:
+            if tt < self.now - win:
+                continue
+            thr = math.hypot(ex[0], ex[1]) + 1.2 * float(t.get('hex_r') or 200.0) + float(self.TH['tile_cut_extra_cm'])
+            if bw_dist_h(t['pos'], c) <= thr and c[2] - ex[2] <= t['pos'][2] + 50.0:
+                out['cut_by'] = 'rotor'
+                out['cut_by_burrower'] = (self.burrowers['server'].get(bkey) or {}).get('name')
+                return out
+        rec = self.platforms['server'].get(t['pkey'])
+        x = next((x for x in reversed((rec or {}).get('removed') or []) if bw_dist_h(x['pos'], t['pos']) <= 30.0), None)
+        out['cut_by'] = x['cls'] if x else 'other'
+        if x:
+            out['removed_t'] = x['t']
+        return out
+
+    def diag_sentinels(self, loc):
+        """Sentinels within diag_sentinel_radius_cm of him (UMechSentinelCombatLibrary::FindSentinelsInCapsule, server):
+        count and the nearest one's distance (its capsule axis point)."""
+        lib = getattr(unreal, 'MechSentinelCombatLibrary', None)
+        if lib is None or loc is None:
+            return {'n': None, 'note': 'MechSentinelCombatLibrary not in this build'}
+        rad = float(self.O.get('diag_sentinel_radius_cm') or 6000.0)
+        try:
+            r = lib.find_sentinels_in_capsule(self.sw, bw_uvec(loc), unreal.Rotator(roll=0.0, pitch=0.0, yaw=0.0), rad, rad)
+        except Exception:
+            self.diag_err('sentinels')
+            return {'n': None, 'note': 'FindSentinelsInCapsule raised'}
+        hits = []
+        if isinstance(r, tuple):
+            for x in r:
+                if not isinstance(x, (int, float)):
+                    hits = list(x or [])
+        elif r is not None:
+            hits = list(r)
+        near = []
+        for h in hits:
+            try:
+                near.append(bw_len(bw_sub(bw_vec(h.impact_point), loc)))
+            except Exception:
+                continue
+        return {'n': len(hits), 'nearest_cm': bw_r(min(near)) if near else None, 'radius_cm': rad}
+
+    def diag_effects(self, ch):
+        """His ASC's active gameplay effects (duration / infinite ones only: an instant damage effect is never active):
+        names, and those that started in the last 3 s (a hit react, a burn)."""
+        try:
+            asc = unreal.AbilitySystemLibrary.get_ability_system_component(ch)
+            hs = list(asc.get_active_effects(unreal.GameplayEffectQuery()) or [])
+        except Exception:
+            self.diag_err('effects')
+            return None
+        out = []
+        for h in hs[:40]:
+            try:
+                ge = unreal.AbilitySystemLibrary.get_gameplay_effect_from_active_effect_handle(h)
+                st = unreal.AbilitySystemLibrary.get_active_gameplay_effect_start_time(h)
+                out.append((ge.get_class().get_name() if ge is not None else None, round(float(st), 2)))
+            except Exception:
+                continue
+        return {'active': len(hs), 'names': sorted(set(n for n, _t in out if n))[:20],
+                'started_last_3s': [[n, t] for n, t in out if t >= self.now - 3.0][:10]}
+
+    def diag_fall(self, P, loc):
+        """Did he fall: within diag_fall_killz_margin_cm of the world's KillZ, or (falling / unknown mode) down more than
+        diag_fall_drop_cm in the last 3 s. (The project's own fall death, AMyGameMode::UpdateFallDeaths, runs only in a
+        team match: Aura.Match.Enable 0 for this run.)"""
+        O = self.O
+        kz = self.DG.get('kill_z')
+        mode = None
+        ch = P.get('char')
+        if bw_valid(ch):
+            cmc = bw_get(ch, 'character_movement')
+            mode = bw_enum_name(bw_get(cmc, 'movement_mode')) if cmc is not None else None
+        zs = [z for t, z, _h in P.get('hist') or [] if t >= self.now - 3.0]
+        zmax = max(zs) if zs else None
+        z = loc[2] if loc else None
+        drop = (zmax - z) if (zmax is not None and z is not None) else None
+        why = None
+        if kz is not None and z is not None and z < float(kz) + float(O.get('diag_fall_killz_margin_cm') or 500.0):
+            why = 'z %.0f within %.0f cm of KillZ %.0f' % (z, float(O.get('diag_fall_killz_margin_cm') or 500.0), float(kz))
+        elif drop is not None and drop >= float(O.get('diag_fall_drop_cm') or 1500.0) and mode in (None, 'MOVE_FALLING'):
+            why = 'down %.0f cm in 3 s (%s, z %.0f)' % (drop, mode, z)
+        return {'fell': why is not None, 'why': why, 'z': bw_r(z), 'z_max_3s': bw_r(zmax), 'kill_z': kz, 'mode': mode}
+
+    def diag_evidence(self, pid, P, ch, ship, kind):
+        """Everything readable about him at a drop / death, each part on its own (a failing read leaves the others)."""
+        valid = bw_valid(ch)
+        loc = bw_vec(ch.get_actor_location()) if valid else P.get('last_loc')
+        cap_r, cap_hh = self.diag_caps(ch) if valid else (60.0, 90.0)
+        ev = {'loc': bw_r(loc), 'ship': P.get('ship'), 'kill_z': self.DG.get('kill_z')}
+        parts = [('rotor', lambda: self.diag_rotor(loc, cap_r, cap_hh)), ('body', lambda: self.diag_body_recent(P)),
+                 ('tile', lambda: self.diag_tile_state(P, loc)), ('sentinels', lambda: self.diag_sentinels(loc))]
+        if valid:
+            parts.append(('effects', lambda: self.diag_effects(ch)))
+            parts.append(('last_hit_by', lambda: (lambda c: c.get_name() if c is not None else None)(bw_get(ch, 'last_hit_by'))))
+        if kind == 'death':
+            parts.append(('fall', lambda: self.diag_fall(P, loc)))
+        for k, fn in parts:
+            if loc is None and k in ('rotor', 'tile', 'sentinels'):
+                continue
+            try:
+                ev[k] = fn()
+            except Exception:
+                self.diag_err('evidence_' + k)
+                ev[k] = None
+        bs = []
+        for rec in self.alive_burrowers('server'):
+            try:
+                b = rec['actor']
+                bs.append({'name': rec['name'], 'target_pid': self.target_pid(b), 'mode': self.oprop(b, 'mode'), 'R': bw_r(self.oprop(b, 'radius')),
+                           'dist_cm': bw_r(bw_len(bw_sub(bw_vec(b.get_actor_location()), loc))) if loc else None})
+            except Exception:
+                continue
+        ev['burrowers'] = bs
+        return ev
+
+    def diag_drop(self, pid, P, ch, ship, h0, h1, m):
+        """A Health drop: on record (R['player_health_drops'], one log line) before any keep-alive refill."""
+        DG = self.DG
+        try:
+            frame = int(unreal.SystemLibrary.get_frame_count())
+        except Exception:
+            frame = -1
+        d = {'kind': 'drop', 't': round(self.now, 2), 'phase': self.phase, 'pid': pid, 'pawn': P['name'], 'health_before': h0,
+             'health_after': h1, 'amount': round(h0 - h1, 2), 'max': m, 'frame': frame, 'wall': round(time.time(), 3), 'resolved': False}
+        d['ev'] = self.diag_evidence(pid, P, ch, ship, 'drop') if DG['diag'] else {}
+        d['source'], d['source_evidence'] = bw_diag_verdict(dict(d, damage_death=None))
+        DG['drops_n'] += 1
+        if len(self.R['player_health_drops']) < 400:
+            self.R['player_health_drops'].append(d)
+        DG['pending'].append(d)
+        P['last_drop'] = d
+        if DG['drop_lines'] < int(self.O.get('diag_drop_lines_max') or 80):
+            DG['drop_lines'] += 1
+            ev = d['ev']
+            self.line('INFO', 'player %s %s: Health %.1f -> %.1f (-%.1f) of %s%s; source %s (log pending): %s' % (
+                pid, P['name'], h0, h1, h0 - h1, m, (' [pilot of %s]' % P['ship']) if P.get('ship') else '', d['source'],
+                '; '.join(d['source_evidence'][:4]) or 'rotor %s cm, body %s cm' % ((ev.get('rotor') or {}).get('margin_cm'), (ev.get('body') or {}).get('gap_cm'))))
+
+    def diag_death(self, pid, P, ship, how):
+        """A death (IsDead turned true), or the character gone / replaced without being seen dead: on record with the
+        evidence of this frame and a verdict, one log line (FAIL level when a Burrower did it)."""
+        DG = self.DG
+        try:
+            frame = int(unreal.SystemLibrary.get_frame_count())
+        except Exception:
+            frame = -1
+        ch = P['char'] if bw_valid(P.get('char')) else None
+        ld = P.get('last_drop')
+        ld = ld if (ld is not None and self.now - ld['t'] <= 1.5) else None
+        dmg = (P.get('h') is not None and P['h'] <= 0.01) or (ld is not None and ld['health_after'] <= 0.01)
+        d = {'kind': 'death', 't': round(self.now, 2), 'phase': self.phase, 'pid': pid, 'pawn': P['name'], 'how': how,
+             'health_last': P.get('h'), 'max': P.get('m'), 'damage_death': bool(dmg), 'keep_alive': DG['ka'],
+             'non_damage_death': bool(DG['ka'] and not dmg), 'frame': frame, 'wall': round(time.time(), 3), 'resolved': False,
+             'drop': ({'t': ld['t'], 'amount': ld['amount'], 'health_before': ld['health_before'], 'health_after': ld['health_after'],
+                       'frame': ld['frame']} if ld else None),
+             'drops_last_3s': [[x['t'], x['amount'], x.get('source')] for x in self.R['player_health_drops'][-60:]
+                               if x['pid'] == pid and x['t'] >= self.now - 3.0][-10:]}
+        d['ev'] = self.diag_evidence(pid, P, ch, ship, 'death')
+        d['cause'], d['cause_evidence'] = bw_diag_verdict(d)
+        d['cause_initial'] = d['cause']
+        self.R['player_deaths'].append(d)
+        DG['pending'].append(d)
+        P['dead'] = True
+        P['deaths'] += 1
+        self.event('player_death', pid=pid, pawn=P['name'], how=how, cause=d['cause'])
+        self.line('FAIL' if d['cause'] in BW_BURROWER_CAUSES else 'WARN', 'player %s (%s) died (%s) at g=%.1f in %s: cause %s%s; %s' % (
+            pid, P['name'], how, self.now, self.phase, d['cause'],
+            (' (non-damage death: keep-alive held Health at %s of %s)' % (P.get('h'), P.get('m'))) if d['non_damage_death'] else '',
+            '; '.join(d['cause_evidence']) or 'no evidence'))
+
+    def diag_sample(self, pid, P, ch, ship, h, m, dead, loc):
+        DG = self.DG
+        tile = self.diag_tile_under(loc)
+        if tile is not None:
+            P['tile'] = tile
+        sen = self.diag_sentinels(loc)
+        cap_r, cap_hh = self.diag_caps(ch)
+        rot = self.diag_rotor(loc, cap_r, cap_hh)
+        cmc = bw_get(ch, 'character_movement')
+        mode = bw_enum_name(bw_get(cmc, 'movement_mode')) if cmc is not None else None
+        body = P['body'][-1][1] if P.get('body') else None
+        rows = DG['series']['rows']
+        if len(rows) < int(self.O.get('player_diag_series_max') or 1500):
+            rows.append([round(self.now, 1), self.phase, pid, P['name'], 0 if dead else 1, h, m, round(loc[2]), mode,
+                         tile['platform'] if tile else None, tile['key'] if tile else None, (sen or {}).get('n'),
+                         (sen or {}).get('nearest_cm'), rot.get('margin_cm'), body, P.get('ship')])
+
+    def keep_alive_refill(self, pid, P, ch, h, m):
+        """Health back to MaxHealth on the server: the pawn's VitalAttributesEffect (AMyCharPlayer: the effect a respawn
+        applies to refill health and mana; orbit.keep_alive_ge if unreadable) applied to his own ASC at his level. A
+        refill that leaves Health under MaxHealth is a WARN (once)."""
+        DG = self.DG
+        O = self.O
+        ge = P.get('ka_ge')
+        if ge is None:
+            ge = bw_get(ch, 'vital_attributes_effect', 'VitalAttributesEffect')
+            P['ka_how'] = 'the pawn\'s VitalAttributesEffect'
+            if ge is None:
+                try:
+                    ge = unreal.load_class(None, O.get('keep_alive_ge'))
+                except Exception:
+                    ge = None
+                P['ka_how'] = 'orbit.keep_alive_ge'
+            P['ka_ge'] = ge
+        if ge is None:
+            if not DG['ka_warned']:
+                DG['ka_warned'] = True
+                self.line('WARN', 'keep-alive: no vital attributes effect for player %s (%s; %s does not load): Health not refilled' % (
+                    pid, P['name'], O.get('keep_alive_ge')))
+            return
+        try:
+            asc = unreal.AbilitySystemLibrary.get_ability_system_component(ch)
+            # a pilot's character has no PlayerState (his controller possesses the ship): GetLevel would crash the editor
+            # (2026-11-29 match session), so level 1 then (the vital effect sets Health = MaxHealth whatever the level)
+            has_ps = bw_has_my_player_state(ch)
+            lvl = bw_call(ch, 'get_level', default=1) if has_ps else 1
+            try:
+                lvl = float(lvl or 1)
+            except Exception:
+                lvl = 1.0
+            if not has_ps:
+                DG['refills_no_player_state'] = DG.get('refills_no_player_state', 0) + 1
+            asc.apply_gameplay_effect_to_self(ge, lvl, asc.make_effect_context())
+        except Exception:
+            self.diag_err('keep_alive')
+            return
+        h2, m2 = self.health(ch)
+        DG['refills_n'] += 1
+        self.R['keep_alive']['refills'] = DG['refills_n']
+        rec = {'t': round(self.now, 2), 'pid': pid, 'pawn': P['name'], 'before': h, 'after': h2, 'max': m2, 'how': P.get('ka_how'),
+               'ge': bw_class_path(ge), 'level': lvl, 'player_state': has_ps}
+        if len(DG['refills']) < 200:
+            DG['refills'].append(rec)
+        if h2 is not None:
+            P['h'] = h2
+        if h2 is None or (m2 and h2 < m2 - 0.5):
+            self.R['keep_alive']['not_effective'] = rec
+            if not DG['ka_warned']:
+                DG['ka_warned'] = True
+                self.line('WARN', 'keep-alive: %s did not refill player %s (%s): Health %s -> %s of %s' % (
+                    bw_class_path(ge), pid, P['name'], h, h2, m2))
+
+    def diag_log_read(self):
+        """New editor log lines since the last read: the ones diag needs (LogGameplayEffects 'Executed:' and Health
+        updates, crew damage, fall deaths), stamped (bw_log_stamp), the last 8000 kept."""
+        DG = self.DG
+        if not self.log_file:
+            return
+        try:
+            size = os.path.getsize(self.log_file)
+            if DG['log_off'] is None:
+                DG['log_off'] = size
+                return
+            if size < DG['log_off']:
+                DG['log_off'] = 0
+            n = size - DG['log_off']
+            if n <= 0:
+                return
+            with open(self.log_file, 'rb') as f:
+                f.seek(DG['log_off'])
+                data = f.read(min(n, 32 * 1024 * 1024))
+            cut = data.rfind(b'\n')
+            if cut < 0:
+                return
+            DG['log_off'] += cut + 1
+            text = data[:cut].decode('utf-8', 'replace')
+        except Exception:
+            self.diag_err('log_read')
+            return
+        keep = DG['log']
+        for ln in text.splitlines():
+            if 'Executed: ' in ln or 'InternalUpdateNumericalAttribute Health' in ln or 'crew damage' in ln or 'fall death of' in ln:
+                x = bw_log_stamp(ln)
+                if x is not None:
+                    keep.append(x)
+        if len(keep) > 8000:
+            del keep[:len(keep) - 8000]
+
+    def diag_resolve(self, final):
+        """Pending drops / deaths >= 1.5 s old (the log is written behind the game; all of them at the end): their log
+        evidence (bw_log_damage_match) and the verdict again; a death whose cause changed gets one more log line."""
+        DG = self.DG
+        if not DG or DG.get('off') or not DG['pending']:
+            return
+        now_w = time.time()
+        ready = [d for d in DG['pending'] if final or now_w - d['wall'] >= 1.5]
+        if not ready:
+            return
+        if final or now_w - DG.get('resolve_read_wall', 0.0) >= 0.5:
+            DG['resolve_read_wall'] = now_w
+            self.diag_log_read()
+        win = float(self.O.get('diag_log_window_s') or 3.0)
+        for d in ready:
+            DG['pending'].remove(d)
+            d['resolved'] = True
+            if d['kind'] == 'drop':
+                d['log'] = bw_log_damage_match(DG['log'], d['frame'], d['wall'], d['health_before'], d['health_after'], d['pawn'], win)
+                old = d.get('source')
+                d['source'], d['source_evidence'] = bw_diag_verdict(dict(d, damage_death=None))
+                if d['source'] != old and DG['drop_lines'] < int(self.O.get('diag_drop_lines_max') or 80):
+                    DG['drop_lines'] += 1
+                    self.line('INFO', 'player %s Health drop at g=%.1f (-%.1f): source %s (log: %s)' % (
+                        d['pid'], d['t'], d['amount'], d['source'], d['log'].get('ge') or d['log'].get('ge_candidates') or d['log'].get('crew')))
+                continue
+            dr = d.get('drop') or {}
+            d['log'] = bw_log_damage_match(DG['log'], dr.get('frame', d['frame']), d['wall'], dr.get('health_before'), dr.get('health_after'), d['pawn'], win)
+            old = d['cause']
+            d['cause'], d['cause_evidence'] = bw_diag_verdict(d)
+            if d['cause'] != old:
+                self.line('FAIL' if d['cause'] in BW_BURROWER_CAUSES else 'WARN', 'player %s (%s) death at g=%.1f: cause now %s (log evidence): %s' % (
+                    d['pid'], d['pawn'], d['t'], d['cause'], '; '.join(d['cause_evidence'])))
+
+    def diag_finish(self):
+        """At the end: every pending record resolved, the summary line, and a Burrower kill makes p FAIL (also when p was
+        evaluated before the verdict came, or not reached)."""
+        DG = self.DG
+        if not DG or DG.get('off'):
+            return
+        self.diag_resolve(True)
+        deaths = self.R.get('player_deaths') or []
+        drops = self.R.get('player_health_drops') or []
+        by_cause, by_src = {}, {}
+        for d in deaths:
+            by_cause[d.get('cause')] = by_cause.get(d.get('cause'), 0) + 1
+        for d in drops:
+            by_src[d.get('source')] = by_src.get(d.get('source'), 0) + 1
+        self.R['keep_alive'].update({'refills': DG['refills_n'], 'refills_first': DG['refills'][:20], 'drops': DG['drops_n'],
+                                     'non_damage_deaths': sum(1 for d in deaths if d.get('non_damage_death')),
+                                     'refills_without_player_state': DG.get('refills_no_player_state', 0)})
+        self.R['player_diag_summary'] = {'deaths': len(deaths), 'deaths_by_cause': by_cause, 'drops': DG['drops_n'],
+                                         'drops_by_source': by_src, 'refills': DG['refills_n'], 'errors': self.R.get('diag_errors')}
+        self.line('INFO' if not deaths else 'WARN', 'player diagnostics: %d deaths %s, %d Health drops (sources %s), keep-alive %s: %d refills' % (
+            len(deaths), by_cause, DG['drops_n'], by_src, 'on' if DG['ka'] else 'off', DG['refills_n']))
+        kills = self.burrower_kills()
+        # p carries a Burrower kill; a run without the player part puts it on q (the ship part's check)
+        key = next((k for k in ('p_orbit_player', 'q_orbit_ship') if k in self.check_order), None)
+        if kills and key:
+            msg = self.burrower_kill_msg(kills)
+            c = self.R['checks'].get(key)
+            if c is None or not str(c.get('summary', '')).startswith(msg):
+                self.check(key, 'FAIL', msg + ' | ' + (c['summary'] if c else '%s not evaluated before the end' % key[0]), (c or {}).get('data'))
+
+    def deaths_in(self, pid, t0, t1):
+        """Compact copies of R['player_deaths'] of player pid (None: all) between game times t0 and t1 (+- 0.5 s)."""
+        out = []
+        for d in self.R.get('player_deaths') or []:
+            if pid is not None and d.get('pid') != pid:
+                continue
+            if (t0 is not None and d['t'] < t0 - 0.5) or (t1 is not None and d['t'] > t1 + 0.5):
+                continue
+            out.append({'t': d['t'], 'pid': d['pid'], 'pawn': d.get('pawn'), 'phase': d.get('phase'), 'how': d.get('how'),
+                        'cause': d.get('cause'), 'non_damage_death': d.get('non_damage_death'), 'evidence': (d.get('cause_evidence') or [])[:5]})
+        return out
+
+    def burrower_kills(self):
+        return [d for d in (self.R.get('player_deaths') or []) if d.get('cause') in BW_BURROWER_CAUSES]
+
+    def burrower_kill_msg(self, kills):
+        parts = []
+        for d in kills[:3]:
+            ev = d.get('ev') or {}
+            who = (ev.get('rotor') or {}).get('burrower') if d['cause'] == 'burrower_rotor' else (ev.get('body') or {}).get('burrower')
+            if not who:
+                who = (ev.get('tile') or {}).get('cut_by_burrower')
+            own = ''
+            for b in ev.get('burrowers') or []:
+                if b.get('name') == who:
+                    own = ' (its own Burrower)' if b.get('target_pid') == d['pid'] else ' (that Burrower targets player %s)' % b.get('target_pid')
+            parts.append('player %s (%s) at g=%.1f in %s, %s by %s%s: %s' % (d['pid'], d.get('pawn'), d['t'], d.get('phase'), d['cause'], who, own,
+                                                                           '; '.join(d.get('cause_evidence') or [])[:400]))
+        return 'BURROWER KILLED ITS PLAYER: ' + ' | '.join(parts)
+
+    def death_demote(self, pid, t0, t1, tag, f, w, r):
+        """A check's failures for one Burrower become a WARN carrying them when its player died between t0 and t1 of
+        something else than a Burrower (the circle could not be measured as asked); a Burrower kill is p's FAIL."""
+        ds = self.deaths_in(pid, t0, t1) if pid is not None else []
+        if not ds:
+            return f, w
+        r['player_deaths'] = ds
+        causes = ', '.join('g=%.1f %s%s' % (x['t'], x['cause'], ' (non-damage)' if x.get('non_damage_death') else '') for x in ds[:3])
+        if any(x.get('cause') in BW_BURROWER_CAUSES for x in ds):
+            return f, w
+        note = '%s: its player died (%s): not judged as asked%s' % (tag, causes, ('; would have failed: ' + '; '.join(f)) if f else '')
+        return [], [note] + w
 
     # ---- orbit state and sampling
 
@@ -4710,7 +6036,8 @@ class BwRun(object):
         the capture), min_s / max_s (measure), full_deg, capture_timeout_s, and settle_band_frac / settle_hold_s /
         settle_max_s (the measure starts once the distance stayed inside R x (1 -+ settle_band_frac) for settle_hold_s,
         at the latest settle_max_s after the capture). W['centre'] 'hull': distances and angles round the hull's bounds
-        centre at that sample (the moving ship) instead of OrbitCentre."""
+        centre at that sample (the moving ship) instead of OrbitCentre. par['steady'] (q's windows, ship_window_par):
+        the measure starts at the steady state instead (bw_steady_gate)."""
         self.ow = {'label': label, 'kind': kind, 'expect': expect, 'pids': set(pids) if pids is not None else None,
                    't0': self.now, 'recs': {}, 'par': par, 'closed': False, 'ship': None, 'rider': None, 'ring': False,
                    'centre': None}
@@ -4732,6 +6059,135 @@ class BwRun(object):
             return None, None
         return bw_enum_name(bw_get(m, 'visibility_based_anim_tick_option')), bw_call(m, 'was_recently_rendered', 0.2)
 
+    def tick_live_bridges(self):
+        """[(box min, box max, name)] of the server world's live bridges (AMyHexBridge::IsCollapsingOrCollapsed false;
+        a build without it: every bridge), each box its actor bounds over all components (the ISMs' instance boxes and
+        the NoCollision rock layers too, so it holds AMyHexBridge::GetPiecesBounds), re-listed every
+        orbit.tick_bridge_list_dt. A bridge without extent (graph not generated: GetLiveBridges skips it) is left out."""
+        TB = self.TB
+        if self.now - TB['t'] < float(self.O.get('tick_bridge_list_dt') or 1.0):
+            return TB['list']
+        TB['t'] = self.now
+        if TB['cls'] is None:
+            TB['cls'] = bw_load_cls('MyHexBridge', BW_BRIDGE_CLASS) or False
+        out = []
+        if TB['cls'] and self.sw is not None:
+            try:
+                brs = list(unreal.GameplayStatics.get_all_actors_of_class(self.sw, TB['cls']))
+            except Exception:
+                brs = []
+            for br in brs:
+                try:
+                    if br is None or self.bridge_collapsing(br):
+                        continue
+                    o, e = br.get_actor_bounds(False)
+                    o, e = bw_vec(o), bw_vec(e)
+                    if max(e) <= 1.0:
+                        continue
+                    out.append((bw_sub(o, e), bw_add(o, e), br.get_name()))
+                except Exception:
+                    continue
+        TB['list'] = out
+        return out
+
+    def tick_near_class(self, rec, cfgv, s):
+        """The C++'s IsLiveBridgeNear as the harness can see it, for one server sample s of rec: the head's distance to
+        the nearest live bridge box (tick_live_bridges), the reach (tick_body_length_cm x mesh scale + BridgeTouchPadding
+        + speed x (max(BridgeCheckInterval, one frame) + 0.1 s)), and the class: 'near' (within reach - tick_near_margin_cm,
+        bCollapseBridgesOnTouch on; s['near_for'] = how long), 'far' (beyond reach + tick_far_margin_cm and nothing that
+        close for tick_hold_s + 0.5 s of tracked samples, or bCollapseBridgesOnTouch off), else 'edge' (not judged)."""
+        O = self.O
+        now = self.now
+        p = s['loc']
+        best, name = None, None
+        for mn, mx, nm in self.tick_live_bridges():
+            dx = max(mn[0] - p[0], 0.0, p[0] - mx[0])
+            dy = max(mn[1] - p[1], 0.0, p[1] - mx[1])
+            dz = max(mn[2] - p[2], 0.0, p[2] - mx[2])
+            d = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if best is None or d < best:
+                best, name = d, nm
+        sc = rec.get('mesh_scale')
+        if sc is None:
+            try:
+                v = bw_vec(rec['mesh'].get_world_transform().scale3d)
+                sc = max(abs(v[0]), abs(v[1]), abs(v[2]))
+            except Exception:
+                sc = 1.0
+            rec['mesh_scale'] = sc
+        frame = 1.0 / float(self.cfg.get('fixed_frame_rate') or 30.0)
+        reach = (float(O.get('tick_body_length_cm') or 2140.0) * sc + max(float(cfgv.get('bridge_pad') or 0.0), 0.0)
+                 + bw_len(s['vel']) * (max(float(cfgv.get('bridge_dt') or 0.0), frame) + 0.1))
+        # the samples come every orbit.dt while a window is open: a gap restarts the tracking (no 'far' before the hold)
+        if now - rec.get('tick_seen_t', -1e9) > 0.35:
+            rec['tick_track_since'] = now
+            rec['tick_near_since'] = None
+        rec['tick_seen_t'] = now
+        on = bool(cfgv.get('bridges_on', True))
+        far_m = float(O.get('tick_far_margin_cm') or 0.0)
+        hold = float(O.get('tick_hold_s') or 1.0) + 0.5
+        if best is not None and best <= reach + far_m:
+            rec['tick_maybe_near_t'] = now
+        if on and best is not None and best <= reach - float(O.get('tick_near_margin_cm') or 0.0):
+            if rec.get('tick_near_since') is None:
+                rec['tick_near_since'] = now
+            cls = 'near'
+        else:
+            rec['tick_near_since'] = None
+            quiet = now - rec.get('tick_maybe_near_t', -1e9) > hold and now - rec.get('tick_track_since', now) > hold
+            cls = 'far' if (not on or quiet) else 'edge'
+        s['bridge_d'] = bw_r(best) if best is not None else None
+        s['bridge_reach'] = round(reach)
+        s['bridge_name'] = name
+        s['bridge_cls'] = cls
+        s['near_for'] = round(now - rec['tick_near_since'], 2) if cls == 'near' else None
+
+    def tick_judge(self, st, S, tag):
+        """The server mesh's tick option against the C++ of 2026-11-29 over one circle window's samples S (with a
+        target): 'far' samples must read the class default (else FAIL above tick_far_mismatch_max_frac), 'near' ones
+        (after tick_near_min_s) AlwaysTickPoseAndRefreshBones (else WARN above tick_near_mismatch_max_frac). Not judged
+        when the harness forced the option, the class default refreshes anyway or bRefreshBonesOnServer is on.
+        Returns (data, fails, warns)."""
+        O = self.O
+        d, f, w = {}, [], []
+        if not O.get('tick_expect', True):
+            d['expectation'] = 'not judged (orbit.tick_expect off)'
+            return d, f, w
+        dflt = st.get('tick_default')
+        rbs = (self.R.get('orbit_bp') or {}).get('refresh_bones_on_server')
+        why = ('the harness forced it (orbit.server_default_tick off)' if st.get('tick_forced') else
+               'class default unknown' if not dflt else
+               'the class default %s refreshes anyway' % dflt if dflt == BW_REFRESH_BONES else
+               'bRefreshBonesOnServer on' if rbs else None)
+        if why:
+            d['expectation'] = 'not judged (%s)' % why
+            return d, f, w
+        far = [s for s in S if s.get('bridge_cls') == 'far' and s.get('tick')]
+        near = [s for s in S if s.get('bridge_cls') == 'near' and s.get('tick') and (s.get('near_for') or 0.0) >= float(O.get('tick_near_min_s') or 0.0)]
+        far_bad = [s for s in far if s['tick'] != dflt]
+        near_bad = [s for s in near if s['tick'] != BW_REFRESH_BONES]
+        ds = [s['bridge_d'] for s in S if s.get('bridge_d') is not None]
+        d.update({'expectation': 'the class default %s with no live bridge within reach, %s near one (and 1 s after)' % (dflt, BW_REFRESH_BONES),
+                  'far_samples': len(far), 'far_default_frac': round(1.0 - len(far_bad) / float(len(far)), 3) if far else None,
+                  'far_seen': sorted(set(s['tick'] for s in far)), 'far_mismatch_at_s': [round(s['rel'], 1) for s in far_bad[:8]],
+                  'near_samples': len(near), 'near_refresh_frac': round(1.0 - len(near_bad) / float(len(near)), 3) if near else None,
+                  'near_seen': sorted(set(s['tick'] for s in near)), 'near_mismatch_at_s': [round(s['rel'], 1) for s in near_bad[:8]],
+                  'near_bridges': sorted(set(s.get('bridge_name') for s in near if s.get('bridge_name')))[:6],
+                  'edge_samples': sum(1 for s in S if s.get('bridge_cls') == 'edge'),
+                  'unclassified_samples': sum(1 for s in S if not s.get('bridge_cls')),
+                  'nearest_live_bridge_cm_min': bw_r(min(ds)) if ds else None,
+                  'reach_cm_median': bw_r(bw_median([s['bridge_reach'] for s in S if s.get('bridge_reach')]))})
+        fm = float(O.get('tick_far_mismatch_max_frac') or 0.0)
+        if far and len(far_bad) / float(len(far)) > fm:
+            f.append('%s: the server mesh read %s in %.0f %% of its %d circle samples with no live bridge within reach (expected its class '
+                     'default %s: the C++ refreshes the bones only near a live bridge; first at %s s)' % (
+                         tag, sorted(set(s['tick'] for s in far_bad)), 100.0 * len(far_bad) / len(far), len(far), dflt, d['far_mismatch_at_s'][:3]))
+        nm = float(O.get('tick_near_mismatch_max_frac') or 0.0)
+        if near and len(near_bad) / float(len(near)) > nm:
+            w.append('%s: within reach of a live bridge (%s) the server mesh read %s in %.0f %% of %d samples (expected %s)' % (
+                tag, d['near_bridges'][:2], sorted(set(s['tick'] for s in near_bad)), 100.0 * len(near_bad) / len(near), len(near), BW_REFRESH_BONES))
+        return d, f, w
+
     def orbit_sample(self):
         W = self.ow
         if W is None or W.get('closed') or not self.due('orbit', float(self.O.get('dt') or 0.1)):
@@ -4742,16 +6198,22 @@ class BwRun(object):
         ship = W.get('ship')
         geom = self.ship_geom(ship) if ship is not None and bw_valid(ship) else None
         rider = W.get('rider')
+        tele = self.ship_tele(ship) if geom is not None else None
+        SP = par.get('steady')
+        if SP is not None:
+            # q's steady rule: the ship's horizontal speed and whether it is steady, once per sample for the window
+            self.ship_steady_step(W, SP, geom, rel)
         for rec in self.alive_burrowers('server'):
             b = rec['actor']
             tp = bw_call(b, 'get_target_player')
             if tp is None:
                 tp = bw_get(b, 'target_player')
             pid = bw_pid_of_pawn(tp) if tp is not None else None
-            if W['pids'] is not None and pid not in W['pids']:
-                continue
             key = rec['key']
             st = W['recs'].get(key)
+            # a Burrower of this window that lost its target (no pid) keeps being sampled: its target-lost span
+            if W['pids'] is not None and pid not in W['pids'] and not (pid is None and st is not None):
+                continue
             if st is None:
                 cfgv = self.ocfg(rec)
                 st = W['recs'][key] = {'name': rec['name'], 'key': key, 'pid': pid, 'cap_t': None, 'ws': None, 'we': None,
@@ -4759,26 +6221,44 @@ class BwRun(object):
                                        'prev_a': None, 'cfg': cfgv, 'cfg_missing': rec.get('orbit_cfg_missing'), 'ring0': None,
                                        'capture_timeout_s': par.get('capture_timeout_s'), 'in_since': None, 'settled': None,
                                        'settle_used_s': None, 'settle_dr': None, 'rotor_extent': rec.get('rotor_extent'),
-                                       'tick_default': rec.get('tick_option_before'), 'tick_forced': rec.get('tick_forced')}
-            st['pid'] = pid
+                                       'tick_default': rec.get('tick_option_before'), 'tick_forced': rec.get('tick_forced'),
+                                       'lost_spans': [], 'lost_open': None, 'resettle_since': None,
+                                       'steady': SP is not None, 'gate': {}, 'pre': [], 'never_steady': None}
+            if pid is not None:
+                st['pid'] = pid     # the last target it had (a lost target has no pid)
             s = {'t': self.now, 'rel': rel, 'mode': self.oprop(b, 'mode'), 'c': self.oprop(b, 'centre'), 'R': self.oprop(b, 'radius'),
                  'dir': self.oprop(b, 'dir'), 'loc': bw_vec(b.get_actor_location()), 'vel': bw_vec(b.get_velocity()),
                  'tgt': None, 'tgt_vel': None, 'tgt_kind': None}
             s['tick'], s['rendered'] = self.tick_state(rec)
+            if self.O.get('tick_expect', True) and not rec.get('tick_forced'):
+                # how near a live bridge the head is (the C++ switches the server bone refresh only there)
+                try:
+                    self.tick_near_class(rec, st['cfg'], s)
+                except Exception:
+                    self.diag_err('tick_near')
             if bw_valid(tp):
                 try:
                     s['tgt'] = bw_vec(tp.get_actor_location())
                     s['tgt_vel'] = bw_vec(tp.get_velocity())
                     s['tgt_kind'] = tp.get_class().get_name()
+                    s['tgt_name'] = tp.get_name()
                 except Exception:
                     pass
             if geom is not None:
                 s['hull'] = geom
+                if tele is not None:
+                    s['tele'] = tele
             if rider is not None:
                 s['rider'] = self.rider_state(rider, ship)
+            # OrbitRadius 0 = no target (the C++ clears the circle): OrbitCentre is then (0, 0, 0), never a centre. The
+            # sample, and every sample until it circles again (and its distance re-settled), is 'lost': in no metric.
+            lost = self.lost_step(W, st, s, rel)
+            s['lost'] = lost
+            if lost:
+                s['c'] = None
             # the judging centre: OrbitCentre (else the target), or the moving hull's centre in a 'hull' window
-            c = s['c'] or s['tgt']
-            if W.get('centre') == 'hull' and geom is not None:
+            c = None if lost else (s['c'] or s['tgt'])
+            if not lost and W.get('centre') == 'hull' and geom is not None:
                 c = geom['c']
             s['cj'] = c
             Rn = s['R']
@@ -4786,10 +6266,19 @@ class BwRun(object):
                 Rn = (geom['half'] + float(st['cfg'].get('ship_margin') or 1500.0)) if (W['expect'] == 2 and geom) else float(st['cfg'].get('radius_player') or 2500.0)
             if pid is not None and c is not None:
                 self.orbit_last[pid] = (c, Rn)
+            if SP is not None:
+                # q's steady rule: the ship's speed at this sample and the height off the circle's goal (as ow_judge's z_ref)
+                s['ship_v'] = W.get('ship_v')
+                s['dz_goal'] = (s['loc'][2] - (geom['c'][2] + float(st['cfg'].get('ship_dz') or 0.0))) if (geom is not None and not lost) else None
             if len(st['series']) < 600 and (not st['series'] or rel - st['series'][-1][0] >= 0.5):
-                # [s in window, mode, horizontal distance to the centre, z - target z, OrbitRadius, tick option]
-                st['series'].append([round(rel, 1), s['mode'], round(bw_dist_h(s['loc'], c), 0) if c else None,
-                                     round(s['loc'][2] - s['tgt'][2], 0) if s['tgt'] else None, bw_r(s['R'], 0), s['tick']])
+                # [s in window, mode, horizontal distance to the centre, z - target z, OrbitRadius, tick option, target lost]
+                # (+ q's steady rule: ship speed m/s, z - circle goal)
+                row = [round(rel, 1), s['mode'], round(bw_dist_h(s['loc'], c), 0) if c else None,
+                       round(s['loc'][2] - s['tgt'][2], 0) if (s['tgt'] and not lost) else None, bw_r(s['R'], 0), s['tick'],
+                       1 if lost else 0]
+                if SP is not None:
+                    row += [bw_r(s['ship_v'], 2), bw_r(s['dz_goal'], 0)]
+                st['series'].append(row)
             if W['kind'] == 'track':
                 st['win'].append(s)
                 self.orbit_client_sample(st, s, pid, cl, c)
@@ -4798,11 +6287,45 @@ class BwRun(object):
                 continue
             if st['cap_t'] is None and s['mode'] is not None and s['mode'] == W['expect']:
                 st['cap_t'] = rel
+                st['cap_tgt'] = s.get('tgt_name')
+                st['cap_tgt_kind'] = s.get('tgt_kind')
+                if W.get('match'):
+                    st['cap_match'] = self.match_state()
                 self.event('orbit_capture', label=W['label'], burrower=rec['name'], pid=pid, after_s=round(rel, 2),
                            radius=bw_r(s['R']), dist_h=bw_r(bw_dist_h(s['loc'], c)) if c else None)
             if st['ws'] is None:
                 dn = (bw_dist_h(s['loc'], c) / Rn) if (c is not None and Rn) else None
-                if st['cap_t'] is not None:
+                if SP is not None and len(st['pre']) < 600:
+                    # the samples before a q window (its transient, reported by eval_orbit_ship: bw_q_transient)
+                    st['pre'].append((round(rel, 2), bw_r(dn, 4), bw_r(s.get('dz_goal'), 1), bw_r(s.get('ship_v'), 3),
+                                      bool(W.get('ship_ok')), s['mode']))
+                if st['cap_t'] is not None and SP is not None:
+                    # q (orbit.ship_steady): ship speed steady, at circle height, d / R settled since the ship is steady
+                    if dn is not None:
+                        lo_hi = st['settle_dr'] or [dn, dn]
+                        st['settle_dr'] = [min(lo_hi[0], dn), max(lo_hi[1], dn)]
+                    g = bw_steady_gate(st['gate'], rel, st['cap_t'], dn, s.get('dz_goal'), bool(W.get('ship_ok')), W.get('steady_since'), SP)
+                    if g:
+                        st['ws'] = rel
+                        st['settled'] = g == 'steady'
+                        st['settle_used_s'] = round(rel - st['cap_t'], 2)
+                        if g == 'cap':
+                            G = st['gate']
+                            st['never_steady'] = {
+                                'after_capture_s': st['settle_used_s'], 'max_s': SP['max_s'],
+                                'ship_steady': bool(W.get('ship_ok')), 'ship_why': W.get('ship_why'), 'ship_speed_ms': bw_r(W.get('ship_v'), 2),
+                                'ship_wanted_ms': SP['speed_ms'], 'ship_tol_ms': round(SP['speed_tol_ms'], 2),
+                                'ship_steady_for_s': bw_r(rel - W['steady_since'], 2) if W.get('steady_since') is not None else None,
+                                'dz_goal_cm': bw_r(s.get('dz_goal')), 'z_tol_cm': SP['z_tol_cm'],
+                                'at_height_for_s': bw_r(rel - G['z_since'], 2) if G.get('z_since') is not None else None,
+                                'd_over_R': bw_r(dn, 3), 'band_frac': SP['band_frac'],
+                                'in_band_for_s': bw_r(rel - G['h_since'], 2) if G.get('h_since') is not None else None}
+                            self.line('WARN', 'q %s %s: never steady within %.0f s after the capture: %s' % (
+                                W['label'], rec['name'], SP['max_s'], st['never_steady']))
+                        self.event('orbit_settled', label=W['label'], burrower=rec['name'], after_capture_s=st['settle_used_s'],
+                                   settled=st['settled'], d_over_R_during_settle=[bw_r(x, 3) for x in (st['settle_dr'] or [])],
+                                   rule='steady', ship_speed_ms=bw_r(W.get('ship_v'), 2), dz_goal_cm=bw_r(s.get('dz_goal')))
+                elif st['cap_t'] is not None:
                     sb = par.get('settle_band_frac')
                     if dn is not None:
                         lo_hi = st['settle_dr'] or [dn, dn]
@@ -4838,14 +6361,106 @@ class BwRun(object):
                 if st['prev_a'] is not None:
                     st['prog'] += bw_wrap180(a - st['prev_a'])
                 st['prev_a'] = a
+            else:
+                st['prev_a'] = None     # no step across a target-lost span (another circle after it)
             el = rel - st['ws']
             if (abs(st['prog']) >= float(par['full_deg']) and el >= float(par['min_s'])) or el >= float(par['max_s']):
                 st['done'] = True
                 st['we'] = rel
                 self.event('orbit_window_done', label=W['label'], burrower=rec['name'], swept_deg=round(st['prog'], 1), window_s=round(el, 2))
 
+    def lost_step(self, W, st, s, rel):
+        """Target-lost bookkeeping of one window sample. OrbitRadius 0 = no target (the C++ clears the circle; OrbitCentre
+        is then (0, 0, 0)). A span opens at the first such sample and lasts until the radius is back and, in an 'orbit'
+        window, OrbitMode is the window's again and the distance to the centre stayed inside R x (1 -+ settle_band_frac)
+        for settle_hold_s (the circle round the new target settled); in a 'track' window (r) until the radius is back.
+        Every sample of a span is lost (in no metric). Returns True for a lost sample; the spans are st['lost_spans']."""
+        R = s.get('R')
+        no_target = R is not None and R <= 0.0
+        sp = st.get('lost_open')
+        if no_target:
+            if sp is None:
+                sp = {'start': round(rel, 2), 'start_g': round(self.now, 2), 'phase': self.phase, 'pid': st.get('pid'),
+                      'last_target': st.get('last_tgt_name'), 'no_target_until': None, 'target_back_at': None, 'new_target': None,
+                      'end': None, 'end_g': None, 'duration_s': None}
+                st['lost_open'] = sp
+                st['lost_spans'].append(sp)
+                self.event('orbit_target_lost', label=W['label'], burrower=st['name'], pid=st.get('pid'), rel=round(rel, 2),
+                           last_target=st.get('last_tgt_name'))
+            sp['no_target_until'] = round(rel, 2)
+            st['prev_a'] = None
+            st['resettle_since'] = None
+            return True
+        if s.get('tgt_name'):
+            st['last_tgt_name'] = s['tgt_name']
+        if sp is None:
+            return False
+        if sp.get('target_back_at') is None:
+            sp['target_back_at'] = round(rel, 2)
+            sp['new_target'] = s.get('tgt_name')
+        done = True
+        if W['kind'] != 'track' and W.get('expect') is not None and s.get('mode') is not None:
+            if int(s['mode']) != int(W['expect']):
+                st['resettle_since'] = None
+                done = False
+            else:
+                par = W.get('par') or {}
+                sb = par.get('settle_band_frac')
+                c = s.get('c') or s.get('tgt')
+                if W.get('centre') == 'hull' and s.get('hull'):
+                    c = s['hull']['c']
+                dn = (bw_dist_h(s['loc'], c) / float(R)) if (c is not None and R) else None
+                if sb is not None:
+                    if dn is not None and abs(dn - 1.0) <= float(sb):
+                        if st.get('resettle_since') is None:
+                            st['resettle_since'] = rel
+                        done = rel - st['resettle_since'] >= float(par.get('settle_hold_s') or 0.0)
+                    else:
+                        st['resettle_since'] = None
+                        done = False
+        if not done:
+            return True
+        sp['end'] = round(rel, 2)
+        sp['end_g'] = round(self.now, 2)
+        sp['duration_s'] = round(rel - sp['start'], 2)
+        st['lost_open'] = None
+        st['prev_a'] = None
+        st['resettle_since'] = None
+        self.event('orbit_target_back', label=W['label'], burrower=st['name'], pid=st.get('pid'), rel=round(rel, 2),
+                   lost_s=sp['duration_s'], new_target=sp.get('new_target'))
+        return False
+
+    def lost_report(self, st, W, t0_rel=None, t1_rel=None):
+        """The target-lost spans of one window record overlapping [t0_rel, t1_rel] (window seconds; None = open), each
+        with the death on record that explains it (a death of its last target player from 6 s before the span to 1 s
+        after its start: R['player_deaths'])."""
+        out = []
+        for sp in st.get('lost_spans') or []:
+            end = sp['end'] if sp.get('end') is not None else (W.get('closed_t', self.now) - W['t0'])
+            if t0_rel is not None and end < t0_rel:
+                continue
+            if t1_rel is not None and sp['start'] > t1_rel:
+                continue
+            x = dict(sp)
+            x['open_at_end'] = sp.get('end') is None
+            x['duration_s'] = sp.get('duration_s') if sp.get('duration_s') is not None else round(end - sp['start'], 2)
+            g0 = sp.get('start_g') or 0.0
+            ds = [d for d in (self.R.get('player_deaths') or []) if (sp.get('pid') is None or d.get('pid') == sp.get('pid'))
+                  and g0 - 6.0 <= d.get('t', -1e9) <= g0 + 1.0]
+            if ds:
+                d = ds[-1]
+                x['why'] = 'player %s (%s) died at g=%.1f: cause %s' % (d.get('pid'), d.get('pawn'), d.get('t'), d.get('cause'))
+                x['death_cause'] = d.get('cause')
+            else:
+                x['why'] = None
+            out.append(x)
+        return out
+
     def orbit_client_sample(self, st, s, pid, cl, c):
-        """The client copy of the same player's Burrower at this frame, against the server's centre and radius."""
+        """The client copy of the same player's Burrower at this frame, against the server's centre and radius (not in
+        a target-lost sample: the client copy has no target either)."""
+        if s.get('lost'):
+            return
         for crec in cl:
             try:
                 if self.target_pid(crec['actor']) != pid:
@@ -4882,6 +6497,11 @@ class BwRun(object):
 
     def ph_orbit(self):
         W = self.ow
+        if 'u_circle_pose' in self.check_order:
+            try:
+                self.u_step()
+            except Exception:
+                self.diag_err('u_step')
         recs = list(W['recs'].values())
         done = bool(recs) and all(st['done'] for st in recs)
         if done or self.pt() >= float(self.O['phase_max_s']):
@@ -4903,6 +6523,9 @@ class BwRun(object):
                 self.safe_eval('p_orbit_player', self.eval_orbit_player)
             self.ow['closed'] = True
             self.safe_eval('r_orbit_leave', self.eval_orbit_leave)
+            if 'u_circle_pose' in self.check_order:
+                # from p's window (sampled by u_step while it measured)
+                self.safe_eval('u_circle_pose', self.eval_circle_pose)
             self.orbit_next_part()
 
     def ring_tiles(self, c, R, z_goal):
@@ -4945,7 +6568,7 @@ class BwRun(object):
         their angular coverage round that centre and the coverage the tiles under the ring at the window start allow
         (those within the rotor's reach of the flown radius); whether each cut is gone on the client too."""
         O = self.O
-        S = st['win']
+        S = [s for s in st['win'] if not s.get('lost')]      # target-lost samples have no centre
         cs = [s['c'] or s['tgt'] for s in S if (s['c'] or s['tgt'])]
         if not cs:
             return {'verdict': 'no centre samples', 'server_ring_cuts': 0}
@@ -5020,25 +6643,43 @@ class BwRun(object):
                 'under_ring_at_window_start': u0, 'client_checked': checked,
                 'still_standing_on_client': standing[:12], 'n_standing': len(standing)}
 
-    def ow_judge(self, st, expect, R_exps, R_tol, min_prog, z_ref, centre_ref, centre_tol, z_check, tag):
+    def ow_judge(self, st, expect, R_exps, R_tol, min_prog, z_ref, centre_ref, centre_tol, z_check, tag, W=None):
         """Common geometry of one window (p, q): OrbitMode == expect in >= mode_frac_min of it; OrbitRadius within
         R_tol of one of R_exps; horizontal distance d Burrower (actor = head) -> the judging centre (OrbitCentre, or the
         moving hull's centre in a 'hull' window) inside R x (1 -+ band_frac) except band_outlier_frac, its mean within
         radius_mean_tol of R and its p5..p95 spread over R <= radius_spread_max; swept angle >= min_prog; height vs
         z_ref (judged with z_check); OrbitCentre vs centre_ref median <= centre_tol; the client copy inside the band in
-        >= client_band_frac_min of its samples. Also reported: how the window settled, the server mesh's tick option.
-        Returns (data, fails, warns)."""
+        >= client_band_frac_min of its samples; the server mesh's tick option (tick_judge: its class default far from
+        live bridges = FAIL otherwise, AlwaysTickPoseAndRefreshBones near one = WARN otherwise). Also reported: how the
+        window settled.
+        Target-lost samples (OrbitRadius 0, then until it circles again: lost_step) are in no metric; their spans are
+        reported (r['target_lost'], with the death that explains them) and a WARN says how long. Returns (data, fails,
+        warns)."""
         O = self.O
-        S = st['win']
+        S_all = st['win']
+        S = [s for s in S_all if not s.get('lost')]
         band = float(O['band_frac'])
         r = {'pid': st['pid'], 'captured_after_s': bw_r(st['cap_t'], 2), 'window_s': [bw_r(st['ws'], 2), bw_r(st['we'], 2)],
              'settled': st.get('settled'), 'settle_after_capture_s': st.get('settle_used_s'),
              'd_over_R_during_settle': [bw_r(x, 3) for x in (st.get('settle_dr') or [])],
-             'samples': len(S), 'expected_radius_cm': [bw_r(x) for x in R_exps if x], 'settings_missing': st.get('cfg_missing'),
-             'series_cols': ['t_window', 'mode', 'dist_h_to_centre', 'z_minus_target_z', 'OrbitRadius', 'tick_option'], 'series': st['series'][:160]}
+             'samples': len(S_all), 'samples_with_target': len(S), 'expected_radius_cm': [bw_r(x) for x in R_exps if x],
+             'settings_missing': st.get('cfg_missing'),
+             'series_cols': ['t_window', 'mode', 'dist_h_to_centre', 'z_minus_target_z', 'OrbitRadius', 'tick_option', 'target_lost']
+             + (['ship_speed_ms', 'z_minus_goal'] if st.get('steady') else []),
+             'series': st['series'][:160]}
         fails, warns = [], []
+        lost = self.lost_report(st, W, st.get('ws'), st.get('we')) if W is not None else []
+        r['target_lost'] = lost
+        lost_s = sum(1 for s in S_all if s.get('lost')) * float(self.O.get('dt') or 0.1)
+        if lost:
+            warns.append('%s: target lost %.1f s of its window (%s): judged on the %d samples with a target' % (
+                tag, lost_s, '; '.join('from %.1f s for %.1f s%s, %s' % (x['start'], x['duration_s'] or 0.0, ' (to the end)' if x['open_at_end'] else '',
+                                                                       x.get('why') or 'no death on record') for x in lost[:3]), len(S)))
         if not S:
-            fails.append('%s: no samples in its window (no Burrower alive with that target?)' % tag)
+            if S_all:
+                warns.append('%s: target lost for its whole window: not judged' % tag)
+            else:
+                fails.append('%s: no samples in its window (no Burrower alive with that target?)' % tag)
             return r, fails, warns
         modes = [s['mode'] for s in S]
         have_mode = any(m is not None for m in modes)
@@ -5054,12 +6695,17 @@ class BwRun(object):
             warns.append('%s: no OrbitMode on the Burrower (old build?): mode not judged' % tag)
         if st.get('no_capture'):
             (fails if have_mode else warns).append('%s: never OrbitMode %d within %.0f s' % (tag, expect, float(st.get('capture_timeout_s') or 0.0)))
-        # the server mesh's VisibilityBasedAnimTickOption while it circled (information: the C++ may switch it)
+        # the server mesh's VisibilityBasedAnimTickOption while it circled (judged by tick_judge against the 2026-11-29 C++)
         ticks = [s.get('tick') for s in S if s.get('tick')]
         if ticks:
             r['tick_option'] = {'class_default': st.get('tick_default'), 'forced_by_harness': st.get('tick_forced'),
                                 'seen': sorted(set(ticks)), 'refresh_bones_frac': round(sum(1 for x in ticks if x == BW_REFRESH_BONES) / float(len(ticks)), 3),
                                 'rendered_frac': round(sum(1 for s in S if s.get('rendered')) / float(len(S)), 3)}
+            # 2026-11-29 C++: the default while circling far from live bridges, refreshing only near one
+            td, tf, tw = self.tick_judge(st, S, tag)
+            r['tick_option'].update(td)
+            fails += tf
+            warns += tw
         R_prop = bw_median([s['R'] for s in S if s.get('R')])
         r['orbit_radius_prop'] = bw_r(R_prop)
         R = R_prop or next((x for x in R_exps if x), None)
@@ -5101,9 +6747,15 @@ class BwRun(object):
             r2 = bw_ratio_stats(d2, R)
             if r2:
                 r['d_over_R_vs_orbit_centre'] = dict((k, round(v, 3)) for k, v in r2.items())
-        prog = bw_orbit_progress([(s['loc'][0] - c[0], s['loc'][1] - c[1]) for s, c in pairs])
-        span = (S[-1]['rel'] - S[0]['rel']) if len(S) > 1 else 0.0
-        r.update({'swept_deg': round(prog, 1), 'window_len_s': round(span, 2), 'angular_rate_deg_s': round(prog / span, 2) if span > 0 else None,
+        # swept angle per run of samples with a target (no step across a target-lost span); with a lost span the minimum
+        # is scaled by the share of the window it had a target
+        cj = dict((id(s), c) for s, c in pairs)
+        seq = [None if (s.get('lost') or cj.get(id(s)) is None) else (s['loc'][0] - cj[id(s)][0], s['loc'][1] - cj[id(s)][1]) for s in S_all]
+        prog = bw_orbit_progress_segments(seq)
+        span = (S_all[-1]['rel'] - S_all[0]['rel']) if len(S_all) > 1 else 0.0
+        span_t = max(0.0, span - lost_s) if lost else span
+        r.update({'swept_deg': round(prog, 1), 'window_len_s': round(span, 2), 'time_with_target_s': round(span_t, 2),
+                  'angular_rate_deg_s': round(prog / span_t, 2) if span_t > 0 else None,
                   'turns_toward': '+Y (clockwise seen from above)' if prog > 0 else '-Y (counter-clockwise seen from above)'})
         dirs = [int(s['dir']) for s in S if s.get('dir') is not None]
         if dirs:
@@ -5111,8 +6763,11 @@ class BwRun(object):
             # +1: the angle round the centre grows as yaw does (C++ doc), the sign bw_orbit_progress gives
             if r['orbit_direction'] != 0 and abs(prog) >= 30.0 and (prog > 0) != (r['orbit_direction'] > 0):
                 warns.append('%s: OrbitDirection %+d but it swept %.0f deg (the other way)' % (tag, r['orbit_direction'], prog))
-        if abs(prog) < min_prog:
-            fails.append('%s: swept %.0f deg around the centre in %.1f s (min %.0f)' % (tag, abs(prog), span, min_prog))
+        min_eff = min_prog * (span_t / span) if (lost and span > 0) else min_prog
+        r['min_progress_deg_used'] = round(min_eff, 1)
+        if abs(prog) < min_eff:
+            fails.append('%s: swept %.0f deg around the centre in %.1f s%s (min %.0f)' % (
+                tag, abs(prog), span_t, ' with a target' if lost else '', min_eff))
         dz = []
         for s in S:
             z = z_ref(s)
@@ -5182,6 +6837,12 @@ class BwRun(object):
                                                           'measure_min_s', 'measure_max_s'))}
         fails, warns, summ = [], [], []
         cover_min = float(O.get('ring_cover_min_deg') or 0.0)
+        p_t0 = self.P.get('t0', W.get('t0', 0.0))
+        w_end = W.get('closed_t', self.now)
+        res['player_deaths'] = self.deaths_in(None, p_t0, self.now)
+        kills = self.burrower_kills()
+        if kills:
+            fails.append(self.burrower_kill_msg(kills))
         for key, st in (W.get('recs') or {}).items():
             cfgv = st['cfg']
             fdz = float(cfgv['follow_dz'])
@@ -5190,7 +6851,7 @@ class BwRun(object):
             tag = 'server %s (player %s)' % (st['name'], st['pid'])
             r, f, w = self.ow_judge(st, 1, [R_exp], float(O['radius_tol_frac']), float(O['min_progress_deg']),
                                     lambda s, fdz=fdz: (s['tgt'][2] + fdz) if s.get('tgt') else None, lambda s: s.get('tgt'),
-                                    float(O['centre_tol_cm']), True, tag)
+                                    float(O['centre_tol_cm']), True, tag, W=W)
             r.update({'expected_speed_cm_s': bw_r(v), 'expected_period_s': bw_r(per, 2), 'follow_height_offset': fdz,
                       'orbit_enabled': cfgv.get('enabled')})
             ring = self.ring_eval(st, W)
@@ -5213,6 +6874,9 @@ class BwRun(object):
                     else:
                         w.append('%s: ring coverage not judged: its %d cuts cover %.0f deg, the tiles under the ring only %.0f (min %.0f)' % (
                             tag, n_cut, ring.get('coverage_deg') or 0.0, ring.get('coverage_available_deg') or 0.0, cover_min))
+            # its player died in this part (not by a Burrower: that is the FAIL above): the circle could not be measured
+            # as asked, so its failures become a WARN carrying them
+            f, w = self.death_demote(st.get('pid'), p_t0, w_end, tag, f, w, r)
             res['recs'][tag] = r
             fails += f
             warns += w
@@ -5223,7 +6887,9 @@ class BwRun(object):
                             dr.get('spread'), r.get('settle_after_capture_s'), r.get('swept_deg'), r.get('window_len_s'), r.get('dz_mean_abs'),
                             n_cut, ring.get('coverage_deg'), ring.get('coverage_available_deg'), ring.get('n_standing'),
                             (', client in band %s' % r['client']['in_band_frac']) if r.get('client') else '',
-                            (', server mesh refreshes bones in %s of it' % r['tick_option']['refresh_bones_frac']) if r.get('tick_option') else ''))
+                            (', server mesh refreshes bones in %s of it (default kept far from live bridges %s of %s samples, refresh near one %s of %s)' % (
+                                r['tick_option']['refresh_bones_frac'], r['tick_option'].get('far_default_frac'), r['tick_option'].get('far_samples'),
+                                r['tick_option'].get('near_refresh_frac'), r['tick_option'].get('near_samples'))) if r.get('tick_option') else ''))
         if not (W.get('recs')):
             fails.append('no server Burrower sampled in the orbit phase')
         self.orbit_status('p_orbit_player', fails, warns, summ, res, 'no OrbitMode / OrbitCentre on the Burrower' if self.orbit_old() else None, 'p')
@@ -5238,15 +6904,28 @@ class BwRun(object):
         res = {'recs': {}, 'leave_speed': O.get('leave_speed'), 'leave_s': O.get('leave_s'),
                'thresholds': dict((k, O.get(k)) for k in ('leave_max_s', 'chase_cos_min', 'chase_speed_frac'))}
         fails, warns, summ = [], [], []
+        p_t0 = self.P.get('t0', W.get('t0', 0.0))
         for key, st in (W.get('recs') or {}).items():
-            S = st['win']
+            S_all = st['win']
+            # target-lost samples (OrbitRadius 0) are in no metric (lost_step); the spans are reported
+            S = [s for s in S_all if not s.get('lost')]
             tag = 'server %s (player %s)' % (st['name'], st['pid'])
+            lost = self.lost_report(st, W)
+            if lost:
+                warns.append('%s: target lost while its player left (%s): judged on the %d samples with a target' % (
+                    tag, '; '.join('from %.1f s for %.1f s, %s' % (x['start'], x['duration_s'] or 0.0, x.get('why') or 'no death on record')
+                                   for x in lost[:3]), len(S)))
             if len(S) < 3:
-                fails.append('%s: %d samples while its player left' % (tag, len(S)))
+                if len(S_all) >= 3:
+                    warns.append('%s: %d samples with a target while its player left: not judged' % (tag, len(S)))
+                    res['recs'][tag] = {'pid': st['pid'], 'target_lost': lost, 'samples': len(S_all), 'samples_with_target': len(S)}
+                else:
+                    fails.append('%s: %d samples while its player left' % (tag, len(S)))
                 continue
             fs = float(st['cfg']['follow_speed'])
             pw = prevw.get(key)
-            was = pw['win'][-1]['mode'] if pw and pw.get('win') else None
+            pws = [s for s in (pw or {}).get('win') or [] if not s.get('lost')]
+            was = pws[-1]['mode'] if pws else None
             have_mode = any(s['mode'] is not None for s in S)
             exit_s = next((s['rel'] for s in S if s['mode'] is not None and int(s['mode']) == 0), None) if have_mode else None
             t_from = exit_s if exit_s is not None else (1.0 if not have_mode else None)
@@ -5268,7 +6947,9 @@ class BwRun(object):
                  'dist_to_player_at_exit_cm': bw_r(bw_len(bw_sub(ex['tgt'], ex['loc']))) if ex and ex['tgt'] else None,
                  'chase_samples': len(chase), 'chase_cos_mean': bw_r(bw_mean(cos), 3), 'chase_speed_mean': bw_r(bw_mean(spd)),
                  'follow_speed': fs, 'player_speed_max': bw_r(max(tsp)) if tsp else None, 'modes_after_exit_not_0_at': reent,
-                 'series_cols': ['t', 'mode', 'dist_h_to_centre', 'z_minus_target_z', 'OrbitRadius'], 'series': st['series'][:40]}
+                 'samples': len(S_all), 'samples_with_target': len(S), 'target_lost': lost,
+                 'series_cols': ['t', 'mode', 'dist_h_to_centre', 'z_minus_target_z', 'OrbitRadius', 'tick_option', 'target_lost'],
+                 'series': st['series'][:40]}
             res['recs'][tag] = r
             f = []
             if have_mode and was is not None and int(was) != 1 and (S[0]['mode'] is None or int(S[0]['mode']) != 1):
@@ -5287,12 +6968,363 @@ class BwRun(object):
                     f.append('%s: chases at %.0f cm/s, min %.0f' % (tag, bw_mean(spd), float(O['chase_speed_frac']) * fs))
             if tsp and max(tsp) < 0.5 * float(O['leave_speed']):
                 warns.append('%s: its player flew only %.0f cm/s (leave_speed %.0f): not really leaving' % (tag, max(tsp), float(O['leave_speed'])))
+            # its player died since the player part began (a respawned player starts from elsewhere): not judged
+            f, warns_d = self.death_demote(st.get('pid'), p_t0, self.now, tag, f, [], r)
+            warns += warns_d
             fails += f
             summ.append('%s: mode %s -> 0 after %s s (dist %s cm), chase cos %s, %s cm/s (player %s cm/s)' % (
                 tag, was, r['mode_0_after_s'], r['dist_to_player_at_exit_cm'], r['chase_cos_mean'], r['chase_speed_mean'], r['player_speed_max']))
         if not W.get('recs'):
             fails.append('no server Burrower sampled while the players left')
         self.orbit_status('r_orbit_leave', fails, warns, summ, res, 'no OrbitMode on the Burrower' if self.orbit_old() else None, 'r')
+
+    # ---- u (2026-11-29c: the circling Burrower's server pose)
+    # While it circles, the C++ refreshes the server mesh's bones itself about 10 times a second (once they haven't
+    # moved for 0.1 s) without touching the tick option, so its physics asset hit bodies (the turrets' Visibility traces,
+    # projectile overlaps, splash) follow the bent body. That only shows on a server copy nobody renders: a listen host
+    # that sees it refreshes the bones every frame anyway (AlwaysTickPose), and then the counter stands. Hence the
+    # Burrower circling the CLIENT player, and only its samples where the server mesh was not rendered and read its class
+    # default ALWAYS_TICK_POSE count.
+
+    def u_client_pid(self):
+        """The client player's pid: the PlayerState of the client world's local controller; else (not replicated yet) the
+        one player whose pawn the server world's local controller does not drive."""
+        if self.U.get('client_pid') is not None:
+            return self.U['client_pid']
+        pid = None
+        try:
+            pc = bw_local_pc(self.cw) if self.cw is not None else None
+            ps = bw_get(pc, 'player_state') if pc is not None else None
+            if ps is not None:
+                pid = int(bw_get(ps, 'player_id', 'PlayerId'))
+        except Exception:
+            pid = None
+        how = 'the client world\'s local controller'
+        if pid is None:
+            host = bw_local_pc(self.sw)
+            hp = bw_pid_of_pawn(host.get_controlled_pawn()) if host is not None else None
+            others = [p for p in self.players if p != hp]
+            pid = others[0] if (hp is not None and len(others) == 1) else None
+            how = 'not the listen host\'s pawn'
+        if pid is not None:
+            self.U['client_pid'] = pid
+            self.U['client_pid_from'] = how
+        return pid
+
+    def u_names(self, b):
+        """BW_CIRCLE_POSE key -> the property name this build has (False: missing), resolved once on a server Burrower."""
+        N = self.U.get('names')
+        if N is None:
+            N = self.U['names'] = dict((k, next((n for n in cands if bw_get(b, n) is not None), False)) for k, cands in BW_CIRCLE_POSE.items())
+            miss = sorted(BW_CIRCLE_POSE[k][0] for k, v in N.items() if not v)
+            self.line('INFO' if not miss else 'WARN', 'u_circle_pose: counters %s%s' % (
+                dict((k, v) for k, v in N.items() if v), (' MISSING %s (old build?): u will be WARN "u not exercised"' % miss) if miss else ''))
+        return N
+
+    def u_body(self, rec):
+        """Rest-pose horizontal lengths for u's straight-body prediction (once per Burrower, at the mesh's scale): head
+        bone -> tail bone, and head bone -> the far end of the tail's PA capsule (bones.capsules: core along component
+        -X, then its radius)."""
+        x = rec.get('u_body')
+        if x is not None:
+            return x
+        O = self.O
+        head, tail = O.get('u_head_bone') or 'J0_Head', O.get('u_tail_bone') or 'J4_Tail'
+        rest = rec.get('rest') or {}
+        sc = 1.0
+        try:
+            sc = max(abs(v) for v in bw_vec(rec['mesh'].get_world_transform().scale3d))
+        except Exception:
+            pass
+        hp = tuple(rest[head][0]) if rest.get(head) else BW_REST_BODY[0]
+        tp = tuple(rest[tail][0]) if rest.get(tail) else BW_REST_BODY[-1]
+        cap = (self.B.get('capsules') or {}).get(tail)
+        tip = (float(cap[0]) - 0.5 * float(cap[4]) - float(cap[3]), float(cap[1]), float(cap[2])) if cap else tp
+        x = rec['u_body'] = {'head_to_tail_bone_cm': round(bw_dist_h(hp, tp) * sc, 1), 'head_to_tail_tip_cm': round(bw_dist_h(hp, tip) * sc, 1),
+                             'mesh_scale': round(sc, 3), 'from': 'the mesh reference pose' if rest.get(head) and rest.get(tail) else 'BW_REST_BODY'}
+        return x
+
+    def u_step(self):
+        """u, every frame of p's 'orbit' phase: for the server Burrower circling the client player, while its p window
+        measures (settled, not done) and it circles (OrbitMode 1 with a radius): every orbit.dt its circle_pose_refresh_*
+        counters, tick option and rendered flag; every u_j4_dt its tail (u_tail_sample)."""
+        W = self.ow
+        if W is None or W.get('label') != 'player' or W.get('closed') or self.cw is None:
+            return
+        O = self.O
+        U = self.U
+        pid = self.u_client_pid()
+        if pid is None:
+            return
+        cnt_due = self.due('u_cnt', float(O.get('dt') or 0.1))
+        j4_due = self.due('u_j4', float(O.get('u_j4_dt') or 0.5))
+        if not (cnt_due or j4_due):
+            return
+        head, tail = O.get('u_head_bone') or 'J0_Head', O.get('u_tail_bone') or 'J4_Tail'
+        for key, st in list(W['recs'].items()):
+            if st.get('pid') != pid or st.get('ws') is None or st.get('done'):
+                continue
+            rec = self.burrowers['server'].get(key)
+            if rec is None or rec.get('gone') or not bw_valid(rec.get('actor')) or rec.get('mesh') is None:
+                continue
+            b = rec['actor']
+            UR = U.setdefault('recs', {}).get(key)
+            if UR is None:
+                UR = U['recs'][key] = {'name': rec['name'], 'pid': pid, 'cnt': [], 'j4': [], 'class_default': rec.get('tick_option_before'),
+                                       'tick_forced': rec.get('tick_forced'), 'skipped_no_circle': 0, 'body': self.u_body(rec),
+                                       'missing_bones': [n for n in (head, tail) if n not in (rec.get('bones') or [])]}
+            N = self.u_names(b)
+            mode, R, c = self.oprop(b, 'mode'), self.oprop(b, 'radius'), self.oprop(b, 'centre')
+            if not R or R <= 0.0 or c is None or (mode is not None and int(mode) != 1):
+                UR['skipped_no_circle'] += 1    # no target / not circling him: in no metric (as p's target-lost samples)
+                continue
+            tick, rendered = self.tick_state(rec)
+            counted = (UR['class_default'] == BW_TICK_POSE and tick == BW_TICK_POSE and rendered is False and not rec.get('tick_forced'))
+            rel = self.now - W['t0']
+            if cnt_due and len(UR['cnt']) < 3000:
+                row = {'t': self.now, 'rel': round(rel, 2), 'tick': tick, 'rendered': rendered, 'q': counted}
+                for k in BW_CIRCLE_POSE:
+                    v = bw_get(b, N[k]) if N.get(k) else None
+                    row[k] = int(v) if isinstance(v, (int, float)) else None
+                UR['cnt'].append(row)
+            if j4_due and len(UR['j4']) < 400:
+                UR['j4'].append(self.u_tail_sample(rec, pid, c, R, tick, rendered, counted, rel, head, tail))
+
+    def u_tail_sample(self, rec, pid, c, R, tick, rendered, counted, rel, head, tail):
+        """One tail sample of u: the server tail bone and its PA capsule centre (land_body_spheres: the capsule from the
+        reference pose, moved with the bone) against OrbitCentre, the head bone's distance (for the straight-body
+        prediction), the client copy's tail bone (the copy whose TargetPlayer is the same player; its bones are refreshed
+        every frame: force_refresh_bones) and the hit probe through the capsule centre (u_probe)."""
+        out = {'t': round(self.now, 2), 'rel': round(rel, 2), 'q': counted, 'tick': tick, 'rendered': rendered, 'R': round(float(R), 1), 'c': bw_r(c)}
+        j4 = self.bone_world(rec, tail)
+        j0 = self.bone_world(rec, head)
+        spheres = {}
+        try:
+            spheres, _bones = self.land_body_spheres(rec)
+        except Exception:
+            self.diag_err('u_spheres')
+        cap = (spheres.get(tail) or [None, None, None])[1]
+        out.update({'j4': bw_r(j4), 'd_cm': bw_r(bw_dist_h(j4, c)) if j4 else None, 'head_d_cm': bw_r(bw_dist_h(j0, c)) if j0 else None,
+                    'cap_c': bw_r(cap[0]) if cap else None, 'cap_d_cm': bw_r(bw_dist_h(cap[0], c)) if cap else None})
+        for crec in self.alive_burrowers('client'):
+            try:
+                if crec.get('mesh') is None or self.target_pid(crec['actor']) != pid:
+                    continue
+                cj = self.bone_world(crec, tail)
+                if cj is not None and j4 is not None:
+                    out['client_j4'] = bw_r(cj)
+                    out['sc_cm'] = round(bw_len(bw_sub(cj, j4)), 1)
+                break
+            except Exception:
+                continue
+        if cap:
+            out['probe'] = self.u_probe(rec, cap[0], cap[1])
+        if j4 is not None:
+            # the same trace through the bone pivot itself: information only (it grazes the capsule's front cap)
+            out['probe_bone'] = self.u_probe(rec, j4, cap[1] if cap else 85.0)
+        return out
+
+    def u_probe(self, rec, p, radius):
+        """u's hit-body probe: a line trace in the SERVER world on Visibility (the channel AAirshipTurret::TraceShotLine
+        shoots on) from u_probe_up_cm above the tail's PA capsule centre p straight down to its bottom + 50 cm, the
+        players' pawns ignored. 'ok' = it hit this Burrower's mesh first (its physics asset body is where the bones say).
+        Through the capsule centre, not the bone: J4_Tail's pivot sits at the capsule's front cap (rest x -560 vs the
+        capsule -1015..-555), where a vertical line only grazes it."""
+        up = float(self.O.get('u_probe_up_cm') or 300.0)
+        a = (p[0], p[1], p[2] + up)
+        z = (p[0], p[1], p[2] - float(radius) - 50.0)
+        ignore = [x for x in self.players_in(self.sw).values() if x is not None]
+        # The other Burrowers too: two players hovering close put two circles over each other, and a vertical line
+        # through this tail then often meets the other Burrower's body first (78598a7 run: 7 of 13 probes)
+        try:
+            ignore += [b for b in unreal.GameplayStatics.get_all_actors_of_class(self.sw, self.bcls) if b is not None and b != rec['actor']]
+        except Exception:
+            self.diag_err('u_probe_ignore')
+        chan = getattr(unreal.TraceTypeQuery, 'ECC_VISIBILITY', None)
+        if chan is None:
+            chan = unreal.TraceTypeQuery.TRACE_TYPE_QUERY1
+        try:
+            res = unreal.SystemLibrary.line_trace_single(self.sw, bw_uvec(a), bw_uvec(z), chan, False, ignore, unreal.DrawDebugTrace.NONE, True)
+            ok, imp, act, comp, bone = bw_hit_info(res)
+        except Exception:
+            self.diag_err('u_probe')
+            return {'hit': None}
+        mine = bool(ok) and act is not None and act == rec['actor'] and comp is not None and comp == rec['mesh']
+        return {'hit': bool(ok), 'ok': mine, 'actor': act.get_name() if act is not None else None,
+                'comp': comp.get_name() if comp is not None else None, 'bone': bone, 'at': bw_r(imp)}
+
+    def u_judge(self, UR, tag, miss):
+        """One Burrower of u. Returns (data, fails of (a), fails of (b) + (c), warns, not-exercised reasons)."""
+        O = self.O
+        C, J = UR['cnt'], UR['j4']
+        r = {'pid': UR['pid'], 'class_default': UR['class_default'], 'tick_forced': UR['tick_forced'], 'counter_samples': len(C),
+             'tail_samples': len(J), 'skipped_not_circling': UR['skipped_no_circle'], 'missing_bones': UR['missing_bones'], 'body': UR['body']}
+        fa, fbc, w, ne = [], [], [], []
+        if C:
+            r.update({'rendered_frac': round(sum(1 for x in C if x['rendered']) / float(len(C)), 3),
+                      'ticks_seen': sorted(set(str(x['tick']) for x in C)), 'counted_frac': round(sum(1 for x in C if x['q']) / float(len(C)), 3)})
+        if UR['tick_forced']:
+            ne.append('the harness forced the server tick option (orbit.server_default_tick off)')
+        elif UR['class_default'] != BW_TICK_POSE:
+            ne.append('the mesh class default is %s, not %s (the bones refresh anyway)' % (UR['class_default'], BW_TICK_POSE))
+        # (a) the counters over the counted intervals (both ends not rendered, at ALWAYS_TICK_POSE; 0.1 s apart, so a
+        # render in between shows at the later end: was_recently_rendered looks 0.2 s back)
+        pairs = [(a, b) for a, b in zip(C, C[1:]) if 0.0 < b['t'] - a['t'] <= 0.35]
+        qp = [(a, b) for a, b in pairs if a['q'] and b['q']]
+        op = [(a, b) for a, b in pairs if not (a['q'] and b['q'])]
+        counted_s = sum(b['t'] - a['t'] for a, b in qp)
+        other_s = sum(b['t'] - a['t'] for a, b in op)
+        r['counted_s'] = round(counted_s, 2)
+
+        def grow(k, ps):
+            return sum(b[k] - a[k] for a, b in ps if a.get(k) is not None and b.get(k) is not None)
+        rmin, rmax = float(O.get('u_rate_min') or 7.0), float(O.get('u_rate_max') or 13.0)
+        if miss:
+            ne.append('ABurrowerCharacter has no %s (old build?)' % miss)
+        elif counted_s < float(O.get('u_min_counted_s') or 3.0):
+            ne.append('only %.1f s of the window counted (server mesh rendered in %.0f %% of the samples, tick options %s): its bones '
+                      'refreshed anyway' % (counted_s, 100.0 * (r.get('rendered_frac') or 0.0), r.get('ticks_seen')))
+        if C and not miss:
+            dn, dr, ds = grow('count', qp), grow('retry', qp), grow('stale', pairs)
+            first = next((x for x in C if x.get('stale') is not None), {})
+            last = next((x for x in reversed(C) if x.get('stale') is not None), {})
+            rate = dn / counted_s if counted_s > 0.0 else None
+            r['a'] = {'refreshes_counted': dn, 'rate_per_s': bw_r(rate, 2), 'want_per_s': [rmin, rmax], 'retries_counted': dr,
+                      'retry_frac': round(dr / float(dn), 3) if dn > 0 else None,
+                      'rate_while_rendered_or_switched_per_s': round(grow('count', op) / other_s, 2) if other_s > 0.5 else None,
+                      'stale_growth': ds, 'stale_at_start': first.get('stale'), 'stale_at_end': last.get('stale'),
+                      'count_at_start': first.get('count'), 'count_at_end': last.get('count')}
+            if rate is not None and counted_s >= float(O.get('u_min_counted_s') or 3.0) and not (rmin <= rate <= rmax):
+                fa.append('%s: circle_pose_refresh_count grew %.1f per game second over the %.1f s the server mesh was not rendered at %s '
+                          '(want %.0f..%.0f)' % (tag, rate, counted_s, BW_TICK_POSE, rmin, rmax))
+            if ds > 0:
+                fa.append('%s: circle_pose_refresh_stale_count grew by %d in the window (the bone revision did not move after two '
+                          'RefreshBoneTransforms)' % (tag, ds))
+            elif (first.get('stale') or 0) > 0:
+                w.append('%s: circle_pose_refresh_stale_count was %s before the window (did not grow in it)' % (tag, first.get('stale')))
+        # (b) the tail, (c) the probe: the counted tail samples
+        Jq = [x for x in J if x['q']]
+        r['tail_samples_counted'] = len(Jq)
+        body = UR['body'] or {}
+        band = float(O.get('u_tail_band_cm') or 400.0)
+        off = [x['d_cm'] - x['R'] for x in Jq if x.get('d_cm') is not None]
+        cap_off = [x['cap_d_cm'] - x['R'] for x in Jq if x.get('cap_d_cm') is not None]
+        hd = [(x['head_d_cm'], x['R']) for x in Jq if x.get('head_d_cm') is not None]
+        pb = [math.hypot(h, float(body.get('head_to_tail_bone_cm') or 0.0)) - R for h, R in hd]
+        pt = [math.hypot(h, float(body.get('head_to_tail_tip_cm') or 0.0)) - R for h, R in hd]
+        sc = [x['sc_cm'] for x in Jq if x.get('sc_cm') is not None]
+        out = [v for v in off if abs(v) > band]
+        r['b'] = {'band_cm': band, 'tail_bone_minus_R_cm': {'median': bw_r(bw_median(off)), 'min': bw_r(min(off)) if off else None,
+                                                            'max': bw_r(max(off)) if off else None, 'outside': len(out), 'n': len(off)},
+                  'tail_capsule_minus_R_cm_median': bw_r(bw_median(cap_off)),
+                  'straight_body_prediction': {'tail_bone_minus_R_cm_median': bw_r(bw_median(pb)), 'tail_tip_minus_R_cm_median': bw_r(bw_median(pt)),
+                                               'how': 'a straight body tangent to the circle at the head bone: hypot(head distance, rest length) - R'},
+                  'server_vs_client_tail_cm': {'n': len(sc), 'median': bw_r(bw_median(sc)), 'p95': bw_r(bw_quantile(sc, 0.95)),
+                                               'max': bw_r(max(sc)) if sc else None,
+                                               'want': [O.get('u_sc_median_cm'), O.get('u_sc_p95_cm')]}}
+        pr = [x['probe'] for x in Jq if x.get('probe') and x['probe'].get('hit') is not None]
+        okn = sum(1 for p in pr if p.get('ok'))
+        pbn = [x['probe_bone'] for x in Jq if x.get('probe_bone') and x['probe_bone'].get('hit') is not None]
+        r['c'] = {'probes': len(pr), 'hit_its_mesh': okn, 'frac': round(okn / float(len(pr)), 3) if pr else None,
+                  'through_bone_pivot_frac': round(sum(1 for p in pbn if p.get('ok')) / float(len(pbn)), 3) if pbn else None,
+                  'want_frac': O.get('u_probe_hit_frac_min'), 'bodies_hit': sorted(set(p.get('bone') for p in pr if p.get('ok') and p.get('bone'))),
+                  'no_hit': sum(1 for p in pr if not p.get('hit')),
+                  'other_hits': [dict((k, p.get(k)) for k in ('actor', 'comp', 'bone', 'at')) for p in pr if p.get('hit') and not p.get('ok')][:5]}
+        r['series_cols'] = ['t_window', 'counted', 'tick', 'rendered', 'tail_minus_R_cm', 'server_vs_client_cm', 'probe_on_mesh']
+        r['series'] = [[x['rel'], 1 if x['q'] else 0, x.get('tick'), x.get('rendered'), bw_r(x['d_cm'] - x['R']) if x.get('d_cm') is not None else None,
+                        x.get('sc_cm'), (x.get('probe') or {}).get('ok')] for x in J[:120]]
+        if len(Jq) < int(O.get('u_min_j4_samples') or 4):
+            if not ne:
+                ne.append('%d counted tail samples (min %d)' % (len(Jq), int(O.get('u_min_j4_samples') or 4)))
+            return r, fa, fbc, w, ne
+        if UR['missing_bones']:
+            w.append('%s: bones missing on the mesh %s: tail not judged' % (tag, UR['missing_bones']))
+        elif off and pb and bw_median(off) >= bw_median(pb):
+            # The visible body's own tail is not on the circle (the trail and the swim wave put it +80..+420 cm out on
+            # the client too, 67ba819 run), so R -+ band is information; the bend is judged against the straight pose
+            # here and against the client copy below
+            fbc.append('%s: the server tail bone is no closer to the circle than a straight body (median %+.0f cm off R, straight %+.0f, '
+                       'its tail tip %+.0f): its hit bodies do not follow the bend' % (tag, bw_median(off), bw_median(pb), bw_median(pt) or 0.0))
+        elif off and len(out) / float(len(off)) > float(O.get('u_tail_outlier_frac') or 0.0):
+            w.append('%s: the server tail bone %.0f..%.0f cm off R (median %+.0f; %d of %d counted samples beyond -+%.0f cm; a straight body '
+                     '%+.0f, its tail tip %+.0f): not judged, the client copy is the reference' % (
+                         tag, min(off), max(off), bw_median(off), len(out), len(off), band, bw_median(pb) or 0.0, bw_median(pt) or 0.0))
+        if sc:
+            mmed, mp95 = float(O.get('u_sc_median_cm') or 300.0), float(O.get('u_sc_p95_cm') or 600.0)
+            if bw_median(sc) > mmed or bw_quantile(sc, 0.95) > mp95:
+                fbc.append('%s: server vs client tail bone %.0f cm median / %.0f p95 (max %.0f / %.0f)' % (
+                    tag, bw_median(sc), bw_quantile(sc, 0.95), mmed, mp95))
+        else:
+            w.append('%s: no client copy tail samples: server vs client not judged' % tag)
+        if pr:
+            fmin = float(O.get('u_probe_hit_frac_min') or 0.8)
+            if okn / float(len(pr)) < fmin:
+                fbc.append('%s: the Visibility probe down through the tail capsule hit its mesh in %d of %d samples (min %.0f %%; no hit %d, '
+                           'other %s)' % (tag, okn, len(pr), 100.0 * fmin, r['c']['no_hit'], r['c']['other_hits'][:2]))
+        else:
+            w.append('%s: no hit probe ran (the tail capsule was not readable)' % tag)
+        return r, fa, fbc, w, ne
+
+    def eval_circle_pose(self):
+        """u (MP; README "Circle pose and ship spawn"): the server copy of the Burrower circling the client player over p's
+        measured window, counted only while its server mesh was not rendered and read its class default ALWAYS_TICK_POSE:
+        (a) circle_pose_refresh_count grows u_rate_min..u_rate_max per game second, circle_pose_refresh_stale_count never
+        grows (the retry share reported); (b) the tail bone within R -+ u_tail_band_cm of OrbitCentre (the straight-body
+        prediction reported) and within u_sc_median_cm / u_sc_p95_cm (median / p95) of the client copy's; (c) the
+        Visibility probe hits its mesh in >= u_probe_hit_frac_min. Counters missing (old build), the class default
+        another option, too little counted time: WARN 'u not exercised' with the would-be verdict."""
+        O = self.O
+        U = self.U or {}
+        W = self.P.get('window') or {}
+        pid = U.get('client_pid')
+        N = U.get('names') or {}
+        miss = [BW_CIRCLE_POSE[k][0] for k in BW_CIRCLE_POSE if not N.get(k)] if N else []
+        res = {'client_pid': pid, 'client_pid_from': U.get('client_pid_from'), 'counter_props': N, 'recs': {},
+               'thresholds': dict((k, O.get(k)) for k in ('u_rate_min', 'u_rate_max', 'u_tail_band_cm', 'u_tail_outlier_frac', 'u_sc_median_cm',
+                                                          'u_sc_p95_cm', 'u_probe_up_cm', 'u_probe_hit_frac_min', 'u_min_counted_s',
+                                                          'u_min_j4_samples', 'u_j4_dt', 'dt'))}
+        recs = U.get('recs') or {}
+        if not recs:
+            why = ('no client world' if self.cw is None else 'the client player is unknown' if pid is None else
+                   'no server Burrower circled the client player (player %s) while p\'s window measured' % pid)
+            self.check('u_circle_pose', 'WARN', 'u not exercised: %s' % why, res)
+            return
+        fails, warns, summ, nes = [], [], [], []
+        p_t0 = self.P.get('t0', W.get('t0', 0.0))
+        w_end = W.get('closed_t', self.now)
+        for key, UR in recs.items():
+            tag = 'server %s (player %s)' % (UR['name'], UR['pid'])
+            r, fa, fbc, w, ne = self.u_judge(UR, tag, miss)
+            if ne:
+                # not exercised: the would-be verdict rides along (a WARN, never a FAIL)
+                nes.append('%s: %s%s' % (tag, '; '.join(ne), ('; would fail: ' + '; '.join(fa + fbc)) if (fa or fbc) else ''))
+                f = []
+            else:
+                f = fa + fbc
+            # the client player died in p (not by a Burrower: p carries that FAIL): not judged as asked
+            f, w = self.death_demote(UR['pid'], p_t0, w_end, tag, f, w, r)
+            res['recs'][tag] = r
+            fails += f
+            warns += w
+            a, b, c = r.get('a') or {}, r.get('b') or {}, r.get('c') or {}
+            sv = b.get('server_vs_client_tail_cm') or {}
+            summ.append('%s: %s over %s s counted (rendered %s of the window), tail bone %s cm off R '
+                        '(median; a straight body %s, its tip %s), server vs client tail %s / %s cm (median / p95), probe on its mesh %s of %s' % (
+                            tag, ('%s refreshes/s (retry %s, stale +%s)' % (a.get('rate_per_s'), a.get('retry_frac'), a.get('stale_growth'))) if a else 'no counters',
+                            r.get('counted_s'), r.get('rendered_frac'),
+                            (b.get('tail_bone_minus_R_cm') or {}).get('median'),
+                            (b.get('straight_body_prediction') or {}).get('tail_bone_minus_R_cm_median'),
+                            (b.get('straight_body_prediction') or {}).get('tail_tip_minus_R_cm_median'), sv.get('median'), sv.get('p95'),
+                            c.get('hit_its_mesh'), c.get('probes')))
+        txt = '; '.join(summ)
+        if fails:
+            self.check('u_circle_pose', 'FAIL', '; '.join(fails) + ' | ' + txt, res)
+        elif nes:
+            self.check('u_circle_pose', 'WARN', 'u not exercised: ' + ' | '.join(nes) + (' | ' + '; '.join(warns) if warns else '') + ' | ' + txt, res)
+        elif warns:
+            self.check('u_circle_pose', 'WARN', '; '.join(warns) + ' | ' + txt, res)
+        else:
+            self.check('u_circle_pose', 'PASS', txt, res)
 
     # ---- q (the airship)
 
@@ -5348,6 +7380,107 @@ class BwRun(object):
             self.err('rider_state')
         return out
 
+    def ship_tele(self, ship):
+        """AAirshipPawn::GetFlightTelemetry (server values on the server): the shaped controls the flight used this frame,
+        the Galleon order, pilot, speeds, ground clearance, pilot health. None without it (older build)."""
+        t = bw_call(ship, 'get_flight_telemetry')
+        if t is None:
+            return None
+        out = {}
+        for k in ('throttle', 'throttle_order', 'steer', 'lift', 'forward_speed_ms', 'speed_ms', 'ground_clearance_m',
+                  'hold_altitude_m', 'pilot_health', 'health', 'has_pilot', 'is_dead', 'braking'):
+            v = bw_get(t, k)
+            if isinstance(v, bool) or v is None:
+                out[k] = v
+            else:
+                try:
+                    out[k] = round(float(v), 3)
+                except Exception:
+                    out[k] = str(v)
+        return out
+
+    def ship_window_par(self, settle_s, settle_max_s, measure_s, capture_timeout_s, speed_ms):
+        """par of a q circle window (pilot, a drive, the rider): settle_pars, the measure length and the capture timeout,
+        and with orbit.ship_steady the steady rule par['steady'] (bw_steady_gate, bw_speed_steady): the case's speed
+        speed_ms (parked: 0) within max(ship_steady_speed_frac x it, ship_steady_speed_abs_ms), the height and d / R
+        tolerances, and its cap ship_steady_max_s after the capture, which replaces a shorter settle_max_s (the window
+        keeps its length; the phase waits longer: ship_phase_max_s, drive_max_s)."""
+        O = self.O
+
+        def g(k, d):
+            v = O.get(k)
+            return float(v) if v is not None else float(d)
+        par = self.settle_pars(settle_s, settle_max_s)
+        par.update({'min_s': float(measure_s), 'max_s': float(measure_s), 'full_deg': 1e9, 'capture_timeout_s': float(capture_timeout_s)})
+        if O.get('ship_steady'):
+            want = max(0.0, float(speed_ms or 0.0))
+            mx = max(float(par['settle_max_s']), g('ship_steady_max_s', 20.0))
+            par['settle_max_s'] = mx
+            tol = max(g('ship_steady_speed_frac', 0.10) * want, g('ship_steady_speed_abs_ms', 1.0))
+            if not speed_ms and O.get('ship_steady_parked_any_speed'):
+                want = None  # a parked case on a ship that moves on its own (the match's team ship): any speed, held
+            par['steady'] = {'speed_ms': want, 'speed_tol_ms': tol,
+                             'rate_ms_s': g('ship_steady_rate_ms_s', 0.5), 'lookback_s': g('ship_steady_lookback_s', 1.5),
+                             'base_s': g('ship_speed_base_s', 0.5), 'z_tol_cm': g('ship_settle_z_tol_cm', g('z_tol_mean_cm', 150.0)),
+                             'z_hold_s': g('ship_settle_z_hold_s', 1.5), 'band_frac': g('ship_settle_band_frac', g('settle_band_frac', 0.15)),
+                             'hold_s': float(par['settle_hold_s']), 'settle_s': float(par['settle_s']), 'max_s': mx,
+                             'transient_dr': g('ship_transient_dr', 0.10)}
+        return par
+
+    def ship_steady_step(self, W, SP, geom, rel):
+        """q's steady rule, once per window sample: the hull bounds centre's horizontal speed (bw_speed_h over
+        SP base_s) -> W['ship_v'] (m/s), steady or not (bw_speed_steady over SP lookback_s) -> W['ship_ok'] /
+        W['ship_why'], and since when (window seconds) -> W['steady_since'] (None while not)."""
+        H = W.setdefault('ship_hist', [])
+        VH = W.setdefault('v_hist', [])
+        v = None
+        if geom is not None:
+            H.append((self.now, geom['c']))
+            while len(H) > 2 and self.now - H[1][0] >= SP['base_s'] + 0.5:
+                H.pop(0)
+            v = bw_speed_h(H, SP['base_s'])
+        VH.append((rel, v))
+        while len(VH) > 2 and rel - VH[1][0] >= SP['lookback_s'] + 0.5:
+            VH.pop(0)
+        ok, why = bw_speed_steady(VH, SP['speed_ms'], SP['speed_tol_ms'], SP['rate_ms_s'], SP['lookback_s'])
+        W['ship_v'], W['ship_ok'], W['ship_why'] = v, ok, why
+        if ok:
+            if W.get('steady_since') is None:
+                W['steady_since'] = rel
+        else:
+            W['steady_since'] = None
+
+    def tele_summary(self, S):
+        """Telemetry over a window's samples: medians of the controls the flight used and of the speed, the pilot share,
+        the lowest ground clearance and pilot health."""
+        T = [s['tele'] for s in S if s.get('tele')]
+        if not T:
+            return None
+
+        def med(k):
+            return bw_r(bw_median([x.get(k) for x in T if isinstance(x.get(k), (int, float)) and not isinstance(x.get(k), bool)]), 3)
+        gc = [x.get('ground_clearance_m') for x in T if isinstance(x.get('ground_clearance_m'), (int, float)) and x.get('ground_clearance_m') >= 0.0]
+        ph = [x.get('pilot_health') for x in T if isinstance(x.get('pilot_health'), (int, float)) and x.get('pilot_health') >= 0.0]
+        return {'samples': len(T), 'throttle_used_median': med('throttle'), 'throttle_order_median': med('throttle_order'),
+                'forward_speed_ms_median': med('forward_speed_ms'), 'speed_ms_median': med('speed_ms'),
+                'has_pilot_frac': round(sum(1 for x in T if x.get('has_pilot')) / float(len(T)), 3),
+                'ground_clearance_m_min': bw_r(min(gc), 2) if gc else None, 'pilot_health_min': bw_r(min(ph), 1) if ph else None,
+                'braking_frac': round(sum(1 for x in T if x.get('braking')) / float(len(T)), 3)}
+
+    @staticmethod
+    def tele_diagnosis(ts, want_ms):
+        """Why a driven ship stayed slow, from tele_summary: no pilot, the input not used (shaped throttle ~0), or the
+        flight used the throttle but the hull did not move (blocked: ground clearance)."""
+        if not ts:
+            return 'no flight telemetry'
+        if (ts.get('has_pilot_frac') or 0.0) < 0.5:
+            return 'no pilot at the helm in %.0f %% of it' % (100.0 * (1.0 - (ts.get('has_pilot_frac') or 0.0)))
+        thr = ts.get('throttle_used_median')
+        if thr is not None and abs(thr) < 0.05:
+            return 'the flight used throttle %.2f (order %s): DebugSetInput did not reach the controls' % (thr, ts.get('throttle_order_median'))
+        return 'the flight used throttle %s (order %s) but the hull did not move: blocked? (ground clearance min %s m, pilot health min %s)' % (
+            thr, ts.get('throttle_order_median'), ts.get('ground_clearance_m_min'), ts.get('pilot_health_min'))
+
     def board_pc(self):
         """The player controller Aura.Airship.Board <i> uses: UGameplayStatics::GetPlayerController walks the same
         player controller iterator."""
@@ -5355,6 +7488,124 @@ class BwRun(object):
             return unreal.GameplayStatics.get_player_controller(self.sw, int(self.O.get('ship_board_index') or 0))
         except Exception:
             return None
+
+    def ship_clear_place(self, ship):
+        """A spawned ship's hull world box (+ ship_clear_pad_cm) against WorldStatic / WorldDynamic actors
+        (SystemLibrary.box_overlap_actors; the ship, what is attached to it, the players' pawns and characters and the
+        Burrowers ignored), raised by ship_clear_step_cm until nothing overlaps (at most ship_clear_steps times); moved
+        there by teleport (pitch / roll 0, the hull's linear and angular velocity 0, as the airship thread's tship).
+        Returns {'steps': [[dz, n overlapping, names]], 'moved_cm', 'clear'}."""
+        O = self.O
+        out = {'steps': [], 'moved_cm': 0.0, 'clear': None}
+        hull = bw_get(ship, 'hull_collision', 'HullCollision')
+        try:
+            if hull is not None:
+                o, e, _sr = unreal.SystemLibrary.get_component_bounds(hull)
+            else:
+                o, e = ship.get_actor_bounds(True)
+            o, e = bw_vec(o), bw_vec(e)
+        except Exception:
+            self.err('ship_clear_bounds')
+            out['error'] = 'no hull bounds'
+            return out
+        pad = float(O.get('ship_clear_pad_cm') or 0.0)
+        ext = bw_uvec((e[0] + pad, e[1] + pad, e[2] + pad))
+        ignore = [ship]
+        try:
+            ignore += [a for a in ship.get_attached_actors() if a is not None]
+        except Exception:
+            pass
+        ignore += [p for p in self.players_in(self.sw).values() if p is not None]
+        ignore += [r['actor'] for r in self.burrowers['server'].values() if bw_valid(r.get('actor'))]
+        step = float(O.get('ship_clear_step_cm') or 1500.0)
+        for i in range(int(O.get('ship_clear_steps') or 0) + 1):
+            dz = i * step
+            c = bw_uvec((o[0], o[1], o[2] + dz))
+            hits = None
+            try:
+                hits = unreal.SystemLibrary.box_overlap_actors(self.sw, c, ext, bw_obj_types(), None, ignore)
+            except Exception:
+                try:
+                    hits = unreal.SystemLibrary.box_overlap_actors(self.sw, c, ext, bw_obj_types(), unreal.Actor.static_class(), ignore)
+                except Exception:
+                    self.err('ship_clear_overlap')
+                    out['error'] = 'box_overlap_actors raised'
+                    return out
+            names = []
+            for a in list(hits or []):
+                try:
+                    if a is None or self.is_burrower(a) or bw_is_a(a, unreal.Character):
+                        continue
+                    names.append(a.get_name())
+                except Exception:
+                    continue
+            out['steps'].append([round(dz), len(names), names[:6]])
+            if names:
+                continue
+            out['clear'] = True
+            out['moved_cm'] = dz
+            if dz > 0.0:
+                try:
+                    loc = bw_vec(ship.get_actor_location())
+                    yaw = float(ship.get_actor_rotation().yaw)
+                    ship.set_actor_location_and_rotation(bw_uvec((loc[0], loc[1], loc[2] + dz)), unreal.Rotator(roll=0.0, pitch=0.0, yaw=yaw), False, True)
+                    if hull is not None:
+                        hull.set_physics_linear_velocity(unreal.Vector(0.0, 0.0, 0.0), False, 'None')
+                        hull.set_physics_angular_velocity_in_degrees(unreal.Vector(0.0, 0.0, 0.0), False, 'None')
+                    out['to'] = bw_r(bw_vec(ship.get_actor_location()))
+                except Exception:
+                    self.err('ship_clear_teleport')
+                    out['error'] = 'teleport raised'
+                    out['moved_cm'] = 0.0
+            break
+        if out['clear'] is None:
+            out['clear'] = False
+        self.event('ship_clear_place', ship=ship.get_name(), **dict((k, v) for k, v in out.items() if k != 'steps'))
+        self.line('INFO' if out['clear'] and not out['moved_cm'] else 'WARN', 'ship %s: hull box %s (%s)' % (
+            ship.get_name(), 'clear where it spawned' if (out['clear'] and not out['moved_cm']) else
+            ('overlapped the level: raised %.0f cm to %s' % (out['moved_cm'], out.get('to')) if out['clear'] else 'still overlapping after the last step: left where it was'),
+            '; '.join('dz %d: %d %s' % (x[0], x[1], x[2][:3]) for x in out['steps'])))
+        return out
+
+    def drive_stall_check(self, W):
+        """ship_drive_stall_check_s into a drive: a forward speed under ship_drive_stall_ms is logged with the flight
+        telemetry and tele_diagnosis; when the flight's shaped throttle is ~0 (the order did not reach the controls) the
+        same order goes once more through the console Aura.Airship.Input (server world, every ship: the airship thread's
+        as_74 route; cleared with Aura.Airship.InputClear before the brake)."""
+        Q = self.Q
+        O = self.O
+        info = Q['drive_info'].setdefault(W['label'], {})
+        if info.get('stall_checked') or self.pt() < float(O.get('ship_drive_stall_check_s') or 3.0):
+            return
+        info['stall_checked'] = True
+        t = self.ship_tele(Q.get('ship')) or {}
+        info['at_check'] = dict(t, after_s=round(self.pt(), 2))
+        fwd = t.get('forward_speed_ms')
+        if not isinstance(fwd, (int, float)) or abs(fwd) >= float(O.get('ship_drive_stall_ms') or 1.0):
+            return
+        thr = t.get('throttle')
+        ts = {'has_pilot_frac': 1.0 if t.get('has_pilot') else 0.0, 'throttle_used_median': thr if isinstance(thr, (int, float)) else None,
+              'throttle_order_median': t.get('throttle_order'), 'ground_clearance_m_min': t.get('ground_clearance_m'),
+              'pilot_health_min': t.get('pilot_health')}
+        diag = self.tele_diagnosis(ts, None)
+        if t.get('is_dead'):
+            diag = 'the ship is dead (flight off)'
+        info['stall'] = {'forward_speed_ms': fwd, 'diagnosis': diag}
+        self.line('WARN', 'ship %s: %.1f m/s forward %.1f s after DebugSetInput: %s; telemetry %s' % (W['label'], fwd, self.pt(), diag, t))
+        if O.get('ship_drive_console_retry', True) and not t.get('is_dead') and (not isinstance(thr, (int, float)) or abs(thr) < 0.05):
+            d = W.get('drive') or {}
+            self.console('Aura.Airship.Input %.2f 0' % float(d.get('throttle_used') or 0.0))
+            info['console_retry'] = True
+            Q['console_input'] = True
+
+    def console_input_clear(self):
+        """Aura.Airship.InputClear after a console retry of a drive (that command set every ship's debug input)."""
+        if self.Q.get('console_input'):
+            self.Q['console_input'] = False
+            try:
+                self.console('Aura.Airship.InputClear')
+            except Exception:
+                self.err('console_input_clear')
 
     def q_begin(self):
         cls = bw_load_cls('AirshipPawn', BW_AIRSHIP_CLASS)
@@ -5372,12 +7623,28 @@ class BwRun(object):
             self.line('WARN', 'q_orbit_ship: %s' % reason)
         if self.ow is not None:
             self.ow['closed'] = True
+        self.console_input_clear()
         if self.Q.get('input_set'):
             bw_call(self.Q.get('ship'), 'debug_clear_input')
             self.Q['input_set'] = False
         if self.Q.get('scheme_set'):
             self.Q['scheme_restored'] = self.ship_scheme_restore()
         self.safe_eval('q_orbit_ship', self.eval_orbit_ship)
+        if 'v_spawn_ship' in self.check_order:
+            # v: q's deck rider (then gunner) on the moving ship gets a new Burrower; v_done then runs q_tail
+            try:
+                self.v_begin()
+            except Exception:
+                self.err('v_begin')
+                self.V['reason'] = 'v_begin raised a script error (see errors)'
+                self.v_done()
+            return
+        self.q_tail()
+
+    def q_tail(self):
+        if 't_match_ship' in self.check_order:
+            # the last check of the ship part: from the pilot window (the team match, if this session has one)
+            self.safe_eval('t_match_ship', self.eval_match_ship)
         self.orbit_next_part()
 
     def ph_ship_spawn(self):
@@ -5405,6 +7672,8 @@ class BwRun(object):
             if new:
                 Q['ship'] = new[0]
                 Q['ready_t'] = self.now
+                Q['spawned'] = True
+                Q['spawn_loc'] = bw_r(bw_vec(new[0].get_actor_location()))
                 self.event('ship_spawned', ship=new[0].get_name(), loc=bw_r(bw_vec(new[0].get_actor_location())))
                 self.line('INFO', 'airship %s spawned at %s' % (new[0].get_name(), bw_r(bw_vec(new[0].get_actor_location()), 0)))
             elif self.pt() > 2.0:
@@ -5415,7 +7684,35 @@ class BwRun(object):
             self.q_done('the airship went away before boarding')
             return
         if Q['board_t'] is None:
+            if not Q.get('place_done'):
+                # a spawned ship may sit in the platforms (2026-11-29 MP: pushed out 5.5 m down, 3.5 m aside, then stuck):
+                # put it where its hull is clear, brake there (re-latches the altitude hold), then board
+                Q['place_done'] = True
+                if Q.get('spawned') and O.get('ship_clear_place', True):
+                    Q['clear_place'] = self.ship_clear_place(ship)
+                    if (Q['clear_place'] or {}).get('moved_cm'):
+                        bw_call(ship, 'debug_set_input', 0.0, 0.0, 0.0, 0.0, False, True)
+                        Q['input_set'] = True
+                        Q['place_brake_t'] = self.now
+                Q['ready_t'] = self.now
+                Q['loc_ready'] = bw_r(bw_vec(ship.get_actor_location()))
+                return
+            if Q.get('place_brake_t') is not None and Q.get('input_set'):
+                if self.now - Q['place_brake_t'] >= float(O.get('ship_clear_brake_s') or 0.3):
+                    bw_call(ship, 'debug_clear_input')
+                    Q['input_set'] = False
+                    Q['ready_t'] = self.now
+                    Q['loc_ready'] = bw_r(bw_vec(ship.get_actor_location()))
+                return
             if self.now - (Q['ready_t'] or self.now) >= 0.5:
+                # how far the ship moved by itself since it was ready (pushed out of geometry, sinking)
+                try:
+                    Q['pre_board_drift_cm'] = bw_r(bw_len(bw_sub(bw_vec(ship.get_actor_location()), Q['loc_ready'])))
+                except Exception:
+                    Q['pre_board_drift_cm'] = None
+                if (Q.get('pre_board_drift_cm') or 0.0) > 200.0:
+                    self.line('WARN', 'ship %s moved %.0f cm by itself in the %.1f s before boarding (pushed out of geometry? clear place %s)' % (
+                        ship.get_name(), Q['pre_board_drift_cm'], self.now - Q['ready_t'], Q.get('clear_place')))
                 self.console('Aura.Airship.Board %d' % int(O.get('ship_board_index') or 0))
                 Q['board_t'] = self.now
             return
@@ -5437,13 +7734,17 @@ class BwRun(object):
             g = self.ship_geom(ship)
             Q['geom0'] = {'centre': bw_r(g['c']), 'half_diag_cm': bw_r(g['half']), 'aabb_half_diag_cm': bw_r(g['aabb_half']), 'src': g['src']} if g else None
             Q['ship_loc0'] = bw_r(bw_vec(ship.get_actor_location()))
-            self.event('ship_boarded', ship=ship.get_name(), pilot=pilot.get_name(), pid=pid, after_s=round(self.now - Q['board_t'], 2), geom=Q['geom0'])
-            self.line('INFO', 'player %s at the helm of %s; hull %s' % (pid, ship.get_name(), Q['geom0']))
-            par = self.settle_pars(O['ship_settle_s'])
-            par.update({'min_s': float(O['ship_measure_s']), 'max_s': float(O['ship_measure_s']), 'full_deg': 1e9,
-                        'capture_timeout_s': float(O['ship_capture_timeout_s'])})
+            Q['match_at_board'] = self.match_state()
+            if Q['match_at_board'].get('active') and not Q.get('spawned'):
+                Q['source'] = '%s (match phase %s: the team ship)' % (Q.get('source'), Q['match_at_board'].get('phase'))
+            self.event('ship_boarded', ship=ship.get_name(), pilot=pilot.get_name(), pid=pid, after_s=round(self.now - Q['board_t'], 2), geom=Q['geom0'],
+                       match=Q['match_at_board'], pre_board_drift_cm=Q.get('pre_board_drift_cm'))
+            self.line('INFO', 'player %s at the helm of %s; hull %s; team match %s' % (pid, ship.get_name(), Q['geom0'], Q['match_at_board']))
+            # parked: the steady rule's speed is 0 (orbit.ship_steady)
+            par = self.ship_window_par(O['ship_settle_s'], None, O['ship_measure_s'], O['ship_capture_timeout_s'], 0.0)
             W = self.ow_start('pilot', 'orbit', 2, [pid], par)
             W['ship'] = ship
+            W['match'] = 't_match_ship' in self.check_order    # the match state at each capture (t_match_ship)
             Q['wins']['pilot'] = W
             self.set_phase('ship_pilot')
             return
@@ -5461,6 +7762,13 @@ class BwRun(object):
                 self.line('WARN', 'ship: no living server Burrower targets the pilot (player %s)' % self.Q.get('pilot_pid'))
             Q = self.Q
             Q['drives'] = [dict(d) for d in (self.O.get('ship_drives') or [])]
+            if Q['drives'] and self.O.get('ship_drive_solo_only') and self.cw is not None:
+                # 2026-11-29: with the listen host at the helm the MP ship did not move under DebugSetInput (the airship
+                # thread's own host route: Aura.Airship.Board 0 in the server world + DebugSetInput on the server copy)
+                Q['drive_solo_only'] = ('orbit.ship_drive_solo_only: the drives run in the solo run only (BW_ORBIT_SOLO), '
+                                        'this multiplayer run skips them')
+                Q['drives'] = []
+                self.line('INFO', 'ship: %s' % Q['drive_solo_only'])
             if Q['drives'] and not bw_has(Q['ship'], 'debug_set_input'):
                 Q['drive_skipped'] = 'the ship has no DebugSetInput'
                 Q['drives'] = []
@@ -5522,6 +7830,7 @@ class BwRun(object):
         Q = self.Q
         O = self.O
         if not Q['drives']:
+            self.console_input_clear()      # a console retry's input on every ship ends before our ship brakes
             if Q.get('input_set'):
                 bw_call(Q['ship'], 'debug_set_input', 0.0, 0.0, 0.0, 0.0, False, True)     # brake: hover here
                 self.set_phase('ship_brake')
@@ -5534,9 +7843,9 @@ class BwRun(object):
         bw_call(Q['ship'], 'debug_set_input', thr, 0.0, 0.0, 0.0, False, False)
         Q['input_set'] = True
         settle = float(d.get('settle_s') or O['ship_settle_s'])
-        par = self.settle_pars(settle, O.get('ship_drive_settle_max_s'))
-        par.update({'min_s': float(d.get('measure_s') or 12.0), 'max_s': float(d.get('measure_s') or 12.0), 'full_deg': 1e9,
-                    'capture_timeout_s': settle + float(O.get('ship_drive_capture_slack_s') or 3.0)})
+        # the steady rule's speed: the drive's speed_ms (orbit.ship_steady)
+        par = self.ship_window_par(settle, O.get('ship_drive_settle_max_s'), d.get('measure_s') or 12.0,
+                                   settle + float(O.get('ship_drive_capture_slack_s') or 3.0), d.get('speed_ms'))
         W = self.ow_start(label, 'orbit', 2, [Q['pilot_pid']], par)
         W['ship'] = Q['ship']
         W['centre'] = 'hull'
@@ -5551,6 +7860,10 @@ class BwRun(object):
 
     def ph_ship_drive(self):
         W = self.ow
+        try:
+            self.drive_stall_check(W)
+        except Exception:
+            self.err('drive_stall_check')
         recs = list(W['recs'].values())
         done = bool(recs) and all(st['done'] for st in recs)
         if done or self.pt() >= float(self.Q.get('drive_max_s') or 30.0):
@@ -5577,28 +7890,166 @@ class BwRun(object):
         self.set_phase('ship_exit')
 
     def ph_ship_exit(self):
+        """After Aura.Airship.Exit: the character back on its player must stand on the deck before the rider window opens
+        (on_deck: a passenger of the ship, AAirshipPawn::GetPassengers = IsPassengerCandidate, inside the hull's box or
+        based on it) without a break for ship_rider_deck_hold_s (at the exit an airborne character counts for a frame).
+        Waited ship_rider_deck_wait_s; then put on the deck behind the wheel (rider_teleport) and waited
+        ship_rider_tp_wait_s; still not: the rider case is a WARN 'not on deck' (mode 2 never judged). A character the
+        harness left in MOVE_Flying (it flew before boarding) is set falling at the exit, so it lands on the planks."""
         Q = self.Q
         O = self.O
         ship = Q['ship']
-        pc = self.board_pc()
-        pawn = pc.get_controlled_pawn() if pc else None
-        if bw_valid(ship) and bw_call(ship, 'get_pilot') is None and pawn is not None and bw_is_a(pawn, unreal.Character):
-            Q['rider'] = pawn
-            Q['rider_state0'] = self.rider_state(pawn, ship)
-            self.event('ship_left_helm', pawn=pawn.get_name(), after_s=round(self.now - Q['exit_t'], 2), state=Q['rider_state0'])
-            par = self.settle_pars(O['ship_rider_settle_s'])
-            par.update({'min_s': float(O['ship_rider_measure_s']), 'max_s': float(O['ship_rider_measure_s']), 'full_deg': 1e9,
-                        'capture_timeout_s': float(O['ship_capture_timeout_s'])})
+        if Q.get('exit_char') is None:
+            pc = self.board_pc()
+            pawn = pc.get_controlled_pawn() if pc else None
+            if bw_valid(ship) and bw_call(ship, 'get_pilot') is None and pawn is not None and bw_is_a(pawn, unreal.Character):
+                Q['exit_char'] = pawn
+                Q['exit_left_t'] = self.now
+                Q['rider_state0'] = self.rider_state(pawn, ship)
+                Q['rider_deck'] = {'left_helm_after_s': round(self.now - Q['exit_t'], 2), 'teleport': None, 'on_deck_after_s': None, 'how': None,
+                                   'on_since': None, 'mode_at_exit': None, 'set_falling': False}
+                try:
+                    cmc = bw_get(pawn, 'character_movement')
+                    mode = bw_get(cmc, 'movement_mode') if cmc is not None else None
+                    Q['rider_deck']['mode_at_exit'] = bw_enum_name(mode)
+                    if mode == unreal.MovementMode.MOVE_FLYING:
+                        cmc.set_movement_mode(unreal.MovementMode.MOVE_FALLING)
+                        self.flying.discard(pawn.get_path_name())
+                        Q['rider_deck']['set_falling'] = True
+                except Exception:
+                    self.err('rider_exit_mode')
+                self.event('ship_left_helm', pawn=pawn.get_name(), after_s=round(self.now - Q['exit_t'], 2), state=Q['rider_state0'],
+                           mode=Q['rider_deck']['mode_at_exit'], set_falling=Q['rider_deck']['set_falling'])
+            elif self.pt() > float(O['ship_exit_wait_s']):
+                Q['rider_reason'] = 'Aura.Airship.Exit %d: no character back on player %s within %.0f s (still at the helm?)' % (
+                    int(O.get('ship_board_index') or 0), Q.get('pilot_pid'), float(O['ship_exit_wait_s']))
+                self.q_done()
+                return
+            else:
+                return
+        ch = Q['exit_char']
+        D = Q['rider_deck']
+        if not bw_valid(ch) or not bw_valid(ship):
+            Q['rider_reason'] = 'not on deck: the character or the ship went away after Aura.Airship.Exit (rider window not opened)'
+            self.line('WARN', 'q_orbit_ship rider: %s' % Q['rider_reason'])
+            self.q_done()
+            return
+        on, info = self.on_deck(ch, ship)
+        D['last'] = info
+        hold = float(O.get('ship_rider_deck_hold_s') or 0.0)
+        if on:
+            if D.get('on_since') is None:
+                D['on_since'] = self.now
+        else:
+            if D.get('on_since') is not None:
+                D['breaks'] = D.get('breaks', 0) + 1
+            D['on_since'] = None
+        holding = D.get('on_since') is not None
+        if holding and self.now - D['on_since'] >= hold:
+            D['on_deck_after_s'] = round(self.now - Q['exit_left_t'], 2)
+            D['how'] = 'teleported onto the deck' if D.get('teleport') else 'Aura.Airship.Exit'
+            D['state'] = info
+            self.event('ship_rider_on_deck', pawn=ch.get_name(), after_s=D['on_deck_after_s'], how=D['how'], state=info)
+            self.line('INFO', 'ship rider %s on the deck %.1f s after leaving the helm (%s): %s' % (ch.get_name(), D['on_deck_after_s'], D['how'], info))
+            # the braked ship: the steady rule's speed is 0 (orbit.ship_steady)
+            par = self.ship_window_par(O['ship_rider_settle_s'], None, O['ship_rider_measure_s'], O['ship_capture_timeout_s'], 0.0)
             W = self.ow_start('rider', 'orbit', 2, [Q['pilot_pid']], par)
             W['ship'] = ship
-            W['rider'] = pawn
+            W['rider'] = ch
+            Q['rider'] = ch
             Q['wins']['rider'] = W
             self.set_phase('ship_rider')
             return
-        if self.pt() > float(O['ship_exit_wait_s']):
-            Q['rider_reason'] = 'Aura.Airship.Exit %d: no character back on player %s within %.0f s (still at the helm?)' % (
-                int(O.get('ship_board_index') or 0), Q.get('pilot_pid'), float(O['ship_exit_wait_s']))
+        if D.get('teleport') is None:
+            # falling off (5 m under the hull's bottom): no waiting, it would reach KillZ first; a hold under way gets
+            # its full ship_rider_deck_hold_s
+            falling_off = (info.get('below_hull_cm') or -1.0) > 500.0
+            waited = self.now - Q['exit_left_t']
+            wait = float(O.get('ship_rider_deck_wait_s') or 5.0)
+            if falling_off or (waited >= wait and (not holding or waited >= wait + hold)):
+                D['state_before_teleport'] = info
+                D['falling_off'] = falling_off
+                D['teleport'] = self.rider_teleport(ch, ship)
+                D['teleport_t'] = self.now
+                D['on_since'] = None
+                self.line('WARN', 'ship rider %s not on the deck %.1f s after Aura.Airship.Exit (%s): put on the deck %s' % (
+                    ch.get_name(), waited, info, D['teleport']))
+            return
+        after = self.now - D['teleport_t']
+        tpw = float(O.get('ship_rider_tp_wait_s') or 2.5)
+        if after >= tpw and (not holding or after >= tpw + hold):
+            Q['rider_reason'] = ('not on deck: %s was no passenger of %s on its deck %.1f s after Aura.Airship.Exit nor %.1f s after the '
+                                 'teleport onto the deck (%s); last %s: mode 2 not judged' % (
+                                     ch.get_name(), ship.get_name(), D['teleport_t'] - Q['exit_left_t'], self.now - D['teleport_t'],
+                                     D['teleport'], info))
+            self.line('WARN', 'q_orbit_ship rider: %s' % Q['rider_reason'])
             self.q_done()
+
+    def on_deck(self, ch, ship):
+        """(on the deck, info): ch is a passenger of ship (GetPassengers: IsPassengerCandidate; IsRiding is not exposed
+        to Python) and, as IsRiding asks, its movement base is the ship or it is inside the hull's box up to
+        ship_rider_zone_cm above it (rider_state). Without GetPassengers only the second half counts."""
+        pas = bw_call(ship, 'get_passengers', default=None)
+        is_pas = None
+        if pas is not None:
+            try:
+                is_pas = any(p == ch for p in list(pas))
+            except Exception:
+                is_pas = None
+        rs = self.rider_state(ch, ship)
+        info = dict(rs)
+        info['passenger'] = is_pas
+        try:
+            info['z'] = round(float(ch.get_actor_location().z), 1)
+            cmc = bw_get(ch, 'character_movement')
+            info['mode'] = bw_enum_name(bw_get(cmc, 'movement_mode')) if cmc is not None else None
+            o, e, _sr = unreal.SystemLibrary.get_component_bounds(bw_get(ship, 'hull_collision'))
+            info['below_hull_cm'] = round(float(o.z - e.z) - info['z'], 1)
+        except Exception:
+            pass
+        on = bool(rs.get('on_ship') or rs.get('in_box')) and is_pas is not False
+        return on, info
+
+    def rider_teleport(self, ch, ship):
+        """Puts ch on the deck ship_rider_tp_back_cm behind the pilot seat (hull space, as the airship thread's as_60
+        deck_point): a line trace on the deck component alone (the Mesh's physics asset when IsDeckOnPhysicsAsset, else
+        the hull's collision), else the hull's local bounds top there; feet at the hit + capsule half height + 30 cm.
+        A flying character is set falling so it lands on the planks. Returns what was done."""
+        try:
+            tr = ship.get_actor_transform()
+            helm = bw_vec(unreal.MathLibrary.inverse_transform_location(tr, ship.get_pilot_seat_location()))
+            hx, hy = helm[0] - float(self.O.get('ship_rider_tp_back_cm') or 150.0), helm[1]
+            top = unreal.MathLibrary.transform_location(tr, unreal.Vector(hx, hy, 1600.0))
+            bot = unreal.MathLibrary.transform_location(tr, unreal.Vector(hx, hy, -200.0))
+            deck = bw_get(ship, 'mesh') if bw_call(ship, 'is_deck_on_physics_asset', default=False) else bw_get(ship, 'hull_collision')
+            hit = None
+            try:
+                res = deck.line_trace_component(top, bot, False, False, False) if deck is not None else None
+                if res and isinstance(res, tuple):
+                    hit = bw_vec(res[0])
+            except Exception:
+                hit = None
+            src = 'deck trace'
+            if hit is None:
+                src = 'hull bounds top'
+                hull = bw_get(ship, 'hull_collision')
+                mn, mx = hull.get_local_bounds()
+                hit = bw_vec(unreal.MathLibrary.transform_location(hull.get_world_transform(), unreal.Vector(hx, hy, mx.z)))
+            caps = bw_get(ch, 'capsule_component')
+            hh = float(caps.get_scaled_capsule_half_height()) if caps is not None else 90.0
+            loc = (hit[0], hit[1], hit[2] + hh + 30.0)
+            cmc = bw_get(ch, 'character_movement')
+            if cmc is not None and bw_get(cmc, 'movement_mode') == unreal.MovementMode.MOVE_FLYING:
+                cmc.set_movement_mode(unreal.MovementMode.MOVE_FALLING)
+            ch.set_actor_location_and_rotation(bw_uvec(loc), unreal.Rotator(roll=0.0, pitch=0.0, yaw=float(ship.get_actor_rotation().yaw)), False, True)
+            if cmc is not None:
+                cmc.stop_movement_immediately()
+            out = {'loc': bw_r(loc), 'from': src, 'hull_xy': [round(hx), round(hy)]}
+            self.event('ship_rider_teleport', pawn=ch.get_name(), **out)
+            return out
+        except Exception:
+            self.err('rider_teleport')
+            return {'failed': True}
 
     def ph_ship_rider(self):
         W = self.ow
@@ -5615,19 +8066,27 @@ class BwRun(object):
         bounds centre (median <= ship_centre_tol_cm), band / mean d / R / spread, swept >= ship_min_progress_deg (drives:
         ship_drive_min_progress_deg), height = hull bounds centre z + ShipOrbitHeightOffset (z_tol_*). A drive whose ship
         stayed under ship_drive_speed_frac_min x its speed_ms is a WARN (its would-be FAILs in the text); a rider off the
-        ship the same."""
+        ship the same. orbit.ship_steady: every window opened at the steady state (ship_window_par, bw_steady_gate); one
+        that did not come within ship_steady_max_s after the capture is a FAIL 'never steady' (with the numbers at the
+        cap); the transient before each window (bw_q_transient) is in r['pre_window'] and the summary, not judged."""
         Q = self.Q
         O = self.O
         ship = Q.get('ship')
         res = {'source': Q.get('source'), 'ship': ship.get_name() if bw_valid(ship) else None, 'pilot_pid': Q.get('pilot_pid'),
                'pilot': Q.get('pilot_name'), 'reason': Q.get('reason'), 'hull_at_board': Q.get('geom0'), 'ship_loc_at_board': Q.get('ship_loc0'),
                'rider_reason': Q.get('rider_reason'), 'rider_state_at_exit': Q.get('rider_state0'), 'drive_skipped': Q.get('drive_skipped'),
+               'drive_solo_only': Q.get('drive_solo_only'), 'rider_deck': Q.get('rider_deck'), 'player_deaths': self.deaths_in(None, Q.get('t0', 0.0), self.now),
                'drive_scheme': {'want': O.get('ship_drive_scheme'), 'how': Q.get('scheme_how'), 'now': Q.get('scheme_now'),
                                 'orig': bw_enum_name(Q.get('scheme_orig')), 'restored': Q.get('scheme_restored')},
+               'clear_place': Q.get('clear_place'), 'pre_board_drift_cm': Q.get('pre_board_drift_cm'),
                'windows': {}, 'thresholds': dict((k, O.get(k)) for k in ('ship_radius_tol_frac', 'ship_centre_tol_cm', 'ship_min_progress_deg',
                                                                           'ship_drive_min_progress_deg', 'ship_drive_speed_frac_min',
                                                                           'band_frac', 'band_outlier_frac', 'mode_frac_min', 'radius_mean_tol',
-                                                                          'radius_spread_max', 'settle_band_frac', 'settle_hold_s'))}
+                                                                          'radius_spread_max', 'settle_band_frac', 'settle_hold_s',
+                                                                          'z_tol_mean_cm', 'z_tol_p95_cm', 'ship_steady', 'ship_steady_speed_frac',
+                                                                          'ship_steady_speed_abs_ms', 'ship_steady_rate_ms_s', 'ship_steady_lookback_s',
+                                                                          'ship_speed_base_s', 'ship_settle_z_tol_cm', 'ship_settle_z_hold_s',
+                                                                          'ship_settle_band_frac', 'ship_steady_max_s', 'ship_transient_dr'))}
         if 'pilot' not in Q.get('wins', {}):
             self.check('q_orbit_ship', 'WARN', 'airship case not run: %s' % (Q.get('reason') or 'no ship'), res)
             return
@@ -5635,10 +8094,13 @@ class BwRun(object):
         labels = ['pilot'] + list(Q.get('drive_order') or []) + ['rider']
         for wanted in (O.get('ship_drives') or []):
             lb = str(wanted.get('label'))
-            if lb not in labels and not Q.get('drive_skipped'):
+            if lb not in labels and not Q.get('drive_skipped') and not Q.get('drive_solo_only'):
                 warns.append('%s: not driven (%s)' % (lb, Q.get('reason') or 'the q part ended before it'))
         if Q.get('drive_skipped') and O.get('ship_drives'):
             warns.append('drives not run: %s' % Q['drive_skipped'])
+        if Q.get('drive_solo_only') and O.get('ship_drives'):
+            # by configuration, not a finding: said in the summary
+            summ.append('drives %s not run here: %s' % ([str(d.get('label')) for d in O['ship_drives']], Q['drive_solo_only']))
         for label in labels:
             W = Q['wins'].get(label)
             if W is None:
@@ -5660,7 +8122,8 @@ class BwRun(object):
                 min_prog = float(O['ship_drive_min_progress_deg'] if drive else O['ship_min_progress_deg'])
                 r, f, w = self.ow_judge(st, 2, R_exps, float(O['ship_radius_tol_frac']), min_prog,
                                         lambda s, sdz=sdz: (s['hull']['c'][2] + sdz) if s.get('hull') else None,
-                                        lambda s: (s.get('hull') or {}).get('c'), float(O['ship_centre_tol_cm']), True, tag)
+                                        lambda s: (s.get('hull') or {}).get('c'), float(O['ship_centre_tol_cm']), True, tag, W=W)
+                r['ship_telemetry'] = self.tele_summary(st['win'])
                 hz = [s['loc'][2] - s['hull']['c'][2] for s in st['win'] if s.get('hull')]
                 r.update({'ship_orbit_margin': m, 'ship_orbit_height_offset': sdz, 'hull_half_diag_cm': bw_r(bw_median(halves)),
                           'hull_aabb_half_diag_cm': bw_r(bw_median(ahs)), 'z_minus_hull_centre_mean_cm': bw_r(bw_mean(hz)),
@@ -5671,13 +8134,46 @@ class BwRun(object):
                       if a.get('hull') and b.get('hull') and b['t'] > a['t']]
                 r['ship_speed_ms'] = {'median': bw_r(bw_median(sp) / 100.0, 2) if sp else None,
                                       'min': bw_r(min(sp) / 100.0, 2) if sp else None, 'max': bw_r(max(sp) / 100.0, 2) if sp else None}
+                SP = (W.get('par') or {}).get('steady')
+                pre_txt = ''
+                if SP is not None:
+                    # orbit.ship_steady: the window opened at the steady state; the transient before it is reported, not judged
+                    r['steady_rule'] = dict(SP)
+                    tr = bw_q_transient(st.get('pre') or [], [(s['rel'], s.get('dz_goal')) for s in st['win']], st.get('cap_t'), st.get('ws'), SP)
+                    if label == 'pilot':
+                        tr['ship_raised_cm'] = (Q.get('clear_place') or {}).get('moved_cm')
+                    r['pre_window'] = tr
+                    ns = st.get('never_steady')
+                    r['never_steady'] = ns
+                    if ns:
+                        miss = [x for x, ok in (('ship speed not steady (%s)' % ns.get('ship_why'), ns.get('ship_steady')),
+                                                ('not at circle height (z - goal %s cm, tol %s)' % (ns.get('dz_goal_cm'), ns.get('z_tol_cm')),
+                                                 ns.get('at_height_for_s') is not None and ns['at_height_for_s'] >= float(SP['z_hold_s']) - 1e-6),
+                                                ('d / R %s not settled inside 1 -+ %s (in band for %s s)' % (ns.get('d_over_R'), ns.get('band_frac'), ns.get('in_band_for_s')),
+                                                 ns.get('in_band_for_s') is not None and ns['in_band_for_s'] >= float(SP['hold_s']) - 1e-6)) if not ok]
+                        f.append('%s: never steady within %.0f s after the capture: %s (ship %s m/s, wanted %s -+ %s); the window opened at the cap and was '
+                                 'judged as it came' % (tag, float(SP['max_s']), '; '.join(miss) or 'the hold did not complete', ns.get('ship_speed_ms'),
+                                                        ns.get('ship_wanted_ms'), ns.get('ship_tol_ms')))
+                    ts, td, tc = tr.get('ship') or {}, tr.get('d_over_R') or {}, tr.get('climb') or {}
+                    if tc.get('started_at_height'):
+                        ztxt = 'at height from the start (|z - goal| max %s cm after capture)' % tc.get('dz_max_abs_after_capture_cm')
+                    else:
+                        ztxt = 'climb %s cm at start -> at height after %s s, overshoot %s cm' % (
+                            tc.get('dz_start_cm'), tc.get('at_height_after_s'), tc.get('overshoot_cm'))
+                    pre_txt = (', pre-window (not judged): opened %s s (%s after capture%s), ship %s -> %s m/s steady after %s s, d/R peak %s min %s, '
+                               '%s s above %s, %s%s' % (
+                                   tr.get('window_opened_s'), tr.get('after_capture_s'), '' if st.get('settled') else ', NEVER STEADY',
+                                   ts.get('speed_at_start_ms'), ts.get('speed_at_open_ms'), ts.get('steady_after_s'), td.get('peak'), td.get('min'),
+                                   td.get('above_s'), td.get('threshold'), ztxt,
+                                   (', ship raised %s cm before boarding' % tr['ship_raised_cm']) if tr.get('ship_raised_cm') else ''))
                 if drive:
                     r['drive'] = dict((k, v) for k, v in drive.items())
                     want = float(drive.get('speed_ms') or 0.0)
                     got = (bw_median(sp) / 100.0) if sp else 0.0
                     if want > 0.0 and got < float(O['ship_drive_speed_frac_min']) * want:
-                        w = ['%s: the ship flew only %.1f m/s (median; wanted %.0f, min %.0f %%): not judged%s' % (
-                            tag, got, want, 100.0 * float(O['ship_drive_speed_frac_min']), ('; would have failed: ' + '; '.join(f)) if f else '')] + w
+                        w = ['%s: the ship flew only %.1f m/s (median; wanted %.0f, min %.0f %%; %s): not judged%s' % (
+                            tag, got, want, 100.0 * float(O['ship_drive_speed_frac_min']), self.tele_diagnosis(r['ship_telemetry'], want),
+                            ('; would have failed: ' + '; '.join(f)) if f else '')] + w
                         f = []
                 if label == 'rider':
                     rs = [s['rider'] for s in st['win'] if s.get('rider')]
@@ -5688,17 +8184,497 @@ class BwRun(object):
                         w = ['%s: the rider was on the ship in only %.0f %% of the window (last %s): mode 2 not expected%s' % (
                             tag, 100.0 * len(on) / len(rs), rs[-1], ('; would have failed: ' + '; '.join(f)) if f else '')] + w
                         f = []
+                # the pilot / rider died in the ship part (not by a Burrower: p carries that FAIL): not judged
+                f, w = self.death_demote(st.get('pid'), Q.get('t0', 0.0), W.get('closed_t', self.now), tag, f, w, r)
                 res['windows'][tag] = r
                 fails += f
                 warns += w
                 dr = r.get('d_over_R') or {}
+                to = r.get('tick_option') or {}
                 summ.append('%s: mode2 %s, OrbitRadius %s (expected %s), d %s..%s cm (d/R mean %s, spread %s), centre %s cm off the hull, '
-                            'swept %s deg in %s s, ship %s m/s%s' % (
+                            'swept %s deg in %s s, ship %s m/s%s, server tick default far from bridges %s of %s, refresh near %s of %s%s' % (
                                 tag, r.get('mode_frac'), r.get('orbit_radius_prop'), r.get('expected_radius_cm'), r.get('dist_h_min'),
                                 r.get('dist_h_max'), dr.get('mean'), dr.get('spread'), r.get('centre_vs_ref_median_cm'), r.get('swept_deg'),
                                 r.get('window_len_s'), r['ship_speed_ms']['median'],
-                                (', rider on ship %s' % r.get('rider_on_ship_frac')) if label == 'rider' else ''))
+                                (', rider on ship %s' % r.get('rider_on_ship_frac')) if label == 'rider' else '',
+                                to.get('far_default_frac'), to.get('far_samples'), to.get('near_refresh_frac'), to.get('near_samples'), pre_txt))
         self.orbit_status('q_orbit_ship', fails, warns, summ, res, 'no OrbitMode / OrbitCentre on the Burrower' if self.orbit_old() else None, 'q')
+
+    def eval_match_ship(self):
+        """t: Burrowers circle ships in team matches too (UBurrowerSettings::bTargetShipBorneDuringMatch, default true,
+        read in ABurrowerCharacter::IsLivingTarget). From q's pilot window: with the match running (UMyTeamLibrary
+        IsMatchActive at the boarding or now), PASS when a Burrower of the pilot's player targets his pawn (the ship he
+        possesses) or his character and reaches OrbitMode 2 within the window's capture timeout (flag true; flag false:
+        PASS when none circles him). A session without a team match: WARN 'not exercised' (the match is decided at
+        InitGame; AMyGameState::MatchPhase has no CPF_Edit, so Python cannot set it, and IsLivingTarget is static C++
+        without UFUNCTION, so Python cannot call it). The harness never ends the match (Aura.Match.End goes to Ended and
+        restarts the map after its delay, which would end the PIE session): this is the ship part's last check, and the
+        match session runs the ship part only."""
+        Q = self.Q
+        flag, src = self.match_flag()
+        W = (Q.get('wins') or {}).get('pilot')
+        m0 = Q.get('match_at_board') or {}
+        m1 = self.match_state()
+        ship = Q.get('ship')
+        pid = Q.get('pilot_pid')
+        res = {'bTargetShipBorneDuringMatch': flag, 'flag_read_as': src, 'match_enable_for_run': self.cfg.get('match_enable'),
+               'match_at_board': m0, 'match_at_end': m1, 'ship': ship.get_name() if bw_valid(ship) else None, 'ship_source': Q.get('source'),
+               'pilot_pid': pid, 'pilot': Q.get('pilot_name'), 'board': 'Aura.Airship.Board %d (server world)' % int(self.O.get('ship_board_index') or 0)}
+        active = bool(m0.get('active')) or bool(m1.get('active'))
+        if not active:
+            why = ('no team match in this PIE session (IsMatchActive false, phase %s; match_enable %s for the run): a match starts only '
+                   'at InitGame (AMyGameMode reads Aura.Match.Enable when the map loads), AMyGameState::MatchPhase is not settable from '
+                   'Python (no CPF_Edit) and ABurrowerCharacter::IsLivingTarget is static C++ without UFUNCTION (not callable from Python), '
+                   'so the flag could not be exercised here; the match session: BW_ORBIT_MATCH = True with bw_pie_run_orbit_player.py' % (
+                       m1.get('phase') or m0.get('phase'), self.cfg.get('match_enable')))
+            res['how'] = 'not exercised'
+            self.check('t_match_ship', 'WARN', 'not exercised: %s; bTargetShipBorneDuringMatch = %s (%s)' % (why, flag, src or 'not on the CDO'), res)
+            return
+        res['how'] = ('a team match from InitGame (match_enable %s, phase %s at the boarding), the player piloting %s from %s' % (
+            self.cfg.get('match_enable'), m0.get('phase'), res['ship'], Q.get('source')))
+        if W is None or pid is None:
+            self.check('t_match_ship', 'WARN', 'match running (phase %s) but nobody piloted a ship: %s; bTargetShipBorneDuringMatch = %s' % (
+                m1.get('phase'), Q.get('reason') or 'no pilot window', flag), res)
+            return
+        good = set(n for n in (res['ship'], Q.get('pilot_name')) if n)
+        rows = []
+        for st in W['recs'].values():
+            if st.get('pid') != pid:
+                continue
+            rows.append({'burrower': st['name'], 'orbit_mode_2_after_s': bw_r(st.get('cap_t'), 2), 'target_at_capture': st.get('cap_tgt'),
+                         'target_kind_at_capture': st.get('cap_tgt_kind'), 'match_at_capture': st.get('cap_match'), 'no_capture': st.get('no_capture'),
+                         'targets_seen': sorted(set(s.get('tgt_name') for s in st['win'] if s.get('tgt_name')))[:4]})
+        res['burrowers'] = rows
+        tmo = float((W.get('par') or {}).get('capture_timeout_s') or 0.0)
+        res['capture_timeout_s'] = tmo
+        if flag is False:
+            circ = [x for x in rows if x['orbit_mode_2_after_s'] is not None]
+            ok = not circ
+            txt = ('bTargetShipBorneDuringMatch false: %s' % (
+                'no Burrower circled the ship-borne player (%d targeted him)' % len(rows) if ok else
+                '%s circled him anyway (OrbitMode 2 after %s s)' % (circ[0]['burrower'], circ[0]['orbit_mode_2_after_s'])))
+        else:
+            hit = [x for x in rows if x['orbit_mode_2_after_s'] is not None and x['orbit_mode_2_after_s'] <= tmo
+                   and x['target_at_capture'] in good and (x.get('match_at_capture') or {}).get('active') is not False]
+            ok = bool(hit)
+            if ok:
+                txt = '%s targets %s (%s) and circles it: OrbitMode 2 after %s s (window %.0f s)' % (
+                    hit[0]['burrower'], hit[0]['target_at_capture'], hit[0]['target_kind_at_capture'], hit[0]['orbit_mode_2_after_s'], tmo)
+            elif not rows:
+                txt = 'no living server Burrower targeted player %s (his pawn %s) while he piloted it' % (pid, res['ship'])
+            else:
+                x = rows[0]
+                txt = '%s: OrbitMode 2 %s, target at capture %s (want one of %s), targets seen %s' % (
+                    x['burrower'], ('after %s s' % x['orbit_mode_2_after_s']) if x['orbit_mode_2_after_s'] is not None else 'never within %.0f s' % tmo,
+                    x['target_at_capture'], sorted(good), x['targets_seen'])
+            txt = 'bTargetShipBorneDuringMatch %s: %s' % (flag, txt)
+        self.check('t_match_ship', 'PASS' if ok else 'FAIL', 'team match running (phase %s at the boarding, %s now): %s | %s' % (
+            m0.get('phase'), m1.get('phase'), txt, res['how']), res)
+
+    # ---- v (2026-11-29c: a ship-borne player's new Burrower spawns behind the SHIP, out past its circle)
+    # The C++ spawns the Burrower of a player a ship carries (UAirshipSubsystem::FindShipCarrying: at the helm, a gunner,
+    # on its deck) behind the ship (against its velocity, its facing when slow) and beyond the ship circle, instead of
+    # SpawnDistanceBehind behind the player himself (which can put it inside or right next to the hull). After q: q's
+    # deck rider on the ship driven at the SLOW order (nobody at the helm: the server copy's debug controls fly it,
+    # UAirshipFlightComponent's controls of an unpiloted ship), then the same player at a gunner station
+    # (Aura.Airship.Mount <player index> <station>, the airship thread's console route). Each case: KillAll (no XP; in MP
+    # the other player's Burrower dies too), the corpse, Aura.Burrower.SpawnNow for him, judged at that frame.
+
+    def player_index(self, pid):
+        """GameState PlayerArray index of player pid (Aura.Burrower.SpawnNow's argument), None if he is not in it."""
+        try:
+            arr = list(bw_get(unreal.GameplayStatics.get_game_state(self.sw), 'player_array', default=[]) or [])
+        except Exception:
+            return None
+        for i, ps in enumerate(arr):
+            try:
+                if int(bw_get(ps, 'player_id', 'PlayerId')) == pid:
+                    return i
+            except Exception:
+                continue
+        return None
+
+    def v_begin(self):
+        """v after q: q's deck rider, the ship ordered to orbit.v_drive_label's throttle (the Galleon scheme as for the
+        drives), then the cases (phase 'ship_v'). Nothing to ride: WARN 'not exercised' at once (v_done)."""
+        O = self.O
+        Q = self.Q
+        self.V = V = {'t0': self.now, 'cases': {}, 'todo': [], 'step': None, 'step_t': self.now, 'step_init': False, 'reason': None,
+                      'done': False, 'drive': None, 'drive_reached': None, 'mounted': False}
+        ship, ch, pid = Q.get('ship'), Q.get('rider'), Q.get('pilot_pid')
+        if not O.get('ship_rider'):
+            V['reason'] = 'orbit.ship_rider is off (v needs q\'s deck rider)'
+        elif not bw_valid(ship) or not bw_valid(ch) or pid is None:
+            V['reason'] = 'no deck rider on a ship after q: %s' % (Q.get('rider_reason') or Q.get('reason') or 'the rider window did not open')
+        elif bw_call(ship, 'is_airship_dead', default=False):
+            V['reason'] = 'the ship is dead'
+        if V['reason']:
+            self.v_done()
+            return
+        V.update({'ship': ship, 'char': ch, 'pid': pid, 'pawn': ch.get_name(), 'ship_name': ship.get_name(), 'index': self.player_index(pid)})
+        d = next((x for x in (O.get('ship_drives') or []) if str(x.get('label')) == str(O.get('v_drive_label'))), None)
+        d = dict(d or {'label': str(O.get('v_drive_label') or 'drive_slow'), 'speed_ms': 14.0, 'throttle': 0.34, 'pf_throttle': 0.3})
+        if bw_has(ship, 'debug_set_input'):
+            if O.get('ship_drive_scheme') and not Q.get('scheme_set'):
+                self.ship_scheme_set()
+            thr = float(d['throttle'] if Q.get('scheme_galleon') else d.get('pf_throttle', d['throttle']))
+            bw_call(ship, 'debug_set_input', thr, 0.0, 0.0, 0.0, False, False)
+            Q['input_set'] = True
+            d.update({'throttle_used': thr, 'scheme': Q.get('scheme_now')})
+        else:
+            d['skipped'] = 'the ship has no DebugSetInput: the parked ship (behind it by its facing)'
+        V['drive'] = d
+        V['todo'] = ['rider'] + (['gunner'] if O.get('v_gunner', True) else [])
+        self.event('v_begin', pid=pid, pawn=V['pawn'], ship=V['ship_name'], drive=d, cases=list(V['todo']))
+        self.line('INFO', 'v_spawn_ship: player %s (%s) on %s, %s; cases %s' % (
+            pid, V['pawn'], V['ship_name'], ('DebugSetInput throttle %.2f (%s) for %s m/s' % (d['throttle_used'], d.get('scheme'), d.get('speed_ms')))
+            if 'throttle_used' in d else d['skipped'], V['todo']))
+        self.v_step('drive')
+        self.set_phase('ship_v')
+
+    def v_step(self, step):
+        self.V['step'] = step
+        self.V['step_t'] = self.now
+        self.V['step_init'] = False
+
+    def ph_ship_v(self):
+        try:
+            self.v_tick()
+        except Exception:
+            self.err('ph_ship_v')
+            self.V['reason'] = self.V.get('reason') or 'script error in step %s (see errors)' % self.V.get('step')
+            self.v_done()
+
+    def v_tick(self):
+        """v's steps: 'drive' (until the ship holds >= ship_drive_speed_frac_min of the order's speed for v_speed_hold_s,
+        at most v_drive_wait_s), per case 'deck' (rider: a passenger on the deck for v_deck_hold_s, else put on it once) or
+        'mount' (gunner: Aura.Airship.Mount, attached to the ship), 'kill' (KillAll, his Burrowers dead + v_corpse_s),
+        'spawn' (SpawnNow for him, the new Burrower against the ship of that frame), 'dismount' (gunner), then 'brake'
+        when another part follows, v_done."""
+        V, O = self.V, self.O
+        ship, ch = V['ship'], V['char']
+        if V['done']:
+            return
+        if not bw_valid(ship) or not bw_valid(ch):
+            V['reason'] = 'the ship or %s went away in step %s' % (V.get('pawn'), V['step'])
+            self.v_done()
+            return
+        dt = self.now - V['step_t']
+        st = V['step']
+        C = V['cases'].get(V.get('case')) if V.get('case') else None
+        if st == 'drive':
+            sp = bw_len2d(bw_vec(ship.get_velocity()))
+            want = float(V['drive'].get('speed_ms') or 0.0) * 100.0 if 'throttle_used' in V['drive'] else 0.0
+            if want <= 0.0 or sp >= float(O.get('ship_drive_speed_frac_min') or 0.6) * want:
+                if V.get('fast_since') is None:
+                    V['fast_since'] = self.now
+            else:
+                V['fast_since'] = None
+            held = V.get('fast_since') is not None and self.now - V['fast_since'] >= float(O.get('v_speed_hold_s') or 1.0)
+            if held or dt >= float(O.get('v_drive_wait_s') or 12.0):
+                V['drive_reached'] = {'after_s': round(dt, 2), 'speed_ms': round(sp / 100.0, 2), 'reached': bool(held)}
+                if not held:
+                    self.line('WARN', 'v_spawn_ship: the ship flies %.1f m/s %.0f s after the order (wanted %.0f m/s, telemetry %s): '
+                              'the cases run anyway' % (sp / 100.0, dt, want / 100.0, self.ship_tele(ship)))
+                self.v_next_case()
+            return
+        if st == 'deck':
+            on, info = self.on_deck(ch, ship)
+            C['deck_last'] = info
+            if on:
+                if V.get('on_since') is None:
+                    V['on_since'] = self.now
+            else:
+                V['on_since'] = None
+            if V.get('on_since') is not None and self.now - V['on_since'] >= float(O.get('v_deck_hold_s') or 0.5):
+                C['on_deck'] = info
+                V['on_since'] = None
+                self.v_step('kill')
+                return
+            if dt >= float(O.get('v_deck_wait_s') or 3.0):
+                if not C.get('teleport'):
+                    C['teleport'] = self.rider_teleport(ch, ship)
+                    V['on_since'] = None
+                    self.line('WARN', 'v_spawn_ship rider: %s not on the deck of the moving ship (%s): put on it %s' % (V['pawn'], info, C['teleport']))
+                    self.v_step('deck')
+                else:
+                    C['reason'] = 'not on deck: %s was no passenger of the moving %s, also after the teleport onto its deck (last %s)' % (
+                        V['pawn'], V['ship_name'], info)
+                    self.line('WARN', 'v_spawn_ship rider: %s' % C['reason'])
+                    self.v_next_case()
+            return
+        if st == 'mount':
+            if not V['step_init']:
+                V['step_init'] = True
+                C['cmd'] = 'Aura.Airship.Mount %d %d' % (int(O.get('ship_board_index') or 0), int(O.get('v_gunner_station') or 0))
+                C['attach_before'] = (lambda a: a.get_name() if a is not None else None)(bw_call(ch, 'get_attach_parent_actor'))
+                self.console(C['cmd'])
+            par = bw_call(ch, 'get_attach_parent_actor')
+            if par is not None and par == ship:
+                C['mounted_after_s'] = round(dt, 2)
+                V['mounted'] = True
+                self.v_step('kill')
+                return
+            if dt >= float(O.get('v_mount_wait_s') or 1.5):
+                C['reason'] = '%s did not seat %s within %.1f s (attached to %s; the editor log has LogAirship "Aura.Airship.Mount: station ...")' % (
+                    C['cmd'], V['pawn'], dt, par.get_name() if par is not None else None)
+                self.line('WARN', 'v_spawn_ship gunner: %s' % C['reason'])
+                self.v_next_case()
+            return
+        if st == 'kill':
+            if not V['step_init']:
+                V['step_init'] = True
+                al = self.alive_burrowers('server')
+                mine = [r for r in al if self.target_pid(r['actor']) == V['pid']]
+                keys = set(r['key'] for r in mine)
+                C['killed'] = [r['name'] for r in mine]
+                C['killed_others'] = [r['name'] for r in al if r['key'] not in keys]
+                V['kill_keys'] = keys
+                V['dead_t'] = None
+                self.console('Aura.Burrower.KillAll')
+                return
+            left = [r for r in self.alive_burrowers('server') if r['key'] in V['kill_keys'] or self.target_pid(r['actor']) == V['pid']]
+            if left:
+                if dt >= float(O.get('v_kill_wait_s') or 3.0):
+                    # SpawnNow ignores MaxAlivePerPlayer: the new one still comes; said in the data
+                    C['kill_note'] = '%s still alive %.1f s after KillAll' % ([r['name'] for r in left], dt)
+                    self.v_step('spawn')
+                return
+            if V.get('dead_t') is None:
+                V['dead_t'] = self.now
+                C['dead_after_s'] = round(dt, 2)
+            if self.now - V['dead_t'] >= float(O.get('v_corpse_s') or 0.5):
+                self.v_step('spawn')
+            return
+        if st == 'spawn':
+            if not V['step_init']:
+                V['step_init'] = True
+                V['before'] = set(self.burrowers['server'].keys())
+                C['snapshot'] = self.v_snapshot(ship, ch)
+                if V.get('index') is None:
+                    V['index'] = self.player_index(V['pid'])
+                if V['index'] is None:
+                    C['reason'] = 'player %s is not in the GameState PlayerArray: no SpawnNow' % V['pid']
+                    self.v_case_end()
+                    return
+                C['cmd'] = 'Aura.Burrower.SpawnNow %d' % V['index']
+                V['spawn_cmd_t'] = self.now
+                self.console(C['cmd'])
+                self.world_burrowers('server', self.sw)
+            new = [r for k, r in self.burrowers['server'].items() if k not in V['before'] and not r.get('gone') and bw_valid(r.get('actor'))]
+            if new:
+                mine = [r for r in new if self.target_pid(r['actor']) == V['pid']]
+                rec = (mine or new)[0]
+                if self.now > V['spawn_cmd_t']:
+                    # it appeared after the command's frame (a countdown spawn?): the ship and the player of this frame
+                    C['snapshot'] = self.v_snapshot(ship, ch)
+                    C['snapshot_late_s'] = round(self.now - V['spawn_cmd_t'], 2)
+                self.v_record(C, rec)
+                self.v_case_end()
+                return
+            if dt >= float(O.get('v_spawn_wait_s') or 2.0):
+                C['reason_fail'] = '%s made no Burrower for player %s within %.1f s (LogBurrowerSpawn in the editor log)' % (C.get('cmd'), V['pid'], dt)
+                self.line('FAIL', 'v_spawn_ship %s: %s' % (V['case'], C['reason_fail']))
+                self.v_case_end()
+            return
+        if st == 'dismount':
+            if not V['step_init']:
+                V['step_init'] = True
+                self.console('Aura.Airship.Dismount %d' % int(O.get('ship_board_index') or 0))
+                V['mounted'] = False
+            if dt >= float(O.get('v_dismount_wait_s') or 0.5):
+                par = bw_call(ch, 'get_attach_parent_actor')
+                V['cases']['gunner']['after_dismount_attached_to'] = par.get_name() if par is not None else None
+                self.v_next_case()
+            return
+        if st == 'brake':
+            if not V['step_init']:
+                V['step_init'] = True
+                bw_call(ship, 'debug_set_input', 0.0, 0.0, 0.0, 0.0, False, True)
+            if dt >= float(O.get('ship_brake_s') or 4.0):
+                self.v_done()
+            return
+
+    def v_next_case(self):
+        V = self.V
+        if not V['todo']:
+            V['case'] = None
+            # another part follows (bridges): brake first, as q does; else straight on (the run ends with the ship part)
+            if self.orbit_parts and self.Q.get('input_set'):
+                self.v_step('brake')
+            else:
+                self.v_done()
+            return
+        case = V['todo'].pop(0)
+        V['case'] = case
+        V['cases'][case] = {'case': case, 't0': round(self.now, 2), 'reason': None}
+        self.v_step('deck' if case == 'rider' else 'mount')
+
+    def v_case_end(self):
+        if self.V.get('case') == 'gunner' and self.V.get('mounted'):
+            self.v_step('dismount')
+            return
+        self.v_next_case()
+
+    def v_snapshot(self, ship, ch):
+        """The ship and the player at a spawn: the hull bounds centre and flat half diagonal (ship_geom, as q's
+        hull_at_board), the hull's world transform and local box, the ship's velocity (Actor GetVelocity: the simulating
+        hull's) and facing; the player's location, velocity, facing and movement mode, and whether the ship carries him
+        (deck: on_deck; gunner: attached to it)."""
+        g = self.ship_geom(ship) or {}
+        out = {'t': round(self.now, 2), 'geom': g, 'vel': bw_vec(ship.get_velocity()), 'fwd': bw_vec(ship.get_actor_forward_vector())}
+        hull = bw_get(ship, 'hull_collision', 'HullCollision')
+        try:
+            xf = hull.get_world_transform()
+            mn, mx = hull.get_local_bounds()
+            out['xf'] = (bw_vec(xf.translation), bw_quat(xf.rotation), bw_vec(xf.scale3d))
+            out['box'] = (bw_vec(mn), bw_vec(mx))
+        except Exception:
+            # no hull: the actor's world box round its centre (unrotated)
+            o, e = ship.get_actor_bounds(True)
+            o, e = bw_vec(o), bw_vec(e)
+            out['xf'] = (o, (0.0, 0.0, 0.0, 1.0), (1.0, 1.0, 1.0))
+            out['box'] = ((-e[0], -e[1], -e[2]), e)
+            out['box_from'] = 'actor bounds'
+        cmc = bw_get(ch, 'character_movement')
+        out['pawn'] = {'loc': bw_vec(ch.get_actor_location()), 'vel': bw_vec(ch.get_velocity()), 'fwd': bw_vec(ch.get_actor_forward_vector()),
+                       'mode': bw_enum_name(bw_get(cmc, 'movement_mode')) if cmc is not None else None}
+        par = bw_call(ch, 'get_attach_parent_actor')
+        on, info = self.on_deck(ch, ship)
+        out['carried'] = {'on_deck': on, 'deck': info, 'attached_to': par.get_name() if par is not None else None,
+                          'attached_to_ship': bool(par is not None and par == ship)}
+        return out
+
+    def v_record(self, C, rec):
+        """The new Burrower's spawn point against the ship of the snapshot (bw_spawn_ship_judge): its ShipOrbitMargin /
+        OrbitCaptureMargin (the Burrower's own, as q reads them), SpawnDistanceBehind / SpawnHeightOffset /
+        MinSpeedForVelocityDirection from BurrowerSettings (settings_during)."""
+        O = self.O
+        b = rec['actor']
+        sn = C['snapshot']
+        loc = bw_vec(b.get_actor_location())
+        cfgv = self.ocfg(rec)
+        sett = self.R.get('settings_during') or {}
+        c = {'ship_margin': float(cfgv.get('ship_margin') or 0.0), 'capture_margin': float(cfgv.get('capture_margin') or 0.0),
+             'sdb': float(sett.get('SpawnDistanceBehind', 3000.0)), 'sho': float(sett.get('SpawnHeightOffset', -150.0)),
+             'min_speed': float(sett.get('MinSpeedForVelocityDirection', 150.0)), 'slack': float(O.get('v_dist_slack_cm') or 0.0),
+             'dot_min': float(O.get('v_dir_dot_min') or 0.7), 'pad': float(O.get('v_hull_pad_cm') or 0.0)}
+        geom = sn.get('geom') or {}
+        if not geom.get('c'):
+            C['reason'] = 'no hull geometry at the spawn'
+            return
+        ship = {'c': geom['c'], 'half': geom['half'], 'xf': sn['xf'], 'box': sn['box'], 'vel': sn['vel'], 'fwd': sn['fwd']}
+        d, fails = bw_spawn_ship_judge(loc, ship, sn['pawn'], c)
+        d.update({'burrower': rec['name'], 'target_pid': self.target_pid(b), 'yaw': round(float(b.get_actor_rotation().yaw), 1),
+                  'cfg_missing': rec.get('orbit_cfg_missing'), 'cfg': c})
+        C['spawn'] = d
+        C['fails'] = fails
+        self.event('v_spawn', case=C['case'], burrower=rec['name'], dist_h=d['dist_h_cm'], need=d['need_dist_h_cm'], dot=d['behind_dot'],
+                   inside=d['inside_hull_box_padded'], old_rule_cm=d['spawn_vs_old_rule_cm'])
+        self.line('INFO', 'v_spawn_ship %s: %s spawned %.0f cm from the hull centre (min %.0f), dot %.2f behind the ship (by its %s), %s the hull box; '
+                  '%.0f cm from the old-rule point%s' % (C['case'], rec['name'], d['dist_h_cm'], d['need_dist_h_cm'], d['behind_dot'], d['behind_from'],
+                                                         'inside' if d['inside_hull_box_padded'] else 'outside', d['spawn_vs_old_rule_cm'],
+                                                         ' (= the old rule)' if d['matches_old_rule'] else ''))
+
+    def v_done(self):
+        """End of v: the gunner off his station, the debug controls cleared and the scheme back, v evaluated, then q_tail
+        (t, the next part)."""
+        V = self.V
+        if V.get('done'):
+            return
+        V['done'] = True
+        Q = self.Q
+        if V.get('mounted'):
+            try:
+                self.console('Aura.Airship.Dismount %d' % int(self.O.get('ship_board_index') or 0))
+            except Exception:
+                self.err('v_dismount')
+            V['mounted'] = False
+        self.console_input_clear()
+        if Q.get('input_set'):
+            bw_call(Q.get('ship'), 'debug_clear_input')
+            Q['input_set'] = False
+        if Q.get('scheme_set'):
+            V['scheme_restored'] = self.ship_scheme_restore()
+        self.safe_eval('v_spawn_ship', self.eval_spawn_ship)
+        self.q_tail()
+
+    def eval_spawn_ship(self):
+        """v: per case (deck rider, gunner) the new Burrower's spawn point (bw_spawn_ship_judge): >= max(half diagonal +
+        ShipOrbitMargin + OrbitCaptureMargin, SpawnDistanceBehind) - v_dist_slack_cm from the hull bounds centre, behind
+        the ship (dot >= v_dir_dot_min against its velocity, its facing when slow), outside the hull box + v_hull_pad_cm;
+        the old rule's point reported next to it. A case whose player the ship did not carry at the spawn (the C++ then
+        uses the old rule) is a WARN carrying its would-be verdict; a case not run (mount refused, not on deck) a WARN;
+        no rider at all: WARN 'not exercised'."""
+        V = self.V or {}
+        O = self.O
+        res = {'reason': V.get('reason'), 'pid': V.get('pid'), 'pawn': V.get('pawn'), 'ship': V.get('ship_name'), 'drive': V.get('drive'),
+               'drive_reached': V.get('drive_reached'), 'scheme_restored': V.get('scheme_restored'), 'cases': V.get('cases') or {},
+               'gunner_how': 'Aura.Airship.Mount <ship_board_index> <v_gunner_station> (server world)' if O.get('v_gunner', True) else 'off (orbit.v_gunner)',
+               'thresholds': dict((k, O.get(k)) for k in ('v_dist_slack_cm', 'v_dir_dot_min', 'v_hull_pad_cm', 'v_drive_label', 'v_gunner_station')),
+               'player_deaths': self.deaths_in(V.get('pid'), V.get('t0'), self.now) if V.get('pid') is not None else []}
+        if not V.get('cases'):
+            self.check('v_spawn_ship', 'WARN', 'v not exercised: %s' % (V.get('reason') or 'no case ran'), res)
+            return
+        fails, warns, summ = [], [], []
+        dr = V.get('drive_reached') or {}
+        slow = bool(V.get('drive_reached')) and not dr.get('reached')
+        for name in ('rider', 'gunner'):
+            C = V['cases'].get(name)
+            if C is None:
+                if name == 'gunner' and not O.get('v_gunner', True):
+                    summ.append('gunner case off (orbit.v_gunner)')
+                else:
+                    warns.append('%s: not run (%s)' % (name, V.get('reason') or 'v ended before it'))
+                continue
+            tag = '%s %s' % (name, V.get('pawn'))
+            if C.get('reason'):
+                warns.append('%s: not judged: %s' % (tag, C['reason']))
+                continue
+            if C.get('reason_fail'):
+                fails.append('%s: %s' % (tag, C['reason_fail']))
+                continue
+            sp = C.get('spawn')
+            if not sp:
+                warns.append('%s: no spawn recorded' % tag)
+                continue
+            carried = (C.get('snapshot') or {}).get('carried') or {}
+            borne = carried.get('attached_to_ship') if name == 'gunner' else carried.get('on_deck')
+            f = ['%s: the new Burrower %s %s' % (tag, sp['burrower'], x) for x in (C.get('fails') or [])]
+            w = []
+            if sp.get('target_pid') != V.get('pid'):
+                w.append('%s: the new Burrower %s targets player %s, not %s' % (tag, sp['burrower'], sp.get('target_pid'), V.get('pid')))
+            if not borne:
+                w = ['%s: the ship did not carry him at the spawn (%s): the C++ takes the old rule then; would %s' % (
+                    tag, dict((k, v) for k, v in carried.items() if k != 'deck'), ('fail: ' + '; '.join(f)) if f else 'pass')] + w
+                f = []
+            if slow:
+                w.append('%s: the ship flew only %s m/s (wanted %s): behind it by its %s' % (
+                    tag, dr.get('speed_ms'), (V.get('drive') or {}).get('speed_ms'), sp.get('behind_from')))
+            # his death in v (not by a Burrower): not judged as asked
+            f, w = self.death_demote(V.get('pid'), C.get('t0'), self.now, tag, f, w, C)
+            fails += f
+            warns += w
+            o = sp.get('old_rule') or {}
+            summ.append('%s: %s %.0f cm from the hull centre (min %.0f), dot %.2f behind the ship (by its %s, %.1f m/s), %s the hull box + %.0f; '
+                        'old rule (behind him by his %s): %.0f cm, dot %.2f, %s the box (would %s); spawn %.0f cm from the old-rule point' % (
+                            tag, sp['burrower'], sp['dist_h_cm'], sp['need_dist_h_cm'], sp['behind_dot'], sp['behind_from'],
+                            sp['ship_speed2d_cm_s'] / 100.0, 'inside' if sp['inside_hull_box_padded'] else 'outside', sp['pad_cm'],
+                            o.get('behind_from'), o.get('dist_h_to_hull_centre_cm') or 0.0, o.get('behind_ship_dot') or 0.0,
+                            'inside' if o.get('inside_hull_box_padded') else 'outside', 'pass' if o.get('would_pass') else 'fail',
+                            sp['spawn_vs_old_rule_cm']))
+        others = sorted(set(n for C in V['cases'].values() for n in (C.get('killed_others') or [])))
+        if others:
+            res['killall_also_killed'] = others
+        txt = (' | ' + '; '.join(summ)) if summ else ''
+        if fails:
+            self.check('v_spawn_ship', 'FAIL', '; '.join(fails) + txt, res)
+        elif warns:
+            self.check('v_spawn_ship', 'WARN', '; '.join(warns) + txt, res)
+        elif not summ:
+            self.check('v_spawn_ship', 'FAIL', 'nothing measured (v)', res)
+        else:
+            self.check('v_spawn_ship', 'PASS', '; '.join(summ), res)
 
     # ---- s (whole-bridge collapse on touch)
 
@@ -6380,6 +9356,10 @@ class BwRun(object):
             st['pose'].append([round(rel, 3), tick, rendered, bw_r(j2[2]) if j2 else None])
             if tick == BW_REFRESH_BONES and st['refresh_t'] is None:
                 st['refresh_t'] = rel
+            elif (st['refresh_t'] is not None and st.get('back_t') is None and tick and tick != BW_REFRESH_BONES
+                  and tick == T.get('tick_class_default')):
+                # the C++ switch off (the touched bridge is no longer live; 1 s hold): the option of the switch-on back
+                st['back_t'] = rel
         v = self.bcost(b)
         if v.get('count') is not None and (not st['cost'] or st['cost'][-1][2] != v['count']) and len(st['cost']) < 200:
             st['cost'].append([round(rel, 3), v['last_ms'], v['count'], v['max_ms']])
@@ -6691,6 +9671,7 @@ class BwRun(object):
         r['server_pose'] = {'forced_by_harness': T.get('tick_forced_by_harness'), 'class_default': T.get('tick_class_default'),
                             'before_teleport': T.get('tick_before_tp'), 'rendered_before_teleport': T.get('rendered_before_tp'),
                             'refresh_bones_after_s': bw_r(st.get('refresh_t'), 3), 'seen': sorted(set(ticks)),
+                            'back_to_default_after_s': bw_r(st.get('back_t'), 3),
                             'rendered_frac': round(sum(1 for p in pose if p[2]) / float(len(pose)), 3) if pose else None,
                             'samples_cols': ['t', 'tick_option', 'rendered', 'j2_z'], 'samples': pose[:40]}
         if not T.get('tick_forced_by_harness') and ticks and st.get('refresh_t') is None:

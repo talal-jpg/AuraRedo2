@@ -54,8 +54,11 @@ Changed:
   + `ShipOrbitHeightOffset`), against `DespawnDistance + (ship spawn distance - SpawnDistanceBehind)`. From the pawn,
   the ship spawn below is about 51.5 m from a pilot's hull centre and about 77 m from a bow gunner, so a
   DespawnDistance under that (50 m, say, well above SpawnDistanceBehind) removed every ship-borne spawn at the next
-  poll and re-armed SpawnInterval, forever. Now any value above SpawnDistanceBehind keeps the ship spawn as it keeps an
-  on-foot one (with the default heights, where the ship spawn is level with the circle). The default 0 never checks.
+  poll and re-armed SpawnInterval, forever. Now a value above SpawnDistanceBehind keeps a parked ship's spawn as it
+  keeps an on-foot one (with the default heights, where the ship spawn is level with the circle). Behind a moving ship
+  a fresh Burrower starts at rest and falls back about v^2 / (2 x ShipChaseAcceleration) before it catches up: 10 m at
+  40 m/s, 16 m at 50 m/s, 35 m at 75 m/s, so DespawnDistance needs that much more room there (review of 67ba819; no
+  code change). The default 0 never checks.
 * The others get `SetTargetPlayer(livingPawn or null)`. With a null target the Burrower brakes and waits.
 * The countdown runs only while the player has a living pawn, there is room under MaxAlivePerPlayer, and
   (bRespawnAfterDeath or nothing died yet). At 0 it spawns and resets to SpawnInterval. If the class is unset or not

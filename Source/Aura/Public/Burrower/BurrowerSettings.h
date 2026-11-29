@@ -75,7 +75,8 @@ public:
 	 * A Burrower further than this (cm) from its living player is removed (and comes back after SpawnInterval). 0 = never.
 	 * Aboard a living ship it is measured from the centre of the Burrower's circle round the ship instead, and pushed
 	 * out as far as the ship spawn is beyond SpawnDistanceBehind (out past that circle, about 51.5 m from the hull
-	 * centre), so keep it above SpawnDistanceBehind either way.
+	 * centre). Keep it above SpawnDistanceBehind, and behind a moving ship with room for a fresh Burrower falling back
+	 * while it speeds up from rest, about v^2 / (2 x ShipChaseAcceleration): 10 m at 40 m/s, 16 m at 50, 35 m at 75.
 	 */
 	UPROPERTY(Config, EditAnywhere, Category = "Spawning", meta = (ClampMin = "0.0"))
 	float DespawnDistance = 0.f;
