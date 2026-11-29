@@ -42,6 +42,20 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Beam Splash|Arcs")
 	FName ArcEndParameter = TEXT("Beam End");
 
+	/**
+	 * On: ArcStartParameter is given relative to the arc's system, which is spawned at the start, so it is 0,0,0
+	 * (NS_ElectricBeam's Beam Start: GC_Beam sets it to 0,0,0 too). Off: a world position.
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Beam Splash|Arcs")
+	bool bArcStartIsRelative = true;
+
+	/**
+	 * On: ArcEndParameter is given relative to the arc's system (the end minus the start). Off: a world position
+	 * (NS_ElectricBeam's Beam End, as GC_Beam sets it).
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Beam Splash|Arcs")
+	bool bArcEndIsRelative = false;
+
 	/** Seconds an arc runs before it is told to stop (its particles then finish). 0: the system must end by itself. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Beam Splash|Arcs", meta = (ClampMin = "0", ForceUnits = "s"))
 	float ArcLifetime = 0.5f;

@@ -45,7 +45,8 @@ public:
 
 	/**
 	 * Each frame InFollow gives the centre and the radius, and whether to show the sphere, hide it or destroy it. The
-	 * sphere stays until destroyed.
+	 * sphere stays until destroyed. It runs in the actor's tick (TG_PostUpdateWork, when no Mass phase runs), and once
+	 * right away from here.
 	 */
 	void Follow(TFunction<EMyBeamSplashSphereFollow(FVector& OutCenter, float& OutRadius)>&& InFollow);
 

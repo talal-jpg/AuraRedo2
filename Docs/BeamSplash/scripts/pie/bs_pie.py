@@ -5,12 +5,17 @@
 #   BS_RUN   label of the run (results in Saved/BeamSplash/pie/<BS_RUN>/)
 #   BS_MODE  'standalone' | 'listen' (only checked: the play mode comes from the ini, set_play_mode.sh)
 #   BS_PLAN  [{'shooter': 'server'|'client', 'hold': seconds, 'grabs': bool}, ...]; standalone = 'server'
+#            optional per shot: 'aim' ('sentinel' default, 'ground', 'swing'), 'min_nb' (sentinels around the target),
+#            'prefer' ('below' default: a target below the camera, the crosshair trace hits the ground behind it;
+#            'above': above the camera, the sky behind it), 'grab_at' (preview grab, seconds of the hold),
+#            'no_cast_impact' (the caster's impact frames off for the shot)
 #
 # Per shot: aim the shooter's crosshair at a sentinel with others around it (server positions, camera feedback loop
 # on the control rotation), wait for the beam to be ready, hold IA_RMB (Enhanced Input injection on the shooter's
 # local player) for `hold` game seconds, release, then watch every PIE world for 3 s: AMyBeamSplashSphere (charge
 # preview = IsFollowing, zone = not), AMyBeamSplashCueRelay (Radius, Center, ArcTargets) and NS_BeamSplashArc
-# components (owned by the world settings). Grabs (X window, Docs/BeamSplash/scripts/harness/xgrab_loop.sh) pause the
+# components (owned by the world settings; the first frames' BlueElectricBeam particle positions are kept, to check
+# where each arc runs). Grabs (X window, Docs/BeamSplash/scripts/harness/xgrab_loop.sh) pause the
 # game for the frame: one at 1.5 s of the hold (preview), one 0.2 s after the relay (zone + arcs).
 # Keep-alive: players' Health back to max every 1 s (BP_VitalAttributesEffect). Game time is fixed at 30 fps.
 import json, os, time, math, traceback
@@ -184,9 +189,10 @@ def bs_aim(w, target):
     return math.hypot(dy, dp), want.pitch
 
 
-def bs_pick_target(ws, shooter_w, radius):
+def bs_pick_target(ws, shooter_w, radius, prefer='below'):
     """A sentinel 8..35 m from the shooter with the most other sentinels within `radius` (0.8 x the splash radius
-    the planned hold gets), below the camera preferred (the crosshair trace then hits the ground behind it)."""
+    the planned hold gets), below the camera preferred (the crosshair trace then hits the ground behind it), or above
+    it with prefer='above' (the sky behind it)."""
     sw = bs_world_of(ws, 'server')
     cam = unreal.GameplayStatics.get_player_camera_manager(shooter_w, 0)
     if not sw or not cam:
@@ -204,12 +210,15 @@ def bs_pick_target(ws, shooter_w, radius):
             continue
         n = sum(1 for k2, p2, h2 in sents if k2 != key and (p2 - p).length() < max(radius, 150.0))
         below = (p.z < cl.z - 80.0)
-        score = n + (3 if below else 0) - d / 3000.0
+        above = el > 4.0
+        if prefer == 'above' and not above:
+            continue
+        score = n + (3 if (above if prefer == 'above' else below) else 0) - d / 3000.0
         if best is None or score > best[0]:
-            best = (score, key, p, n, below, d)
+            best = (score, key, p, n, below, d, above)
     if best is None:
         return None
-    return {'key': best[1], 'point': best[2], 'neighbours': best[3], 'below': best[4], 'dist': round(best[5])}
+    return {'key': best[1], 'point': best[2], 'neighbours': best[3], 'below': best[4], 'dist': round(best[5]), 'above': best[6]}
 
 
 def bs_target_point(ws, key, shooter_w):
@@ -286,6 +295,15 @@ def bs_scan(ws, t, rec):
                     o = objs[k] = {'kind': 'arc', 'world': role, 'first': t, 'loc0': bs_v(c.get_world_location())}
                 o['last'] = t
                 o['active_last'] = bool(c.is_active())
+                # where the arc runs: its main ribbon's particles (world space), on its first frames that have some
+                parts = o.setdefault('particles', [])
+                if len(parts) < 3:
+                    try:
+                        pts = list(c.get_niagara_particle_positions_debug_only('BlueElectricBeam') or [])
+                        if pts:
+                            parts.append([round(t, 3), [bs_v(x) for x in pts[:240]]])
+                    except Exception:
+                        bs_err('arc particles')
         except Exception:
             bs_err('scan')
     # gone = not seen this frame
@@ -438,11 +456,13 @@ def bs_tick(dt):
         if S['phase'] == 'ready':
             # the last shot's ability over, no cooldown, then pick a target
             if ab and not bs_has_cooldown(ab) and t - S['t0'] > 0.5:
-                tg = bs_pick_target(ws, w, 0.8 * bs_expected(spec['hold']))
+                tg = bs_pick_target(ws, w, 0.8 * bs_expected(spec['hold']), spec.get('prefer', 'below'))
                 # wait (up to 25 s) for a target with spec['min_nb'] sentinels around it, for the arcs
                 if tg and tg['neighbours'] < spec.get('min_nb', 0) and t - S['t0'] < 25.0:
                     tg = None
                 if tg:
+                    # after 25 s a target with fewer neighbours is taken: the report flags it
+                    S['fallback'] = tg['neighbours'] < spec.get('min_nb', 0)
                     S['target'] = tg
                     S['phase'] = 'aim'
                     S['t_aim'] = t
@@ -529,9 +549,35 @@ def bs_tick(dt):
                     aimloc = bs_v(pc.get_editor_property('target_location'))
                 except Exception:
                     aimloc = None
+                try:
+                    cam = unreal.GameplayStatics.get_player_camera_manager(w, 0)
+                    camloc = bs_v(cam.get_camera_location()) if cam else None
+                except Exception:
+                    camloc = None
+                # the server's first sentinel along this frame's aim line (camera through the crosshair, to its hit
+                # or 200 m on), past the shooter: the preview may sit on it rather than on the target
+                first = None
+                try:
+                    if camloc and aimloc:
+                        c0 = unreal.Vector(*camloc)
+                        a0 = unreal.Vector(*aimloc)
+                        d0 = (a0 - c0)
+                        sky = abs(d0.length() - 1000.0) < 25.0
+                        end = c0 + d0.normal() * 20000.0 if sky else a0
+                        r = unreal.MechSentinelCombatLibrary.sweep_sentinels(sw, c0, end, 40.0)
+                        hits = r[1] if isinstance(r, tuple) else []
+                        skip = (pawn.get_actor_location() - c0).length() if pawn else 0.0
+                        for h in hits or []:
+                            if float(h.get_editor_property('distance')) > skip:
+                                first = bs_v(h.get_editor_property('impact_point'))
+                                break
+                except Exception:
+                    bs_err('first along aim')
+                # [held, charge, [(world, radius, location)], crosshair hit (or 10 m out: sky), the target sentinel
+                # (server), the camera, the server's first sentinel along the aim]
                 S['preview'].append([round(held, 3), round(ct, 3) if ct is not None else None,
                                      [(o['world'], round(o['max_radius'] if not o['samples'] else o['samples'][-1][1], 1), o['loc']) for o in prev],
-                                     aimloc])
+                                     aimloc, bs_v(S['last_p']) if S.get('last_p') is not None else None, camloc, first])
                 if spec.get('grabs') and held >= spec.get('grab_at', 1.6) and 'preview' not in S['grabbed']:
                     # no pause here: while paused the injected press is not seen and the beam releases
                     S['grabbed'].add('preview')
@@ -578,7 +624,7 @@ def bs_shot_done(S, t):
            'charge_local': S.get('charge_local'), 'charge_server': S.get('charge_server'),
            'expected_radius_held': round(bs_expected(S['held']), 2) if S.get('held') is not None else None,
            'objs': objs, 'preview': S['preview'], 'aim_last': S['aim'][-3:], 'aim': S['aim'],
-           'cast_gate': [S.get('cast_gate'), S.get('cast_gate_set')]}
+           'cast_gate': [S.get('cast_gate'), S.get('cast_gate_set')], 'fallback': S.get('fallback', False)}
     BS['shots'].append(rec)
     BS_S['shot'] = None
     BS['phase'] = 'next'
