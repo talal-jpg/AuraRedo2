@@ -1,0 +1,35 @@
+{
+  "_doc": "Re-run of the orbit variant's player and ship parts after the 2026-11-29 run (README.md 'Orbit variant', 'Player diagnostics and keep-alive', 'Match case'): the hovering player died in p (his Burrower had no target for ~5 s = PlayerRespawnGrace, then circled him again 110 m away), r failed with it, the MP ship never moved under DebugSetInput (its spawned hull had been pushed out of the platforms; the host pilot took sentinel hull hits as crew damage) and the MP deck rider drifted off. Parts player + ship (no bridges: s passed both runs). Player diagnostics on (every phase, server world: R player_deaths with a verdict burrower_rotor / burrower_body / sentinel / fall / other, a Burrower kill = p FAIL; R player_health_drops; R series.player_diag) and keep-alive on (Health back to MaxHealth every 1 s, each drop logged first, a dead player never revived: a death then is a non-damage death). The drives run in MP too (ship_drive_solo_only false): the airship thread's host route is the one used (Aura.Airship.Board 0 in the server world + DebugSetInput on the server copy, as as_60 g2_cruise), now with the spawned ship moved clear of the level before boarding and a stall diagnosis + one console Aura.Airship.Input retry; set it true to keep the drives to the solo run. t_match_ship is WARN 'not exercised' in these sessions (match_enable 0); BW_ORBIT_MATCH in bw_pie_run_orbit_player.py runs the match session. 2026-11-29c (README 'Circle pose and ship spawn'): u_circle_pose after r, MP only (circle_pose: while p measures, the server copy of the Burrower circling the client player, out of the listen host's view, must refresh its bones 7-13 times a game second while not rendered at ALWAYS_TICK_POSE with no stale refresh, its tail bone must stay within R -+ 4 m of OrbitCentre and agree with the client copy's, and a Visibility trace down through the tail capsule must hit its mesh in >= 80 %; an old build without the counters: WARN 'u not exercised') and v_spawn_ship after q (spawn_ship: q's deck rider on the ship driven at the SLOW order, then as a gunner via Aura.Airship.Mount; KillAll + SpawnNow per case; the new Burrower must spawn behind the ship, out past its circle, outside the hull box). Checks: MP p, r, u, q, v, t; solo p, r, q, v, t; the match session leaves u and v out. Listen server + 1 client by default; solo via BW_ORBIT_SOLO in the wrapper.",
+  "run_name": "pie_orbit_player",
+  "orbit": {
+    "enabled": true,
+    "parts": ["player", "ship"],
+    "debug_orbit": 1,
+    "player_diag": true,
+    "diag_log_ge": true,
+    "keep_alive": true,
+    "ship_drive_solo_only": false,
+    "ship_clear_place": true,
+    "match_ship": true,
+    "tick_expect": true,
+    "circle_pose": true,
+    "spawn_ship": true
+  },
+  "timeline": {
+    "max_game_s": 420.0,
+    "max_wall_s": 3600.0
+  },
+  "shots": {
+    "max_captures": 30,
+    "plan": [
+      {"phase": "spawn", "at": 1.0, "label": "a_spawn", "kinds": ["side"]},
+      {"phase": "orbit", "at": 9.0, "label": "p_orbit_a", "kinds": ["orbit", "player"]},
+      {"phase": "orbit", "at": 16.0, "label": "p_orbit_b", "kinds": ["orbit", "side"]},
+      {"phase": "orbit_leave", "at": 3.0, "label": "r_leave", "kinds": ["side"]},
+      {"phase": "ship_pilot", "at": 12.0, "label": "q_ship_pilot", "kinds": ["orbit"]},
+      {"phase": "ship_drive_slow", "at": 8.0, "label": "q_ship_drive_slow", "kinds": ["orbit"]},
+      {"phase": "ship_drive_fast", "at": 8.0, "label": "q_ship_drive_fast", "kinds": ["orbit"]},
+      {"phase": "ship_rider", "at": 6.0, "label": "q_ship_rider", "kinds": ["orbit"]}
+    ]
+  }
+}

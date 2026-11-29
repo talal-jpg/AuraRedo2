@@ -3,10 +3,13 @@
 
 #include "Actors/MyHexBridge.h"
 
+#include "Actors/MyHexBridgeSubsystem.h"
+#include "Actors/MyHexGeometry.h"
 #include "Actors/MyHexMinimapSubsystem.h"
 #include "Actors/MyHexPlatform.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Components/MeshComponent.h"
 #include "Components/SplineComponent.h"
 #include "Engine/CollisionProfile.h"
 #include "Engine/StaticMesh.h"
@@ -63,12 +66,25 @@ void AMyHexBridge::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	// Set once before FinishSpawning and never changed
 	DOREPLIFETIME_CONDITION(AMyHexBridge, Ends, COND_InitialOnly);
 	DOREPLIFETIME_CONDITION(AMyHexBridge, bIsBottomBridge, COND_InitialOnly);
+
+	// Set by CollapseWholeFrom during play, so not InitialOnly (late joiners and missed multicasts)
+	DOREPLIFETIME(AMyHexBridge, bWholeCollapse);
+	DOREPLIFETIME(AMyHexBridge, WholeCollapseOrigin);
 }
 
 void AMyHexBridge::OnRep_Ends()
 {
 	ApplyEnds();
 	BindToPlatforms();
+}
+
+void AMyHexBridge::OnRep_WholeCollapse()
+{
+	// Origin arrives in the same update: the server sets both together
+	if (bWholeCollapse)
+	{
+		RunWholeCollapse(WholeCollapseOrigin);
+	}
 }
 
 
@@ -101,18 +117,29 @@ void AMyHexBridge::BeginPlay()
 		return;
 	}
 
+	// Every machine: the list GetLiveBridges reads. Before BindToPlatforms, which can already destroy the bridge
+	// (an end tile that fell before a late join, CollapseMode None); EndPlay takes it out again.
+	if (UMyHexBridgeSubsystem* Subsystem = GetWorld()->GetSubsystem<UMyHexBridgeSubsystem>())
+	{
+		Subsystem->RegisterBridgeActor(*this);
+	}
+
 	// On the server Ends was set before FinishSpawning. On a client the initial replicated
 	// properties are applied before BeginPlay, so the points are already there too.
 	ApplyEnds();
 	BindToPlatforms();
 
+	// OnGraphGenerated caches the pieces (FindGeometricTouch, GetPiecesBounds) and puts MaxDrawDistance on the ISMs
+	// the graph spawned; bound whoever starts the generation
+	if (PCGComponent)
+	{
+		PCGComponent->OnPCGGraphGeneratedDelegate.RemoveAll(this);
+		PCGComponent->OnPCGGraphGeneratedDelegate.AddUObject(this, &ThisClass::OnGraphGenerated);
+	}
+
 	// Not when an end tile had already collapsed (a late join): the bridge is on its way out
 	if (bGenerateOnBeginPlay && !bEndTileCollapsed && PCGComponent && PCGComponent->GetGraph())
 	{
-		// OnGraphGenerated puts MaxDrawDistance on the ISMs the graph spawned
-		PCGComponent->OnPCGGraphGeneratedDelegate.RemoveAll(this);
-		PCGComponent->OnPCGGraphGeneratedDelegate.AddUObject(this, &ThisClass::OnGraphGenerated);
-
 		// Local on every machine: PCG output is not replicated
 		PCGComponent->GenerateLocal(/*bForce=*/true);
 	}
@@ -136,6 +163,11 @@ void AMyHexBridge::EndPlay(const EEndPlayReason::Type EndPlayReason)
 		if (UMyHexMinimapSubsystem* Minimap = World->GetSubsystem<UMyHexMinimapSubsystem>())
 		{
 			Minimap->UnregisterBridge(this);
+		}
+
+		if (UMyHexBridgeSubsystem* Subsystem = World->GetSubsystem<UMyHexBridgeSubsystem>())
+		{
+			Subsystem->UnregisterBridgeActor(*this);
 		}
 	}
 
@@ -277,7 +309,7 @@ void AMyHexBridge::NotifyEndTileCollapsed(AMyHexPlatform* Platform, const FIntVe
 		return;
 	}
 
-	bEndTileCollapsed = true;
+	MarkCollapsed();
 	bCollapseFromStart = Platform == Ends.Start.Platform && Tile == Ends.Start.Tile;
 
 	HandleEndTileCollapsed(Platform, Tile);
@@ -286,11 +318,31 @@ void AMyHexBridge::NotifyEndTileCollapsed(AMyHexPlatform* Platform, const FIntVe
 
 void AMyHexBridge::HandleEndTileCollapsed_Implementation(AMyHexPlatform* Platform, FIntVector Tile)
 {
+	CollapseOrDestroy(/*bWithDebris=*/bEndTileCollapseSeen && IsNearLocalPlayer());
+}
+
+void AMyHexBridge::MarkCollapsed()
+{
+	bEndTileCollapsed = true;
+
+	// The planner never builds a new bridge on these two end edges (the Burrower can bring a bridge
+	// down between intact tiles, which the planner would otherwise see as free again)
+	if (HasAuthority())
+	{
+		if (UMyHexBridgeSubsystem* Planner = GetWorld() ? GetWorld()->GetSubsystem<UMyHexBridgeSubsystem>() : nullptr)
+		{
+			Planner->NotifyBridgeCollapsing(*this);
+		}
+	}
+}
+
+void AMyHexBridge::CollapseOrDestroy(bool bWithDebris)
+{
 	if (CollapseMode != EMyHexBridgeCollapseMode::None)
 	{
 		// Every machine runs its own collapse (PCG output is local). The server destroys the bridge
 		// once it has finished, in FinishCollapse.
-		StartCollapse(/*bWithDebris=*/bEndTileCollapseSeen && IsNearLocalPlayer());
+		StartCollapse(bWithDebris);
 		return;
 	}
 
@@ -308,6 +360,346 @@ void AMyHexBridge::HandleEndTileCollapsed_Implementation(AMyHexPlatform* Platfor
 	{
 		Destroy();
 	}
+}
+
+
+// =============================================================================
+// Whole-bridge collapse (CollapseWholeFrom)
+// =============================================================================
+
+bool AMyHexBridge::IsCollapsingOrCollapsed() const
+{
+	return bEndTileCollapsed || bWholeCollapse || bCollapsing;
+}
+
+void AMyHexBridge::CollapseWholeFrom(FVector WorldPoint)
+{
+	if (!HasAuthority() || IsActorBeingDestroyed() || IsCollapsingOrCollapsed())
+	{
+		return;
+	}
+
+	// Whole cm, as FVector_NetQuantize sends it: every machine starts the front at the same point
+	const FVector Origin(FMath::RoundToDouble(WorldPoint.X), FMath::RoundToDouble(WorldPoint.Y), FMath::RoundToDouble(WorldPoint.Z));
+
+	bWholeCollapse = true;
+	WholeCollapseOrigin = Origin;
+	ForceNetUpdate();
+
+	// Runs RunWholeCollapse here first, then on every client
+	MulticastCollapseWholeFrom(Origin);
+}
+
+void AMyHexBridge::MulticastCollapseWholeFrom_Implementation(FVector_NetQuantize WorldPoint)
+{
+	RunWholeCollapse(WorldPoint);
+}
+
+void AMyHexBridge::RunWholeCollapse(const FVector& Origin)
+{
+	if (bWholeCollapseRun || IsActorBeingDestroyed())
+	{
+		return;
+	}
+
+	bWholeCollapseRun = true;
+
+	// An end tile already brought the bridge down on this machine (the server never gets here then:
+	// CollapseWholeFrom does nothing once a collapse has started)
+	if (bEndTileCollapsed)
+	{
+		return;
+	}
+
+	MarkCollapsed();
+
+	bCollapseFromPoint = true;
+	CollapseFrontPoint = Origin;
+
+	// A client that gets the bridge with bWholeCollapse already set (a late join): nothing is generated
+	// yet and BeginPlay now skips the PCG, so there is nothing to collapse
+	if (!HasActorBegunPlay() && !HasAuthority())
+	{
+		return;
+	}
+
+	CollapseOrDestroy(/*bWithDebris=*/IsNearLocalPlayer());
+}
+
+
+// =============================================================================
+// Live bridges and pieces (the Burrower's touch test)
+// =============================================================================
+
+void AMyHexBridge::GetLiveBridges(const UWorld* World, TArray<AMyHexBridge*>& Out)
+{
+	Out.Reset();
+
+	const UMyHexBridgeSubsystem* Subsystem = World ? World->GetSubsystem<UMyHexBridgeSubsystem>() : nullptr;
+
+	if (!Subsystem)
+	{
+		return;
+	}
+
+	for (const TWeakObjectPtr<AMyHexBridge>& Entry : Subsystem->GetBridgeActors())
+	{
+		AMyHexBridge* Bridge = Entry.Get();
+
+		if (IsValid(Bridge) && !Bridge->IsActorBeingDestroyed() && !Bridge->IsCollapsingOrCollapsed())
+		{
+			Out.Add(Bridge);
+		}
+	}
+}
+
+void AMyHexBridge::GetPieceActors(TArray<AActor*>& Out) const
+{
+	GetAttachedActors(Out);
+	Out.RemoveAll([](const AActor* Child) { return !IsValid(Child) || Child->GetIsReplicated(); });
+}
+
+void AMyHexBridge::CachePieces() const
+{
+	using namespace MyHexGeometry;
+
+	PieceISMs.Reset();
+	PieceParts.Reset();
+
+	// What RefreshPiecesIfAttachChanged compares: the graph's ISMs and the attached actors' roots hang off the root
+	PiecesAttachCount = BridgeSpline ? BridgeSpline->GetAttachChildren().Num() : 0;
+
+	// Every primitive, colliding or not (PCG updates each ISM's Bounds once it has added the instances)
+	PiecesBounds = GetComponentsBoundingBox(/*bNonColliding=*/true);
+
+	auto AddISM = [this](UInstancedStaticMeshComponent* ISM)
+	{
+		const UStaticMesh* Mesh = ISM ? ISM->GetStaticMesh() : nullptr;
+
+		if (!Mesh || ISM->PerInstanceSMData.IsEmpty())
+		{
+			return;
+		}
+
+		// The same sum as the ISM's own Bounds, but worked out here, so it is never behind them (in the editor,
+		// UpdateBounds skips a mesh that is still compiling). Once per bridge: a few hundred instances.
+		const FBox MeshBox = Mesh->GetBounds().GetBox();
+		const FMatrix ComponentToWorld = ISM->GetComponentTransform().ToMatrixWithScale();
+
+		FPieceISM& Piece = PieceISMs.AddDefaulted_GetRef();
+		Piece.ISM = ISM;
+
+		for (const FInstancedStaticMeshInstanceData& Instance : ISM->PerInstanceSMData)
+		{
+			Piece.Bounds += MeshBox.TransformBy(Instance.Transform * ComponentToWorld);
+		}
+
+		PiecesBounds += Piece.Bounds;
+	};
+
+	// The graph's own ISMs all count, visible or not, with collision or without: all of them are bridge
+	TInlineComponentArray<UInstancedStaticMeshComponent*> ISMs(this);
+
+	for (UInstancedStaticMeshComponent* ISM : ISMs)
+	{
+		AddISM(ISM);
+	}
+
+	// The actors it spawned (torches), with their child actor components' actors (destroyed with them). Those are
+	// Blueprints, which can carry helpers, so only what can be seen or bumped into counts: a mesh drawn in game, or
+	// anything with physics collision. Not a trigger (query only), a hidden mesh, an effect (Niagara: its bounds are
+	// where the particles may go, and it is no mesh) or a spline; lights and sounds are no primitives at all. The torch
+	// fire (a point light and its flicker) has no part.
+	TArray<AActor*> PieceActors;
+	GetPieceActors(PieceActors);
+
+	for (const AActor* Child : PieceActors)
+	{
+		TInlineComponentArray<UPrimitiveComponent*> Components(Child, /*bIncludeFromChildActors=*/true);
+
+		for (UPrimitiveComponent* Component : Components)
+		{
+			const AActor* ComponentOwner = Component ? Component->GetOwner() : nullptr;
+
+			if (!ComponentOwner || !Component->IsRegistered())
+			{
+				continue;
+			}
+
+			const bool bDrawnMesh = Component->IsA<UMeshComponent>() && Component->IsVisible() && !ComponentOwner->IsHidden();
+
+			if (!bDrawnMesh && !CollisionEnabledHasPhysics(Component->GetCollisionEnabled()))
+			{
+				continue;
+			}
+
+			if (UInstancedStaticMeshComponent* ISM = Cast<UInstancedStaticMeshComponent>(Component))
+			{
+				AddISM(ISM);
+				continue;
+			}
+
+			// One box: its own bounds (a static mesh's are the mesh's, as for an instance) through its transform
+			const FBox LocalBox = Component->CalcBounds(FTransform::Identity).GetBox();
+			FObb PartBox;
+
+			if (LocalBox.GetExtent().IsNearlyZero() || !MakeObb(Component->GetComponentTransform().ToMatrixWithScale(), LocalBox, PartBox))
+			{
+				continue;
+			}
+
+			FPiecePart& Part = PieceParts.AddDefaulted_GetRef();
+			Part.Component = Component;
+			Part.LocalBox = LocalBox;
+
+			PiecesBounds += GetBounds(PartBox);
+		}
+	}
+}
+
+void AMyHexBridge::RefreshPiecesIfAttachChanged() const
+{
+	if (PiecesAttachCount == INDEX_NONE || !BridgeSpline || BridgeSpline->GetAttachChildren().Num() == PiecesAttachCount)
+	{
+		return;
+	}
+
+	// While generating, the graph is still adding (or, refreshed in the editor, has just removed) its pieces, and
+	// OnGraphGenerated caches them at the end. Collapsing, the pieces only go, and the bridge is out of GetLiveBridges.
+	if ((PCGComponent && PCGComponent->IsGenerating()) || IsCollapsingOrCollapsed())
+	{
+		return;
+	}
+
+	CachePieces();
+}
+
+const FBox& AMyHexBridge::GetPiecesBounds() const
+{
+	RefreshPiecesIfAttachChanged();
+	return PiecesBounds;
+}
+
+bool AMyHexBridge::FindGeometricTouch(TConstArrayView<FVector> CapsuleStart, TConstArrayView<FVector> CapsuleEnd, TConstArrayView<float> CapsuleRadius, const FTransform& BoxToWorld, const FVector& BoxHalfExtent, FVector& OutTouchPoint) const
+{
+	using namespace MyHexGeometry;
+
+	RefreshPiecesIfAttachChanged();
+
+	if (!PiecesBounds.IsValid || (PieceISMs.IsEmpty() && PieceParts.IsEmpty()))
+	{
+		return false;
+	}
+
+	// Each shape's world bounds, and the query bounds around them all (inline: no heap allocation up to 16 capsules)
+	const int32 NumCapsules = FMath::Min3(CapsuleStart.Num(), CapsuleEnd.Num(), CapsuleRadius.Num());
+
+	TArray<FBox, TInlineAllocator<16>> CapsuleBounds;
+	CapsuleBounds.SetNumUninitialized(NumCapsules);
+
+	FBox QueryBounds(ForceInit);
+
+	for (int32 Index = 0; Index < NumCapsules; ++Index)
+	{
+		const FVector Pad(FMath::Max(CapsuleRadius[Index], 0.f));
+		CapsuleBounds[Index] = FBox(CapsuleStart[Index].ComponentMin(CapsuleEnd[Index]) - Pad, CapsuleStart[Index].ComponentMax(CapsuleEnd[Index]) + Pad);
+		QueryBounds += CapsuleBounds[Index];
+	}
+
+	const bool bHasBox = !BoxHalfExtent.IsNearlyZero();
+	const FObb QueryBox = MakeObb(BoxToWorld, BoxHalfExtent);
+	const FBox QueryBoxBounds = bHasBox ? GetBounds(QueryBox) : FBox(ForceInit);
+
+	if (bHasBox)
+	{
+		QueryBounds += QueryBoxBounds;
+	}
+
+	if (!QueryBounds.IsValid || !QueryBounds.Intersect(PiecesBounds))
+	{
+		return false;
+	}
+
+	// One piece's box against the capsules, then the box; on a touch OutTouchPoint is set
+	auto TouchesPiece = [&](const FObb& PieceBox)
+	{
+		const FBox PieceBounds = GetBounds(PieceBox);
+		const double PieceRadius = PieceBox.Extent.Size();
+
+		for (int32 Index = 0; Index < NumCapsules; ++Index)
+		{
+			const double Radius = FMath::Max(CapsuleRadius[Index], 0.f);
+
+			// The capsule's bounds, then the piece's bounding sphere, then exact
+			if (!CapsuleBounds[Index].Intersect(PieceBounds)
+				|| PointSegmentDistanceSquared(PieceBox.Center, CapsuleStart[Index], CapsuleEnd[Index]) > FMath::Square(Radius + PieceRadius))
+			{
+				continue;
+			}
+
+			FVector OnPiece;
+
+			if (SegmentObbDistanceSquared(PieceBox, CapsuleStart[Index], CapsuleEnd[Index], OnPiece) <= FMath::Square(Radius))
+			{
+				OutTouchPoint = OnPiece;
+				return true;
+			}
+		}
+
+		if (bHasBox && QueryBoxBounds.Intersect(PieceBounds) && ObbsOverlap(PieceBox, QueryBox))
+		{
+			OutTouchPoint = ClosestPointOnObb(PieceBox, QueryBox.Center);
+			return true;
+		}
+
+		return false;
+	};
+
+	for (const FPieceISM& Piece : PieceISMs)
+	{
+		const UInstancedStaticMeshComponent* ISM = Piece.ISM.Get();
+		const UStaticMesh* Mesh = ISM ? ISM->GetStaticMesh() : nullptr;
+
+		if (!Mesh || !Piece.Bounds.Intersect(QueryBounds))
+		{
+			continue;
+		}
+
+		// Per instance first the test of UInstancedStaticMeshComponent::GetInstancesOverlappingBox (the query bounds
+		// in component space against the mesh box through the instance matrix), inline so there is no result array
+		const FMatrix ComponentToWorld = ISM->GetComponentTransform().ToMatrixWithScale();
+		const FBox LocalQuery = QueryBounds.TransformBy(ComponentToWorld.Inverse());
+		const FBox MeshBox = Mesh->GetBounds().GetBox();
+
+		for (const FInstancedStaticMeshInstanceData& Instance : ISM->PerInstanceSMData)
+		{
+			if (!MeshBox.TransformBy(Instance.Transform).Intersect(LocalQuery))
+			{
+				continue;
+			}
+
+			FObb PieceBox;
+
+			if (MakeObb(Instance.Transform * ComponentToWorld, MeshBox, PieceBox) && TouchesPiece(PieceBox))
+			{
+				return true;
+			}
+		}
+	}
+
+	// The attached actors' other parts (a handful, none on the torches): where the component is now
+	for (const FPiecePart& Part : PieceParts)
+	{
+		const UPrimitiveComponent* Component = Part.Component.Get();
+		FObb PieceBox;
+
+		if (Component && MakeObb(Component->GetComponentTransform().ToMatrixWithScale(), Part.LocalBox, PieceBox) && TouchesPiece(PieceBox))
+		{
+			return true;
+		}
+	}
+
+	return false;
 }
 
 
@@ -345,6 +737,12 @@ void AMyHexBridge::StartCollapse(bool bWithDebris)
 
 	const float Length = BridgeSpline->GetSplineLength();
 
+	// Where the front starts, as a distance along the spline: the broken end, or the deck point
+	// nearest CollapseFrontPoint (a whole collapse). It spreads both ways from there.
+	const float FrontDistance = bCollapseFromPoint
+		? BridgeSpline->GetDistanceAlongSplineAtSplineInputKey(BridgeSpline->FindInputKeyClosestToWorldLocation(CollapseFrontPoint))
+		: (bCollapseFromStart ? 0.f : Length);
+
 	// The same jitter on every machine, so the walk colliders go at about the same time everywhere
 	FRandomStream Stream(HashCombine(GetTypeHash(Ends.Start.Location), GetTypeHash(Ends.End.Location)));
 
@@ -352,8 +750,7 @@ void AMyHexBridge::StartCollapse(bool bWithDebris)
 	{
 		const float Key = BridgeSpline->FindInputKeyClosestToWorldLocation(WorldLoc);
 		const float Distance = BridgeSpline->GetDistanceAlongSplineAtSplineInputKey(Key);
-		const float FromBrokenEnd = bCollapseFromStart ? Distance : Length - Distance;
-		return FMath::Max(FromBrokenEnd, 0.f) / CollapseSpeed + Stream.FRandRange(0.f, CollapseJitter);
+		return FMath::Abs(Distance - FrontDistance) / CollapseSpeed + Stream.FRandRange(0.f, CollapseJitter);
 	};
 
 	// Deep or tiny pieces just vanish (DebrisMaxDepth, DebrisMinRadius)
@@ -426,18 +823,15 @@ void AMyHexBridge::StartCollapse(bool bWithDebris)
 
 	// Actors the graph spawned (torches): removed when the front reaches them
 	TArray<AActor*> Attached;
-	GetAttachedActors(Attached);
+	GetPieceActors(Attached);
 
 	for (AActor* Child : Attached)
 	{
-		if (IsValid(Child) && !Child->GetIsReplicated())
-		{
-			FCollapsePiece Piece;
-			Piece.Actor = Child;
-			Piece.WorldTransform = Child->GetActorTransform();
-			Piece.Time = TimeAt(Piece.WorldTransform.GetLocation());
-			CollapsePieces.Add(Piece);
-		}
+		FCollapsePiece Piece;
+		Piece.Actor = Child;
+		Piece.WorldTransform = Child->GetActorTransform();
+		Piece.Time = TimeAt(Piece.WorldTransform.GetLocation());
+		CollapsePieces.Add(Piece);
 	}
 
 	CollapseOrder.Reserve(CollapsePieces.Num());
@@ -498,8 +892,10 @@ void AMyHexBridge::StartCollapse(bool bWithDebris)
 		}
 	}
 
-	UE_LOG(LogTemp, Verbose, TEXT("%s: collapsing %d pieces from the %s end (debris %d)"),
-		*GetName(), CollapsePieces.Num(), bCollapseFromStart ? TEXT("start") : TEXT("end"), bWithDebris ? 1 : 0);
+	UE_LOG(LogTemp, Verbose, TEXT("%s: collapsing %d pieces from %.0f cm along the deck (%s, debris %d)"),
+		*GetName(), CollapsePieces.Num(), FrontDistance,
+		bCollapseFromPoint ? TEXT("touch point, both ways") : (bCollapseFromStart ? TEXT("start end") : TEXT("far end")),
+		bWithDebris ? 1 : 0);
 
 	SetActorTickEnabled(true);
 	AdvanceCollapse();
@@ -741,6 +1137,8 @@ void AMyHexBridge::SpawnDebrisMesh(UInstancedStaticMeshComponent* Source, const 
 
 void AMyHexBridge::OnGraphGenerated(UPCGComponent* InComponent)
 {
+	CachePieces();
+
 	if (MaxDrawDistance <= 0.f)
 	{
 		return;
@@ -802,7 +1200,7 @@ void AMyHexBridge::DebugCollapse(const FVector& Near)
 		return;
 	}
 
-	bEndTileCollapsed = true;
+	MarkCollapsed();
 	bCollapseFromStart = FVector::DistSquared2D(Near, Ends.Start.Location) <= FVector::DistSquared2D(Near, Ends.End.Location);
 	StartCollapse(/*bWithDebris=*/true);
 }

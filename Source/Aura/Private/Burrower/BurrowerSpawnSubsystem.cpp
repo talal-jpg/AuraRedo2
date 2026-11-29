@@ -3,6 +3,8 @@
 
 #include "Burrower/BurrowerSpawnSubsystem.h"
 
+#include "Airship/AirshipPawn.h"
+#include "Airship/AirshipSubsystem.h"
 #include "Burrower/BurrowerCharacter.h"
 #include "Burrower/BurrowerSettings.h"
 #include "Engine/AssetManager.h"
@@ -18,6 +20,69 @@
 #include "TimerManager.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogBurrowerSpawn, Log, All);
+
+// Named, not anonymous: the unity build compiles this file together with others
+namespace BurrowerSpawnPrivate
+{
+	/** Where SpawnBehind puts a ship-borne player's Burrower, and what the despawn check measures from (FindShipSpawn). */
+	struct FShipSpawn
+	{
+		const AAirshipPawn* Ship = nullptr;
+
+		/** The centre of the circle the Burrower will fly round the ship: the hull centre + ShipOrbitHeightOffset. */
+		FVector CircleCentre = FVector::ZeroVector;
+
+		/** Flat distance (cm) of the spawn from CircleCentre: the larger of SpawnDistanceBehind and the capture radius. */
+		double Distance = 0.0;
+	};
+
+	/**
+	 * Aboard a living ship (UAirshipSubsystem::FindShipCarrying: the ship itself for its pilot, or the ship a gunner or
+	 * a deck rider rides): its circle and spawn distance for a Burrower with Defaults' values (the class defaults,
+	 * BP_Burrower's own), from the hull (ABurrowerCharacter::GetShipHullCircle). False on foot, aboard a dead ship, or
+	 * with no hull: the player path then.
+	 */
+	bool FindShipSpawn(const APawn* Pawn, const ABurrowerCharacter& Defaults, const UBurrowerSettings& Settings, FShipSpawn& OutSpawn)
+	{
+		const AAirshipPawn* Ship = UAirshipSubsystem::FindShipCarrying(Pawn);
+		FVector HullCentre = FVector::ZeroVector;
+		double HullHalfDiagonal = 0.0;
+
+		if (!IsValid(Ship) || Ship->IsAirshipDead() || !ABurrowerCharacter::GetShipHullCircle(Ship, HullCentre, HullHalfDiagonal))
+		{
+			return false;
+		}
+
+		OutSpawn.Ship = Ship;
+		OutSpawn.CircleCentre = HullCentre + FVector(0.0, 0.0, Defaults.GetShipOrbitHeightOffset());
+
+		// Just outside the capture ring, or SpawnDistanceBehind when that is more
+		OutSpawn.Distance = FMath::Max(Defaults.GetShipCaptureRadius(HullHalfDiagonal), static_cast<double>(Settings.SpawnDistanceBehind));
+		return true;
+	}
+
+	/**
+	 * Further than DespawnDistance from its player. Aboard a ship (FindShipSpawn, with the Burrower's own values) from
+	 * the ship circle's centre, and the limit pushed out as far as the ship spawn is beyond SpawnDistanceBehind, so a
+	 * value that keeps an on-foot spawn keeps a ship-borne one. Measured from the pawn, the ship spawn is about 51.5 m
+	 * from a pilot's (the ship's root) and about 77 m from a bow gunner, so a DespawnDistance above SpawnDistanceBehind
+	 * but under those would remove every ship-borne spawn at the next poll.
+	 */
+	bool IsBeyondDespawnDistance(const ABurrowerCharacter& Burrower, const APawn& Pawn, const UBurrowerSettings& Settings)
+	{
+		FVector From = Pawn.GetActorLocation();
+		double Limit = Settings.DespawnDistance;
+		FShipSpawn ShipSpawn;
+
+		if (FindShipSpawn(&Pawn, Burrower, Settings, ShipSpawn))
+		{
+			From = ShipSpawn.CircleCentre;
+			Limit += ShipSpawn.Distance - Settings.SpawnDistanceBehind;
+		}
+
+		return FVector::DistSquared(Burrower.GetActorLocation(), From) > FMath::Square(Limit);
+	}
+}
 
 
 // =============================================================================
@@ -229,8 +294,10 @@ void UBurrowerSpawnSubsystem::Poll()
 
 		FPlayerEntry& Entry = FindOrAddEntry(PlayerState, Settings);
 
-		// Aboard a ship (the pawn is the ship he pilots, or a character riding or manning one) counts as no pawn: no
-		// spawn, his countdown holds, his Burrower waits instead of carving through the platforms toward the ship
+		// Aboard a ship (the pawn is the ship he pilots, or a character riding or manning one) during a match with
+		// bTargetShipBorneDuringMatch off counts as no pawn (IsLivingTarget): no spawn, his countdown holds, his Burrower
+		// waits instead of carving through the platforms toward the ship. On (the default) or with the match off he
+		// stays a target, and taking the helm is a new pawn (the ship): retargeted, with the respawn grace
 		APawn* Pawn = PlayerState->GetPawn();
 		APawn* LivingPawn = ABurrowerCharacter::IsLivingTarget(Pawn, Settings.bOnlyCombatPawns) ? Pawn : nullptr;
 
@@ -292,9 +359,8 @@ void UBurrowerSpawnSubsystem::UpdateEntryBurrowers(FPlayerEntry& Entry, APawn* L
 			continue;
 		}
 
-		// Too far behind its player: removed, comes back behind them after SpawnInterval
-		if (LivingPawn && Settings.DespawnDistance > 0.f
-			&& FVector::DistSquared(Burrower->GetActorLocation(), LivingPawn->GetActorLocation()) > FMath::Square(static_cast<double>(Settings.DespawnDistance)))
+		// Too far behind its player (aboard a ship: its circle): removed, comes back behind them after SpawnInterval
+		if (LivingPawn && Settings.DespawnDistance > 0.f && BurrowerSpawnPrivate::IsBeyondDespawnDistance(*Burrower, *LivingPawn, Settings))
 		{
 			Burrower->Destroy();
 			Entry.Burrowers.RemoveAtSwap(Index);
@@ -352,8 +418,30 @@ ABurrowerCharacter* UBurrowerSpawnSubsystem::SpawnBehind(FPlayerEntry& Entry, AP
 
 	// Behind the player (against their velocity, or their facing when slow), facing them
 	const FVector PawnLocation = Pawn->GetActorLocation();
-	const FVector Behind = ABurrowerCharacter::GetBehindDirection(Pawn, Settings.MinSpeedForVelocityDirection);
-	const FVector Location = PawnLocation + Behind * Settings.SpawnDistanceBehind + FVector(0.0, 0.0, Settings.SpawnHeightOffset);
+	FVector Behind = ABurrowerCharacter::GetBehindDirection(Pawn, Settings.MinSpeedForVelocityDirection);
+	FVector Location = PawnLocation + Behind * Settings.SpawnDistanceBehind + FVector(0.0, 0.0, Settings.SpawnHeightOffset);
+	FString ModeText = FString::Printf(TEXT("player, %.0f cm behind"), Settings.SpawnDistanceBehind);
+
+	// Aboard a living ship (a pilot's pawn is the ship itself, which FindShipCarrying returns; a gunner or a deck
+	// rider rides it): behind the ship instead, out past the circle the Burrower will fly round it
+	// (ResolveOrbitCircle). A gunner's velocity is 0 and a deck rider's leaves out the ship's motion, so behind him can
+	// be inside the hull or ahead of the bow. The orbit values come from the class defaults (BP_Burrower's own).
+	const ABurrowerCharacter* Defaults = GetDefault<ABurrowerCharacter>(Class);
+	BurrowerSpawnPrivate::FShipSpawn ShipSpawn;
+
+	if (BurrowerSpawnPrivate::FindShipSpawn(Pawn, *Defaults, Settings, ShipSpawn))
+	{
+		// As high above the ship circle as a player's spawn is above his (SpawnHeightOffset against FollowHeightOffset,
+		// level with the defaults)
+		const double Height = Settings.SpawnHeightOffset - Defaults->GetFollowHeightOffset();
+
+		// GetBehindDirection takes any pawn: the hull is the ship's simulating root, so against its physics velocity
+		// above MinSpeedForVelocityDirection, else against its bow (+X)
+		Behind = ABurrowerCharacter::GetBehindDirection(ShipSpawn.Ship, Settings.MinSpeedForVelocityDirection);
+		Location = ShipSpawn.CircleCentre + Behind * ShipSpawn.Distance + FVector(0.0, 0.0, Height);
+		ModeText = FString::Printf(TEXT("ship %s, %.0f cm from its hull centre"), *ShipSpawn.Ship->GetName(), ShipSpawn.Distance);
+	}
+
 	const FRotator Rotation(0.0, (-Behind).Rotation().Yaw, 0.0);
 	const FTransform SpawnTransform(Rotation, Location);
 
@@ -385,7 +473,8 @@ ABurrowerCharacter* UBurrowerSpawnSubsystem::SpawnBehind(FPlayerEntry& Entry, AP
 
 	Entry.Burrowers.Add(Burrower);
 
-	UE_LOG(LogBurrowerSpawn, Log, TEXT("Spawned %s (level %d) behind %s at %s"), *Burrower->GetName(), Burrower->CharacterLevel, *Pawn->GetName(), *Location.ToCompactString());
+	UE_LOG(LogBurrowerSpawn, Log, TEXT("Spawned %s (level %d) behind %s at %s (%s)"), *Burrower->GetName(), Burrower->CharacterLevel, *Pawn->GetName(),
+		*Location.ToCompactString(), *ModeText);
 
 	return Burrower;
 }

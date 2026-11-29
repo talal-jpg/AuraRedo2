@@ -71,13 +71,28 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Spawning")
 	bool bRespawnAfterDeath = true;
 
-	/** A Burrower further than this (cm) from its living player is removed (and comes back after SpawnInterval). 0 = never. */
+	/**
+	 * A Burrower further than this (cm) from its living player is removed (and comes back after SpawnInterval). 0 = never.
+	 * Aboard a living ship it is measured from the centre of the Burrower's circle round the ship instead, and pushed
+	 * out as far as the ship spawn is beyond SpawnDistanceBehind (out past that circle, about 51.5 m from the hull
+	 * centre). Keep it above SpawnDistanceBehind, and behind a moving ship with room for a fresh Burrower falling back
+	 * while it speeds up from rest, about v^2 / (2 x ShipChaseAcceleration): 10 m at 40 m/s, 16 m at 50, 35 m at 75.
+	 */
 	UPROPERTY(Config, EditAnywhere, Category = "Spawning", meta = (ClampMin = "0.0"))
 	float DespawnDistance = 0.f;
 
 	/** Only pawns with the combat interface (the player characters) get Burrowers, so menu or spectator pawns don't. */
 	UPROPERTY(Config, EditAnywhere, Category = "Spawning")
 	bool bOnlyCombatPawns = true;
+
+	/**
+	 * During a team match a player aboard an airship (piloting, manning a gun, riding on deck) stays a target, and his
+	 * Burrower chases and circles the ship as outside a match: on its way out to a ship in the lanes it may carve a path
+	 * through the platforms. Off: ship-borne players are no targets while a match runs (SPEC_B B5.5): no spawn for
+	 * them, their Burrower waits until they are back on foot.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Spawning")
+	bool bTargetShipBorneDuringMatch = true;
 
 	/** Seconds between the server's checks of the players (joins, leaves, respawns, deaths, countdowns). */
 	UPROPERTY(Config, EditAnywhere, Category = "Spawning", meta = (ClampMin = "0.05"))

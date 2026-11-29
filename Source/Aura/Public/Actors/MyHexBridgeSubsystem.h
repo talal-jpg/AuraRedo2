@@ -83,6 +83,22 @@ public:
 	bool TryConsumeCullBudget();
 
 	/**
+	 * Server. A bridge has started collapsing (an end tile fell, or AMyHexBridge::CollapseWholeFrom):
+	 * no later batch builds a bridge on either of its two end edges (tile + open side), so a bridge
+	 * the Burrower brought down between intact tiles is never rebuilt there. Its record goes with the
+	 * next batch, like one whose end tile fell.
+	 */
+	void NotifyBridgeCollapsing(const AMyHexBridge& Bridge);
+
+	/**
+	 * Every machine, unlike the rest of this subsystem: AMyHexBridge::BeginPlay / EndPlay keep this list of bridge
+	 * actors, which AMyHexBridge::GetLiveBridges reads (no actor iterator).
+	 */
+	void RegisterBridgeActor(AMyHexBridge& Bridge);
+	void UnregisterBridgeActor(AMyHexBridge& Bridge);
+	const TArray<TWeakObjectPtr<AMyHexBridge>>& GetBridgeActors() const { return BridgeActors; }
+
+	/**
 	 * Platform HexRadius / 100 (the largest registered so far, 1 before any). The planner's horizontal
 	 * lengths (Hex Bridges settings and planner constants, tuned for HexRadius 100) are multiplied by it.
 	 */
@@ -187,6 +203,9 @@ private:
 
 		/** GridSize <= 2: the end rules allow a stepping stone with two close ends. */
 		bool bIslet = false;
+
+		/** Edges a collapsed bridge left from (NotifyBridgeCollapsing): never bridged again. */
+		TArray<FEdgeTile> CollapsedEdges;
 	};
 
 	/** A bridge that exists (or, during a batch, is planned), kept so later batches know what is linked. */
@@ -289,6 +308,9 @@ private:
 
 	/** Bridges built so far (pruned when a bridge or one of its platforms goes). */
 	TArray<FBridgeRecord> Bridges;
+
+	/** Every machine: the bridge actors that have begun play and not ended it (RegisterBridgeActor). */
+	TArray<TWeakObjectPtr<AMyHexBridge>> BridgeActors;
 
 	/** Trace results per (edge key, edge key), valid for the current burst. */
 	TMap<TPair<uint64, uint64>, bool> TraceCache;

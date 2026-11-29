@@ -806,8 +806,9 @@ void AMyHexPlatform::UnregisterPathBridge(AMyHexBridge* Bridge)
 		return;
 	}
 
-	// Destroyed because one of its end tiles fell: the walkway to it stays, so nothing regenerates
-	if (Bridge->HasEndTileCollapsed())
+	// Destroyed because it collapsed (one of its end tiles fell, or the whole bridge went with
+	// CollapseWholeFrom): the walkway to it stays, so nothing regenerates
+	if (Bridge->IsCollapsingOrCollapsed())
 	{
 		for (const FMyHexBridgeEnd* End : { &Bridge->GetEnds().Start, &Bridge->GetEnds().End })
 		{
