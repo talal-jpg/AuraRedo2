@@ -88,6 +88,7 @@ namespace MyTags
 	UE_DEFINE_GAMEPLAY_TAG(GameplayCue_Shards,"GameplayCue.Shards")
 	UE_DEFINE_GAMEPLAY_TAG(GameplayCue_Beam,"GameplayCue.Beam")
 	UE_DEFINE_GAMEPLAY_TAG(GameplayCue_BeamCharge,"GameplayCue.BeamCharge")
+	UE_DEFINE_GAMEPLAY_TAG(GameplayCue_BeamSplash,"GameplayCue.BeamSplash")
 	UE_DEFINE_GAMEPLAY_TAG(GameplayCue_GunShootLooping,"GameplayCue.GunShootLooping")
 	
 	

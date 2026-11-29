@@ -9,6 +9,8 @@
 #include "TimerManager.h"
 #include "Abilities/GameplayAbilityTargetTypes.h"
 #include "AbilitySystem/Data/MyGameplayTags.h"
+#include "AbilitySystem/GameplayCues/MyBeamSplashCueRelay.h"
+#include "AbilitySystem/GameplayCues/MyBeamSplashSphere.h"
 #include "Camera/CameraShakeBase.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/PrimitiveComponent.h"
@@ -89,14 +91,123 @@ namespace
 	}
 }
 
+UGA_Beam::UGA_Beam()
+{
+	SplashGameplayCue=MyTags::GameplayCue_BeamSplash;
+	ChargePreviewClass=AMyBeamSplashSphere::StaticClass();
+}
+
 void UGA_Beam::OnServerMouseCursorData(const FGameplayAbilityTargetDataHandle& Data)
 {
 	Super::OnServerMouseCursorData(Data);
 	
+	// The release's aim arrives with the release: the charge ends here on the server (on the shooter's machine
+	// InputReleased already ended it)
+	MarkChargeReleased();
 	if (bApplyDamageOnRelease)
 	{
 		ApplyBeamDamage(Data);
 	}
+}
+
+void UGA_Beam::ActivateAbility(const FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* ActorInfo,const FGameplayAbilityActivationInfo ActivationInfo,const FGameplayEventData* TriggerEventData)
+{
+	const UWorld* World=GetWorld();
+	ChargeStartTime=World?World->GetTimeSeconds():0.0;
+	ChargeReleaseTime=-1.0;
+	
+	Super::ActivateAbility(Handle,ActorInfo,ActivationInfo,TriggerEventData);
+	
+	// The graph may have ended the ability already (EndAbility removes the preview)
+	if (bShowChargePreview && IsActive() && IsLocallyControlled())
+	{
+		StartChargePreview();
+	}
+}
+
+void UGA_Beam::InputReleased(const FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* ActorInfo,const FGameplayAbilityActivationInfo ActivationInfo)
+{
+	Super::InputReleased(Handle,ActorInfo,ActivationInfo);
+	
+	MarkChargeReleased();
+	StopChargePreview();
+}
+
+void UGA_Beam::EndAbility(const FGameplayAbilitySpecHandle Handle,const FGameplayAbilityActorInfo* ActorInfo,const FGameplayAbilityActivationInfo ActivationInfo,bool bReplicateEndAbility,bool bWasCancelled)
+{
+	StopChargePreview();
+	MarkChargeReleased();
+	
+	Super::EndAbility(Handle,ActorInfo,ActivationInfo,bReplicateEndAbility,bWasCancelled);
+}
+
+void UGA_Beam::MarkChargeReleased()
+{
+	if (ChargeStartTime>=0.0 && ChargeReleaseTime<0.0)
+	{
+		const UWorld* World=GetWorld();
+		ChargeReleaseTime=World?World->GetTimeSeconds():ChargeStartTime;
+	}
+}
+
+float UGA_Beam::GetChargeTime() const
+{
+	if (ChargeStartTime<0.0) return 0.f;
+	const UWorld* World=GetWorld();
+	const double ChargeEnd=ChargeReleaseTime>=0.0?ChargeReleaseTime:(World?World->GetTimeSeconds():ChargeStartTime);
+	return float(FMath::Max(ChargeEnd-ChargeStartTime,0.0));
+}
+
+float UGA_Beam::GetSplashRadiusForChargeTime(float ChargeTime) const
+{
+	if (!bScaleSplashWithCharge) return Splash.Radius;
+	const float Charge=FullChargeTime>KINDA_SMALL_NUMBER?FMath::Clamp(ChargeTime/FullChargeTime,0.f,1.f):1.f;
+	return Splash.Radius*FMath::Lerp(FMath::Clamp(MinChargeSplashScale,0.f,1.f),1.f,Charge);
+}
+
+void UGA_Beam::StartChargePreview()
+{
+	StopChargePreview();
+	AActor* Avatar=GetAvatarActorFromActorInfo();
+	UWorld* World=Avatar?Avatar->GetWorld():nullptr;
+	AMyPlayerController2* PC=Avatar?Cast<AMyPlayerController2>(Avatar->GetInstigatorController()):nullptr;
+	if (!World || !PC || !PC->IsLocalController()) return;
+	
+	AMyBeamSplashSphere* Preview=AMyBeamSplashSphere::SpawnSphere(*World,ChargePreviewClass,Avatar->GetActorLocation(),ChargePreviewMaterial,ChargePreviewColor,ChargePreviewOpacity);
+	if (!Preview) return;
+	// After the controller's tick, which refreshes the crosshair trace
+	Preview->AddTickPrerequisiteActor(PC);
+	
+	const TWeakObjectPtr<UGA_Beam> WeakThis(this);
+	const TWeakObjectPtr<AMyPlayerController2> WeakPC(PC);
+	Preview->Follow([WeakThis,WeakPC](FVector& OutCenter,float& OutRadius)
+	{
+		const UGA_Beam* Ability=WeakThis.Get();
+		const AMyPlayerController2* Controller=WeakPC.Get();
+		if (!Ability || !Controller || !Ability->IsActive()) return EMyBeamSplashSphereFollow::Destroy;
+		
+		// Where the crosshair is: the splash lands on the first enemy along the beam, which is there or in front of it
+		// (sentinels are not in the crosshair trace)
+		const FHitResult& Aim=Controller->HitResultLineTrace;
+		const APawn* Pawn=Controller->GetPawn();
+		if (!Pawn || !Aim.bBlockingHit || FVector::DistSquared(Pawn->GetActorLocation(),Aim.ImpactPoint)>FMath::Square(Ability->BeamRange))
+		{
+			return EMyBeamSplashSphereFollow::Hide;
+		}
+		OutCenter=Aim.ImpactPoint;
+		OutRadius=Ability->GetSplashRadiusForChargeTime(Ability->GetChargeTime());
+		return EMyBeamSplashSphereFollow::Show;
+	});
+	ChargePreview=Preview;
+}
+
+void UGA_Beam::StopChargePreview()
+{
+	if (AMyBeamSplashSphere* Preview=ChargePreview.Get())
+	{
+		Preview->Destroy();
+	}
+	ChargePreview.Reset();
 }
 
 bool UGA_Beam::ApplyBeamDamage(const FGameplayAbilityTargetDataHandle& TargetData)
@@ -182,11 +293,13 @@ bool UGA_Beam::ApplyBeamDamage(const FGameplayAbilityTargetDataHandle& TargetDat
 	// TG_PostPhysics, when every phase of the frame but FrameEnd is done (as GA_GunShoot)
 	const TWeakObjectPtr<UWorld> WeakWorld(World);
 	const TWeakObjectPtr<AActor> WeakAvatar(Avatar);
-	const TWeakObjectPtr<UAbilitySystemComponent> WeakSourceASC(SourceASC);
 	const TWeakObjectPtr<AActor> WeakHitCharacter(HitCharacter);
-	const FMySplashDamageSettings SplashSettings=Splash;
+	// The splash grows with the hold
+	FMySplashDamageSettings SplashSettings=Splash;
+	SplashSettings.Radius=GetSplashRadiusForChargeTime(GetChargeTime());
 	const bool bSplashOnlyOnEnemy=bSplashOnlyOnEnemyHit;
 	const FGameplayTag CueTag=SplashGameplayCue;
+	const int32 MaxArcs=MaxSplashArcs;
 	const float SentinelRadius=BeamSentinelRadius;
 	const double Range=BeamRange;
 	const FString AbilityName=GetName();
@@ -282,19 +395,38 @@ bool UGA_Beam::ApplyBeamDamage(const FGameplayAbilityTargetDataHandle& TargetDat
 		const FMySplashDamageResult Result=UMySplashDamageLibrary::ApplySplashDamageWithSpecs(*WorldNow,AvatarNow,Center,SplashSettings,
 			SplashCharacterSpec,SplashSentinelSpec,IgnoreActors,IgnoreSentinel);
 		
-		UAbilitySystemComponent* SourceASCNow=WeakSourceASC.Get();
-		if (CueTag.IsValid() && SourceASCNow)
+		if (CueTag.IsValid())
 		{
-			FGameplayCueParameters CueParameters;
-			CueParameters.Location=Center;
-			CueParameters.RawMagnitude=SplashSettings.Radius;
-			CueParameters.Instigator=AvatarNow;
-			CueParameters.EffectCauser=AvatarNow;
-			SourceASCNow->ExecuteGameplayCue(CueTag,CueParameters);
+			// The zone, and an arc from the hit enemy (the centre) to each enemy the splash hit, closest first. One relay
+			// carries them all to every machine (sentinels only exist here)
+			TArray<TPair<double,FVector>> Arcs;
+			Arcs.Reserve(Result.Characters.Num()+Result.Sentinels.Num());
+			for (const AActor* Character : Result.Characters)
+			{
+				if (!Character) continue;
+				FVector BoundsOrigin;
+				FVector BoundsExtent;
+				Character->GetActorBounds(/*bOnlyCollidingComponents*/true,BoundsOrigin,BoundsExtent);
+				const FVector Point=BoundsExtent.IsNearlyZero()?Character->GetActorLocation():BoundsOrigin;
+				Arcs.Emplace(FVector::DistSquared(Center,Point),Point);
+			}
+			for (const FMechSentinelHit& SentinelHit : Result.Sentinels)
+			{
+				Arcs.Emplace(FVector::DistSquared(Center,SentinelHit.ImpactPoint),SentinelHit.ImpactPoint);
+			}
+			Arcs.Sort([](const TPair<double,FVector>& A,const TPair<double,FVector>& B){ return A.Key<B.Key; });
+			TArray<FVector> ArcTargets;
+			ArcTargets.Reserve(FMath::Min(Arcs.Num(),MaxArcs));
+			for (const TPair<double,FVector>& Arc : Arcs)
+			{
+				if (ArcTargets.Num()>=MaxArcs) break;
+				ArcTargets.Add(Arc.Value);
+			}
+			AMyBeamSplashCueRelay::PlaySplashCue(*WorldNow,AvatarNow,CueTag,Center,SplashSettings.Radius,ArcTargets);
 		}
 		
-		UE_LOG(LogBeam,Verbose,TEXT("%s: hit %s (%.1f sentinel damage), splash %d character(s) and %d sentinel(s) (%.1f sentinel damage)."),*AbilityName,
-			bHitSentinel?TEXT("a sentinel"):(HitCharacterNow?*HitCharacterNow->GetName():TEXT("nothing")),HitDealt,Result.Characters.Num(),Result.Sentinels.Num(),Result.SentinelDamageDealt);
+		UE_LOG(LogBeam,Verbose,TEXT("%s: hit %s (%.1f sentinel damage), splash of %.0f cm: %d character(s) and %d sentinel(s) (%.1f sentinel damage)."),*AbilityName,
+			bHitSentinel?TEXT("a sentinel"):(HitCharacterNow?*HitCharacterNow->GetName():TEXT("nothing")),HitDealt,SplashSettings.Radius,Result.Characters.Num(),Result.Sentinels.Num(),Result.SentinelDamageDealt);
 	}));
 	return true;
 }
