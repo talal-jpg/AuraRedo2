@@ -17,9 +17,14 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
+#include "Mass/EntityFragments.h"
+#include "MassEntityManager.h"
+#include "MassEntityQuery.h"
+#include "MassExecutionContext.h"
 #include "MechSwarm/Combat/MechSentinelCombatLibrary.h"
 #include "MechSwarm/Core/MechSentinelSwarmRules.h"
 #include "MechSwarm/Core/MechSentinelSwarmSubsystem.h"
+#include "MechSwarm/Sentinel/MechSentinelFragments.h"
 #include "PlayerInput/MyPlayerController2.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogBeam, Log, All);
@@ -88,6 +93,83 @@ namespace
 		FVector Extent;
 		Actor.GetActorBounds(/*bOnlyCollidingComponents*/true,Origin,Extent);
 		return !Extent.IsNearlyZero() && FBox(Origin-Extent,Origin+Extent).ComputeSquaredDistanceToPoint(Point)<=FMath::Square(Slack);
+	}
+	
+	enum class EBeamSentinelLookup : uint8
+	{
+		Found,
+		None,
+		// A Mass phase may be running: the sentinels cannot be read now
+		Unknown,
+	};
+	
+	/**
+	 * The first living sentinel the beam's sweep (Start to End, BeamRadius thick) touches, ahead of Start, as the
+	 * server's splash finds it: OutPoint is the point of its capsule axis nearest the beam (QueryCapsule's ImpactPoint).
+	 * The authority reads the collision hash. A client has no hash (it is built on the authority only), so it tests the
+	 * capsules of the sentinels replicated to it, where it shows them. Reads Mass entities: Unknown while a Mass phase
+	 * may run next to the game thread (TG_PrePhysics to TG_PostPhysics, TG_LastDemotable).
+	 */
+	EBeamSentinelLookup FindFirstSentinelOnBeam(UWorld& World,const FVector& Start,const FVector& End,const float BeamRadius,FVector& OutPoint)
+	{
+		UMechSentinelSwarmSubsystem* Swarm=UMechSentinelSwarmSubsystem::Get(&World);
+		FMassEntityManager* EntityManager=Swarm?Swarm->GetEntityManager():nullptr;
+		if (!EntityManager) return EBeamSentinelLookup::None;
+		const ETickingGroup Group=ETickingGroup(World.TickGroup);
+		if (EntityManager->IsProcessing() || Group<=TG_PostPhysics || Group==TG_LastDemotable) return EBeamSentinelLookup::Unknown;
+		
+		const FVector Direction=(End-Start).GetSafeNormal();
+		const auto AlongBeam=[&](const FVector& Point){ return FVector::DotProduct(Point-Start,Direction); };
+		if (Swarm->HasAuthority())
+		{
+			TArray<FMechSentinelHit> Hits;
+			Swarm->QueryCapsule(Start,End,BeamRadius,Hits);
+			for (const FMechSentinelHit& Hit : Hits)
+			{
+				if (AlongBeam(Hit.ImpactPoint)>=0.0 && UMechSentinelCombatLibrary::IsSentinelAlive(&World,Hit.Sentinel))
+				{
+					OutPoint=Hit.ImpactPoint;
+					return EBeamSentinelLookup::Found;
+				}
+			}
+			return EBeamSentinelLookup::None;
+		}
+		
+		// The capsule as the collision hash builds it: along the sentinel's forward axis
+		FMassEntityQuery Query(EntityManager->AsShared());
+		Query.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly);
+		Query.AddRequirement<FMechSentinelStateFragment>(EMassFragmentAccess::ReadOnly);
+		Query.AddConstSharedRequirement<FMechSentinelParameters>(EMassFragmentPresence::All);
+		Query.AddTagRequirement<FMechSentinelTag>(EMassFragmentPresence::All);
+		Query.AddTagRequirement<FMechSentinelDeadTag>(EMassFragmentPresence::None);
+		FMassExecutionContext Context(*EntityManager,0.f,/*bFlushDeferredCommands*/false);
+		double BestAlong=TNumericLimits<double>::Max();
+		Query.ForEachEntityChunk(Context,[&](FMassExecutionContext& ChunkContext)
+		{
+			const FMechSentinelParameters& Params=ChunkContext.GetConstSharedFragment<FMechSentinelParameters>();
+			const TConstArrayView<FTransformFragment> Transforms=ChunkContext.GetFragmentView<FTransformFragment>();
+			const TConstArrayView<FMechSentinelStateFragment> States=ChunkContext.GetFragmentView<FMechSentinelStateFragment>();
+			const float HalfSegment=FMath::Max(0.f,Params.CapsuleHalfHeight-Params.CapsuleRadius);
+			const double Reach=double(BeamRadius)+Params.CapsuleRadius;
+			for (int32 Index=0;Index<ChunkContext.GetNumEntities();++Index)
+			{
+				if (States[Index].State==EMechSentinelState::Dead) continue;
+				const FTransform& Transform=Transforms[Index].GetTransform();
+				const FVector Center=Transform.GetLocation();
+				const FVector Axis=Transform.GetRotation().GetForwardVector().GetSafeNormal(UE_SMALL_NUMBER,FVector::ForwardVector)*HalfSegment;
+				FVector OnBeam;
+				FVector OnSentinel;
+				FMath::SegmentDistToSegmentSafe(Start,End,Center-Axis,Center+Axis,OnBeam,OnSentinel);
+				if (FVector::DistSquared(OnBeam,OnSentinel)>FMath::Square(Reach)) continue;
+				const double Along=AlongBeam(OnSentinel);
+				if (Along>=0.0 && Along<BestAlong)
+				{
+					BestAlong=Along;
+					OutPoint=OnSentinel;
+				}
+			}
+		});
+		return BestAlong<TNumericLimits<double>::Max()?EBeamSentinelLookup::Found:EBeamSentinelLookup::None;
 	}
 }
 
@@ -175,27 +257,63 @@ void UGA_Beam::StartChargePreview()
 	
 	AMyBeamSplashSphere* Preview=AMyBeamSplashSphere::SpawnSphere(*World,ChargePreviewClass,Avatar->GetActorLocation(),ChargePreviewMaterial,ChargePreviewColor,ChargePreviewOpacity);
 	if (!Preview) return;
-	// After the controller's tick, which refreshes the crosshair trace
+	// After the controller's tick, which refreshes the crosshair trace (the preview ticks in TG_PostUpdateWork anyway)
 	Preview->AddTickPrerequisiteActor(PC);
 	
 	const TWeakObjectPtr<UGA_Beam> WeakThis(this);
 	const TWeakObjectPtr<AMyPlayerController2> WeakPC(PC);
-	Preview->Follow([WeakThis,WeakPC](FVector& OutCenter,float& OutRadius)
+	// The last sentinel found, kept for the calls that cannot read the sentinels (the first one, from the activation)
+	TOptional<FVector> LastSentinelPoint;
+	Preview->Follow([WeakThis,WeakPC,LastSentinelPoint](FVector& OutCenter,float& OutRadius) mutable
 	{
 		const UGA_Beam* Ability=WeakThis.Get();
 		const AMyPlayerController2* Controller=WeakPC.Get();
 		if (!Ability || !Controller || !Ability->IsActive()) return EMyBeamSplashSphereFollow::Destroy;
-		
-		// Where the crosshair is: the splash lands on the first enemy along the beam, which is there or in front of it
-		// (sentinels are not in the crosshair trace)
-		const FHitResult& Aim=Controller->HitResultLineTrace;
 		const APawn* Pawn=Controller->GetPawn();
-		if (!Pawn || !Aim.bBlockingHit || FVector::DistSquared(Pawn->GetActorLocation(),Aim.ImpactPoint)>FMath::Square(Ability->BeamRange))
+		UWorld* PawnWorld=Pawn?Pawn->GetWorld():nullptr;
+		if (!PawnWorld) return EMyBeamSplashSphereFollow::Hide;
+		OutRadius=Ability->GetSplashRadiusForChargeTime(Ability->GetChargeTime());
+		
+		// Where the server's splash would land (ApplyBeamDamage), along the beam's line as the server builds it from
+		// the same aim. No line (it starts in a wall): no splash
+		const FHitResult& Aim=Controller->HitResultLineTrace;
+		FVector Start;
+		FVector End;
+		if (!UMechSentinelCombatLibrary::GetAimShotSegment(Aim,*Pawn,Ability->BeamRange,Start,End))
 		{
+			LastSentinelPoint.Reset();
 			return EMyBeamSplashSphereFollow::Hide;
 		}
+		const FVector Direction=(End-Start).GetSafeNormal();
+		const bool bAimInRange=Aim.bBlockingHit && FVector::DistSquared(Pawn->GetActorLocation(),Aim.ImpactPoint)<=FMath::Square(Ability->BeamRange);
+		
+		// Sentinels have no engine collision, so the crosshair trace passes through them (it often sees the sky behind
+		// them): the line is swept against them
+		FVector SentinelPoint;
+		switch (FindFirstSentinelOnBeam(*PawnWorld,Start,End,Ability->BeamSentinelRadius,SentinelPoint))
+		{
+		case EBeamSentinelLookup::Found:
+			LastSentinelPoint=SentinelPoint;
+			break;
+		case EBeamSentinelLookup::None:
+			LastSentinelPoint.Reset();
+			break;
+		case EBeamSentinelLookup::Unknown:
+			break;
+		}
+		if (LastSentinelPoint.IsSet())
+		{
+			// An enemy character in the crosshair before the sentinel takes the hit instead, as on the server
+			AActor* AimCharacter=bAimInRange?UMySplashDamageLibrary::FindDamageableActor(Aim.GetActor()):nullptr;
+			const bool bCharacterFirst=AimCharacter && UMySplashDamageLibrary::IsDamageableEnemy(AimCharacter,Pawn,Ability->bHitDamagesPlayers)
+				&& FVector::DotProduct(FVector(Aim.ImpactPoint)-Start,Direction)<FVector::DotProduct(LastSentinelPoint.GetValue()-Start,Direction);
+			OutCenter=bCharacterFirst?FVector(Aim.ImpactPoint):LastSentinelPoint.GetValue();
+			return EMyBeamSplashSphereFollow::Show;
+		}
+		
+		// Else at the crosshair's hit: a character there, or where the beam stops
+		if (!bAimInRange) return EMyBeamSplashSphereFollow::Hide;
 		OutCenter=Aim.ImpactPoint;
-		OutRadius=Ability->GetSplashRadiusForChargeTime(Ability->GetChargeTime());
 		return EMyBeamSplashSphereFollow::Show;
 	});
 	ChargePreview=Preview;

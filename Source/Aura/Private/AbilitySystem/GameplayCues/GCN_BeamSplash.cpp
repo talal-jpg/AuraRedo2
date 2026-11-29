@@ -68,16 +68,17 @@ bool UGCN_BeamSplash::OnExecute_Implementation(AActor* MyTarget, const FGameplay
 
 void UGCN_BeamSplash::SpawnArc(UWorld& World, const FVector& Start, const FVector& End) const
 {
-	// Not activated yet: the system's first frame must already see where the arc goes. The beam's ends are world
-	// positions, as GC_Beam gives them to the same effect
+	// Not activated yet: the system's first frame must already see where the arc goes. The system sits at the start;
+	// NS_ElectricBeam takes its start relative to the system and its end in the world, as GC_Beam gives them
 	UNiagaraComponent* Arc = UNiagaraFunctionLibrary::SpawnSystemAtLocation(&World, ArcSystem, Start, FRotator::ZeroRotator, FVector(1.f),
 		/*bAutoDestroy*/ true, /*bAutoActivate*/ false, ENCPoolMethod::None, /*bPreCullCheck*/ true);
 	if (!Arc)
 	{
 		return;
 	}
-	Arc->SetVariableVec3(ArcStartParameter, Start);
-	Arc->SetVariableVec3(ArcEndParameter, End);
+	const FTransform& SystemTransform = Arc->GetComponentTransform();
+	Arc->SetVariableVec3(ArcStartParameter, bArcStartIsRelative ? SystemTransform.InverseTransformPosition(Start) : Start);
+	Arc->SetVariableVec3(ArcEndParameter, bArcEndIsRelative ? SystemTransform.InverseTransformPosition(End) : End);
 	Arc->Activate(true);
 	if (ArcLifetime > 0.f)
 	{

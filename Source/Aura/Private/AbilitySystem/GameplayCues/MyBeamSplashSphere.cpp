@@ -14,6 +14,8 @@ AMyBeamSplashSphere::AMyBeamSplashSphere()
 {
 	PrimaryActorTick.bCanEverTick = true;
 	PrimaryActorTick.bStartWithTickEnabled = false;
+	// Outside the Mass phases: the charge preview's follow function reads the sentinels (Mass entities) each frame
+	PrimaryActorTick.TickGroup = TG_PostUpdateWork;
 	bReplicates = false;
 	SetCanBeDamaged(false);
 

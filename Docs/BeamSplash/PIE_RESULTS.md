@@ -158,3 +158,131 @@ python3 Docs/BeamSplash/scripts/pie/bs_report.py Saved/BeamSplash/pie/<run> --lo
 Docs/BeamSplash/scripts/harness/quit_keep_lock.sh; Docs/BeamSplash/scripts/harness/set_play_mode.sh listen 2   # editor closed
 # relaunch, then bs_run_listen.py / bs_run_listen_client_arcs.py; set_play_mode.sh standalone; quit_and_release.sh
 ```
+
+## 7. Follow-up fix (arcs, sky preview), 2026-11-29
+
+Talal saw two problems, solo and as a client: (1) the splash lightning did not run from the first enemy hit to the
+splash targets; (2) the charge preview did not show when aiming at sentinels with the sky behind them. The fix is
+a378f06 + ff6d075 (C++): `GCN_BeamSplash::SpawnArc` now gives NS_ElectricBeam's `Beam Start` relative to the system
+(0,0,0, as GC_Beam does) and `Beam End` in the world (`bArcStartIsRelative` true, `bArcEndIsRelative` false); the
+preview sweeps the beam's line against the sentinels (`QueryCapsule` on the authority, a Mass query of the replicated
+sentinels on a client). Tested at ad79aa3 + the harness fixes below, same map and settings as sections 4.1 and 4.2.
+
+**Result: both problems are fixed. No C++ change was needed, and no other start/end combination had to be tried.**
+
+### 7.1 Build (ff6d075)
+
+| What | Result |
+|---|---|
+| AuraEditor Linux Development, full build | Succeeded, 74 s |
+| GA_Beam.cpp, GCN_BeamSplash.cpp, MyBeamSplashSphere.cpp outside unity (adaptive build) | Succeeded, 33 s |
+| Warnings or errors in the changed files | none |
+
+The only warnings were the old `MainMenu.cpp:24` and `MainMenu2.cpp:38` `bIsFocusable` deprecations.
+
+### 7.2 Harness fixes
+
+- **Arc particles (bs_pie.py).** UE 5.8 no longer has `UNiagaraComponent::GetNiagaraParticlePositions_DebugOnly`, so
+  the first standalone run (`fix_standalone`) logged 80 AttributeErrors and checked no arc position. Each sample now
+  captures the arc's current frame into a transient sim cache (`NiagaraSimCacheFunctionLibrary.
+  capture_niagara_sim_cache_immediate`, rebasing off) and reads BlueElectricBeam's `Position`. It also records the
+  `Beam Start` / `Beam End` user parameters the cue set.
+- **Preview frames with the aim off the sentinel (bs_report.py).** Right after the press the harness's aim loop lags
+  a flying sentinel for 0.1 to 0.6 s (up to 5.5 degrees). On those frames the target was 110 to 233 cm from the aim
+  line, past the beam's reach (BeamSentinelRadius 40 + capsule radius 70 = 110 cm), and the harness's own 40 cm sweep
+  along the line found no sentinel. The beam would hit nothing there, so the preview hides, which is correct. The
+  report no longer counts these frames as misses but prints how many there were. A miss is now a frame where the
+  harness's line touches a sentinel and the preview is not on it, or where the preview shows against the sky with no
+  sentinel on the line. Three frames were at the very edge of the reach (a sentinel 104 to 110 cm from the harness's
+  line). The crosshair trace runs from the camera before the frame and the harness's line from the camera after it.
+  On those frames the preview hid; they are printed as "edge", not counted.
+- **Independent check of that change.** Two reviewers re-read result.json against GA_Beam.cpp and the engine source,
+  without my conclusions. They found no frame with a preview defect, but the "aim off" reason is only firm on the
+  authority. Rebuilt against the line through the previous frame's camera (the one the crosshair trace really used),
+  the target was 117 to 234 cm from the beam on the excluded authority frames of the decisive runs (fix_standalone2,
+  both host shots). The one authority edge frame was 105 cm from the harness's line and 123 cm from the real one, and
+  the preview moved onto that sentinel on the next frame. The harness's line and the real one are up to 34 cm apart
+  at 40 m. On a client, the harness compares against the server's sentinels while the client tests its own replicas,
+  so its excluded frames are not proven artefacts. They are within the client allowance (a quarter of the frames)
+  even if all counted as misses. One client edge frame (fix_listen2 #1, held 0.5 s) was 99 cm from the real line, and
+  the preview hid there, probably because of the client's lagging copy of the sentinel. Twelve fix_listen #1 frames
+  had the Burrower at the crosshair: the preview sat on it, which is the intended behaviour. The first standalone
+  run's two shot-0 frames are within 1 cm of the reach either way and cannot be decided. That run is not used for
+  the verdict. The arc measurement was confirmed: rebasing off gives world positions, and the first captured frame
+  is current. On all 9 measured arcs the particles cover the whole centre-to-target segment (both ends within 0.5 cm,
+  every tenth of the line filled), and each pairs with the target in its own `Beam End`.
+- **Listen grabs.** `xgrab_loop.sh` takes `WIN_RE='NetMode: Client'` to grab the PIE client's own window. The listen
+  plan grabs the client's view, and its zone grab waits 0.45 s (`zone_grab_at`) so that every arc is sampled first.
+- **Burrowers off for the listen rerun.** In the first listen run a Burrower (one follows every player since the
+  Burrower work) got in front of the client's camera during shot 1. The preview moved onto it and the beam hit it
+  (`hit BP_Burrower_C_0 ... splash of 600 cm: 0 character(s) and 0 sentinel(s)`), which is the right behaviour (an
+  enemy character in front of the sentinel takes the hit), but no arc was left to check. For the rerun
+  (`fix_listen2`), `UBurrowerSettings.bEnabled` was set false on the CDO in memory only (not saved).
+
+### 7.3 Standalone (`fix_standalone2`, `bs_run_fix_standalone.py`): ALL PASS
+
+```
+shot 0: server holds 2.000 s (server charge 2.000 s) -> expected radius 492.0 cm
+  relay (standalone): radius 492.0 (PASS, diff 0.00), centre [-372.8, -1197.3, 568.4], 1 arc target(s), alive 2.00 s
+  log: "splash of 492 cm: 0 character(s) and 1 sentinel(s)" -> radius 492 cm, 1 enemies; ArcTargets 1: PASS
+  arcs (standalone) run from the centre [-372.8, -1197.3, 568.4] to the targets: 300 particles, 0 cm from the centre, 0 cm from target 0 [-708.2, -1522.8, 873.6], at most 24 cm off the line; every target gets one arc: [0] -> PASS
+  preview aimed at a sentinel: on the sentinel on 59 of 59 frames after the first, 59 of them with the sky behind it; centre from the sentinel: max 38.4 cm, mean 1.5 cm (limit 300)
+  sky case: target above the camera True, preview on the sentinel with the sky behind it on 59 frames: PASS
+  => PASS
+shot 1: server holds 3.000 s (server charge 3.000 s) -> expected radius 600.0 cm
+  relay (standalone): radius 600.0 (PASS, diff 0.00), centre [-641.3, -1570.2, 530.5], 2 arc target(s), alive 2.00 s
+  arcs (standalone): 2 spawned (ArcTargets 2), first +0.000 / last +0.133 s after the relay, each gone after [0.9, 0.87] s: PASS
+  arcs (standalone) run from the centre [-641.3, -1570.2, 530.5] to the targets: 300 particles, 0 cm from the centre, 0 cm from target 0 [-710.9, -1429.0, 618.5], at most 15 cm off the line; 300 particles, 0 cm from the centre, 0 cm from target 1 [-1113.9, -1876.5, 531.6], at most 23 cm off the line; every target gets one arc: [0, 1] -> PASS
+  preview aimed at a sentinel: on the sentinel on 78 of 89 frames after the first, 78 of them with the sky behind it; centre from the sentinel: max 35.6 cm, mean 2.1 cm (limit 300)
+    not on it: 11 frame(s): 10 with the aim off every sentinel (the target 137-233 cm from it), 1 at the edge of the reach (a sentinel 105 cm from the harness's line, reach 110), 0 miss(es): PASS
+  => PASS
+shot 2: server holds 3.000 s at open ground: no relay; preview shown on 89 frames at the crosshair hit (max 0.00 cm off), radius = 600 x (0.1 + 0.9 t/2.5) of the charge (max 0.07 cm off): PASS
+ALL PASS
+```
+
+Each arc's component sits at the relay centre with `Beam Start` (0,0,0) and `Beam End` = its target's world
+position. Its ribbon's particles reach from the centre to that target: bounding box from the centre to the target
+in each case, nearest particle 0 cm from both ends.
+
+The first standalone run (`fix_standalone`, before the harness fixes) matched this on everything it could measure.
+Relay, zone, log and arc counts passed. The preview was on the sentinel on 57 of 59 and 79 of 89 frames, and every
+other frame had the aim off the sentinel (target 110 to 161 cm from the line, nothing found by the harness's sweep).
+
+### 7.4 Listen server, 2 players (`fix_listen`, then `fix_listen2` with Burrowers off)
+
+| Run / shot | Shooter | Relay (server / client replica) | Arcs: where they run | Preview |
+|---|---|---|---|---|
+| fix_listen #0 | client, 2 s, sky | 492.0, 1 target / 0.60 cm off | **client world** and **server world**: 0 cm from the centre, 0 cm from the target, at most 17 and 20 cm off the line: PASS | client world only; on the sentinel 59 of 59 frames, all with the sky behind it (max 74.4, mean 25.9 cm): PASS |
+| fix_listen #1 | client, 3 s | 600.0, 0 targets (hit the Burrower, see 7.2) | not tested | client world only; on the sentinel 75 of 89 frames, the 14 others with the aim off it or (from 2.6 s) on the Burrower in front of the camera |
+| fix_listen #2 | host, 2 s, sky | 492.0, 0 targets (the neighbour had left the radius) | not tested | host world only; on the sentinel 51 of 59 frames, 8 with the aim off: PASS |
+| fix_listen2 #0 | client, 2 s, sky | 492.0, 0 targets (the neighbour had left) | not tested | client world only; on the sentinel 54 of 59 frames, 5 with the aim off: PASS |
+| fix_listen2 #1 | client, 3 s | 600.0, 2 targets / 0.14 cm, targets 0.57 cm off | **2 arcs in each world**, each 0 cm from the centre and its target, at most 21 / 21 cm (client) and 25 / 15 cm (server) off the line, one arc per target: PASS | client world only; on the sentinel 76 of 89 frames (11 with the aim off, 2 at the edge, 0 misses): PASS |
+| fix_listen2 #2 | host, 2 s, sky | 492.0, 0 targets (the neighbour had left) | not tested | host world only; on the sentinel 53 of 59 frames, 6 with the aim off: PASS |
+
+Every relay radius, client replica, zone (one per world) and LogBeam line passed in all six shots. The report marks
+shots with no arc target as "FAIL (not tested)" for the arc positions. In these shots the sentinel next to the target
+when it was picked had flown out of the 492 cm radius by the release; the C++ did nothing wrong there.
+
+- **Arcs (problem 1):** the client-fired splash's arcs run from the first sentinel hit to each target in both worlds
+  (1 arc in fix_listen #0, 2 in fix_listen2 #1). A host-fired splash's arc positions were not measured in a listen run
+  (no neighbour stayed in range in either host shot). The client world plays them from the same replicated relay and
+  the same cue code as for a client-fired splash. The authority's arcs are covered by section 7.3.
+- **Preview on sentinels against the sky (problem 2):** on a client (no collision hash, the Mass query path) the
+  preview sat on the sentinel on 59, 75 (until the Burrower), 54 and 76 frames, every one of them with the sky behind
+  it. On the host it did so on 51 and 53 frames. It was never on the other player's machine.
+
+### 7.5 Screenshots
+
+- `media/bs_fix_preview_on_sentinel_sky.jpg`: standalone, 1.5 s into a 2 s hold at a sentinel above the camera. The
+  preview (about 400 cm) sits on the sentinels against the sky.
+- `media/bs_fix_arc_to_target.jpg`: standalone, the zone and the arc from the hit sentinel (at the crosshair) to the
+  sentinel at the top right.
+- `media/bs_fix_client_preview_on_sentinel_sky.jpg`: the listen client's own window (`NetMode: Client 1`) while it
+  charges at a sentinel against the sky. The preview is on the sentinel.
+- `media/bs_fix_client_two_arcs.jpg`: the listen client's window after a full-charge release, with the zone and the
+  arcs from the hit sentinel to the sentinels around it.
+
+Re-running: as in section 6, with `bs_run_fix_standalone.py` and `bs_run_fix_listen.py`. For the listen run, start the
+grab loop as `WIN_RE='NetMode: Client' xgrab_loop.sh <run>/xgrab`. To keep Burrowers out of the way, set
+`/Script/Aura.Default__BurrowerSettings` `bEnabled` false before arming the run (ToolsetLibrary.set_object_properties,
+in memory).

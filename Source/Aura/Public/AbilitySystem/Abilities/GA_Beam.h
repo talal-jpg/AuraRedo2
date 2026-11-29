@@ -177,7 +177,10 @@ public:
 	UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Beam|Charge",meta=(ClampMin="0",ForceUnits="s",EditCondition="bScaleSplashWithCharge"))
 	float FullChargeTime=2.5f;
 	
-	/** The shooter sees a faint sphere at the crosshair while charging: the splash zone a release now would get. Only on the shooter's own screen. */
+	/**
+	 * The shooter sees a faint sphere while charging: the splash zone a release now would get, on the first sentinel
+	 * along the beam (against the sky too), else at the crosshair's hit. Only on the shooter's own screen.
+	 */
 	UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Beam|Charge")
 	bool bShowChargePreview=true;
 	
