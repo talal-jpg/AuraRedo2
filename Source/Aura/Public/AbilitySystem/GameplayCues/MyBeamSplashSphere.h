@@ -34,7 +34,8 @@ public:
 
 	/**
 	 * Spawns a sphere at Location on this machine only. Material: null keeps the class's DefaultMaterial. Color and
-	 * Opacity go to the material's parameters; the sphere starts at radius 0.
+	 * Opacity go to the material's parameters; the sphere starts at radius 0. Null when no material is set (the mesh's
+	 * own material is opaque: no sphere rather than a solid ball).
 	 */
 	static AMyBeamSplashSphere* SpawnSphere(UWorld& World, TSubclassOf<AMyBeamSplashSphere> SphereClass, const FVector& Location,
 		UMaterialInterface* Material, const FLinearColor& Color, float Opacity);
@@ -54,15 +55,27 @@ public:
 	/** Multiplies the opacity given at spawn (1 = as spawned). */
 	void SetOpacityScale(float Scale);
 
+	/** Radius shown now in cm (0 while hidden). */
+	UFUNCTION(BlueprintPure, Category = "Splash Sphere")
+	float GetRadius() const { return CurrentRadius; }
+
+	/** Opacity now (the spawn opacity times the fade). */
+	UFUNCTION(BlueprintPure, Category = "Splash Sphere")
+	float GetOpacity() const { return CurrentOpacity; }
+
+	/** True for a sphere that follows something (the charge preview), false for a zone. */
+	UFUNCTION(BlueprintPure, Category = "Splash Sphere")
+	bool IsFollowing() const { return bool(FollowFunction); }
+
 	virtual void Tick(float DeltaSeconds) override;
 
 protected:
 	UPROPERTY(VisibleAnywhere, Category = "Splash Sphere")
 	TObjectPtr<UStaticMeshComponent> Sphere;
 
-	/** The look when no material is given at spawn: a translucent material with ColorParameter and OpacityParameter. */
+	/** The look when no material is given at spawn: a translucent material with ColorParameter and OpacityParameter (M_BeamSplashZone). */
 	UPROPERTY(EditDefaultsOnly, Category = "Splash Sphere")
-	TSoftObjectPtr<UMaterialInterface> DefaultMaterial;
+	TObjectPtr<UMaterialInterface> DefaultMaterial;
 
 	UPROPERTY(EditDefaultsOnly, Category = "Splash Sphere")
 	FName ColorParameter = TEXT("Color");
@@ -80,6 +93,8 @@ private:
 	float MeshRadius = 50.f;
 
 	float BaseOpacity = 0.15f;
+	float CurrentRadius = 0.f;
+	float CurrentOpacity = 0.f;
 
 	bool bZone = false;
 	float ZoneRadius = 0.f;

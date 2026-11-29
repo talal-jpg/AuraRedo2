@@ -26,11 +26,11 @@ public:
 	AMyBeamSplashCueRelay();
 
 	/**
-	 * Server: plays CueTag for a splash on every machine. Center is where the splash starts (the first enemy hit), Targets
-	 * the points the arcs go to (the enemies the splash hit). Null when the cue is empty or the spawn failed.
+	 * Server: plays InCueTag for a splash on every machine. InCenter is where the splash starts (the first enemy hit),
+	 * InTargets the points the arcs go to (the enemies the splash hit). Null when the cue is empty or the spawn failed.
 	 */
-	static AMyBeamSplashCueRelay* PlaySplashCue(UWorld& World, AActor* Instigator, const FGameplayTag& CueTag, const FVector& Center, float Radius,
-		TConstArrayView<FVector> Targets);
+	static AMyBeamSplashCueRelay* PlaySplashCue(UWorld& World, AActor* InInstigator, const FGameplayTag& InCueTag, const FVector& InCenter, float InRadius,
+		TConstArrayView<FVector> InTargets);
 
 	const FVector& GetSplashCenter() const { return Center; }
 	float GetSplashRadius() const { return Radius; }
@@ -44,19 +44,19 @@ protected:
 	virtual void BeginPlay() override;
 
 private:
-	UPROPERTY(Replicated)
+	UPROPERTY(Replicated, VisibleInstanceOnly, BlueprintReadOnly, Category = "Beam Splash", meta = (AllowPrivateAccess = "true"))
 	FGameplayTag CueTag;
 
-	UPROPERTY(Replicated)
+	UPROPERTY(Replicated, VisibleInstanceOnly, BlueprintReadOnly, Category = "Beam Splash", meta = (AllowPrivateAccess = "true"))
 	FVector_NetQuantize Center;
 
-	UPROPERTY(Replicated)
+	UPROPERTY(Replicated, VisibleInstanceOnly, BlueprintReadOnly, Category = "Beam Splash", meta = (AllowPrivateAccess = "true"))
 	float Radius = 0.f;
 
-	UPROPERTY(Replicated)
+	UPROPERTY(Replicated, VisibleInstanceOnly, BlueprintReadOnly, Category = "Beam Splash", meta = (AllowPrivateAccess = "true"))
 	TArray<FVector_NetQuantize> ArcTargets;
 
 	/** Who fired the splash (the cue's instigator and effect causer). */
-	UPROPERTY(Replicated)
+	UPROPERTY(Replicated, VisibleInstanceOnly, BlueprintReadOnly, Category = "Beam Splash", meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<AActor> CueInstigator;
 };

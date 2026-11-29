@@ -32,7 +32,12 @@ AMyBeamSplashSphere::AMyBeamSplashSphere()
 		Sphere->SetStaticMesh(SphereMesh.Object);
 	}
 
-	DefaultMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/Level/GAS/GameplayAbilities/GA_Beam/Niagara/SplashBeam/M_BeamSplashZone.M_BeamSplashZone")));
+	// A hard reference, so the material is cooked and loaded with the class (the charge preview has no asset of its own)
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> ZoneMaterial(TEXT("/Game/Level/GAS/GameplayAbilities/GA_Beam/Niagara/SplashBeam/M_BeamSplashZone.M_BeamSplashZone"));
+	if (ZoneMaterial.Succeeded())
+	{
+		DefaultMaterial = ZoneMaterial.Object;
+	}
 }
 
 AMyBeamSplashSphere* AMyBeamSplashSphere::SpawnSphere(UWorld& World, TSubclassOf<AMyBeamSplashSphere> SphereClass, const FVector& Location,
@@ -41,6 +46,20 @@ AMyBeamSplashSphere* AMyBeamSplashSphere::SpawnSphere(UWorld& World, TSubclassOf
 	if (!SphereClass)
 	{
 		SphereClass = StaticClass();
+	}
+	if (!Material)
+	{
+		Material = SphereClass->GetDefaultObject<AMyBeamSplashSphere>()->DefaultMaterial;
+	}
+	if (!Material)
+	{
+		static bool bWarned = false;
+		if (!bWarned)
+		{
+			bWarned = true;
+			UE_LOG(LogTemp, Warning, TEXT("%s: no material for the splash sphere (M_BeamSplashZone missing?), not shown."), *SphereClass->GetName());
+		}
+		return nullptr;
 	}
 	FActorSpawnParameters SpawnParameters;
 	SpawnParameters.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
@@ -56,16 +75,9 @@ AMyBeamSplashSphere* AMyBeamSplashSphere::SpawnSphere(UWorld& World, TSubclassOf
 		const float Extent = float(Mesh->GetBounds().BoxExtent.GetMax());
 		SphereActor->MeshRadius = Extent > KINDA_SMALL_NUMBER ? Extent : 50.f;
 	}
-	if (!Material)
-	{
-		Material = SphereActor->DefaultMaterial.LoadSynchronous();
-	}
-	if (Material)
-	{
-		SphereActor->MaterialInstance = UMaterialInstanceDynamic::Create(Material, SphereActor);
-		SphereActor->Sphere->SetMaterial(0, SphereActor->MaterialInstance);
-		SphereActor->MaterialInstance->SetVectorParameterValue(SphereActor->ColorParameter, Color);
-	}
+	SphereActor->MaterialInstance = UMaterialInstanceDynamic::Create(Material, SphereActor);
+	SphereActor->Sphere->SetMaterial(0, SphereActor->MaterialInstance);
+	SphereActor->MaterialInstance->SetVectorParameterValue(SphereActor->ColorParameter, Color);
 	SphereActor->BaseOpacity = Opacity;
 	SphereActor->SetOpacityScale(1.f);
 	SphereActor->SetRadius(0.f);
@@ -97,6 +109,7 @@ void AMyBeamSplashSphere::Follow(TFunction<EMyBeamSplashSphereFollow(FVector& Ou
 void AMyBeamSplashSphere::SetRadius(float Radius)
 {
 	const bool bVisible = Radius > KINDA_SMALL_NUMBER;
+	CurrentRadius = bVisible ? Radius : 0.f;
 	Sphere->SetVisibility(bVisible);
 	if (bVisible)
 	{
@@ -106,9 +119,10 @@ void AMyBeamSplashSphere::SetRadius(float Radius)
 
 void AMyBeamSplashSphere::SetOpacityScale(float Scale)
 {
+	CurrentOpacity = BaseOpacity * FMath::Clamp(Scale, 0.f, 1.f);
 	if (MaterialInstance)
 	{
-		MaterialInstance->SetScalarParameterValue(OpacityParameter, BaseOpacity * FMath::Clamp(Scale, 0.f, 1.f));
+		MaterialInstance->SetScalarParameterValue(OpacityParameter, CurrentOpacity);
 	}
 }
 

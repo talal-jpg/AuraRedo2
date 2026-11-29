@@ -25,8 +25,8 @@ AMyBeamSplashCueRelay::AMyBeamSplashCueRelay()
 	RootComponent = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
 }
 
-AMyBeamSplashCueRelay* AMyBeamSplashCueRelay::PlaySplashCue(UWorld& World, AActor* Instigator, const FGameplayTag& InCueTag, const FVector& InCenter, float InRadius,
-	TConstArrayView<FVector> Targets)
+AMyBeamSplashCueRelay* AMyBeamSplashCueRelay::PlaySplashCue(UWorld& World, AActor* InInstigator, const FGameplayTag& InCueTag, const FVector& InCenter, float InRadius,
+	TConstArrayView<FVector> InTargets)
 {
 	if (!InCueTag.IsValid() || World.GetNetMode() == NM_Client)
 	{
@@ -34,7 +34,7 @@ AMyBeamSplashCueRelay* AMyBeamSplashCueRelay::PlaySplashCue(UWorld& World, AActo
 	}
 	FActorSpawnParameters SpawnParameters;
 	SpawnParameters.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-	SpawnParameters.Instigator = Cast<APawn>(Instigator);
+	SpawnParameters.Instigator = Cast<APawn>(InInstigator);
 	SpawnParameters.bDeferConstruction = true;
 	AMyBeamSplashCueRelay* Relay = World.SpawnActor<AMyBeamSplashCueRelay>(StaticClass(), FTransform(InCenter), SpawnParameters);
 	if (!Relay)
@@ -44,9 +44,9 @@ AMyBeamSplashCueRelay* AMyBeamSplashCueRelay::PlaySplashCue(UWorld& World, AActo
 	Relay->CueTag = InCueTag;
 	Relay->Center = InCenter;
 	Relay->Radius = InRadius;
-	Relay->CueInstigator = Instigator;
-	Relay->ArcTargets.Reserve(Targets.Num());
-	for (const FVector& Target : Targets)
+	Relay->CueInstigator = InInstigator;
+	Relay->ArcTargets.Reserve(InTargets.Num());
+	for (const FVector& Target : InTargets)
 	{
 		Relay->ArcTargets.Emplace(Target);
 	}
