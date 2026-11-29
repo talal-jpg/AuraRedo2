@@ -243,6 +243,60 @@ def bs_near(w, center, radius):
         return None
 
 
+BS_ARC_EMITTER = 'BlueElectricBeam'
+BS_ARC_ERRS = set()
+
+
+def bs_arc_err(kind, msg):
+    # one error per kind: a missing API would otherwise fill the error list every frame
+    if kind not in BS_ARC_ERRS:
+        BS_ARC_ERRS.add(kind)
+        BS['errors'].append('arc %s: %s' % (kind, msg))
+
+
+def bs_arc_particles(c, w):
+    """The arc's BlueElectricBeam particle positions this frame, in world space. UE 5.8 has no
+    UNiagaraComponent::GetNiagaraParticlePositions_DebugOnly any more, so this captures the component's current frame
+    into a transient sim cache (UNiagaraSimCacheFunctionLibrary::CaptureNiagaraSimCacheImmediate, no advance) and reads
+    its Position attribute. Rebasing off: a world-space emitter's positions stay world positions."""
+    try:
+        lib = unreal.NiagaraSimCacheFunctionLibrary
+        sc = lib.create_niagara_sim_cache(w)
+        params = unreal.NiagaraSimCacheCreateParameters()
+        params.set_editor_property('allow_rebasing', False)
+        # Python returns the captured cache, or None when the bool return is false (not running yet, or finished)
+        r = lib.capture_niagara_sim_cache_immediate(sc, params, c)
+        if isinstance(r, tuple):
+            r = r[-1] if r[0] else None
+        if not isinstance(r, unreal.NiagaraSimCache):
+            return []
+        sc = r
+        names = [str(n) for n in sc.get_emitter_names()]
+        em = BS_ARC_EMITTER if BS_ARC_EMITTER in names else next((n for n in names if BS_ARC_EMITTER in n), None)
+        if em is None:
+            bs_arc_err('emitter', 'no %s in the sim cache emitters %s' % (BS_ARC_EMITTER, names))
+            return []
+        return list(sc.read_position_attribute('Position', em, True, 0) or [])
+    except Exception:
+        bs_arc_err('capture', traceback.format_exc()[-600:])
+        return []
+
+
+def bs_arc_params(c):
+    out = {}
+    for n in ('Beam Start', 'Beam End'):
+        for name in ('User.' + n, n):
+            try:
+                r = c.get_variable_vec3(name)
+                v, valid = (r[0], r[1]) if isinstance(r, tuple) else (r, True)
+                if valid:
+                    out[n] = bs_v(v)
+                    break
+            except Exception:
+                bs_arc_err('params', traceback.format_exc()[-400:])
+    return out
+
+
 def bs_scan(ws, t, rec):
     """Every splash object in every world this frame; first/last seen, extremes and samples go into rec['objs']."""
     objs = rec['objs']
@@ -295,15 +349,15 @@ def bs_scan(ws, t, rec):
                     o = objs[k] = {'kind': 'arc', 'world': role, 'first': t, 'loc0': bs_v(c.get_world_location())}
                 o['last'] = t
                 o['active_last'] = bool(c.is_active())
+                # the user parameters the cue gave it (Beam Start / Beam End, as stored on the component)
+                if 'params' not in o:
+                    o['params'] = bs_arc_params(c)
                 # where the arc runs: its main ribbon's particles (world space), on its first frames that have some
                 parts = o.setdefault('particles', [])
                 if len(parts) < 3:
-                    try:
-                        pts = list(c.get_niagara_particle_positions_debug_only('BlueElectricBeam') or [])
-                        if pts:
-                            parts.append([round(t, 3), [bs_v(x) for x in pts[:240]]])
-                    except Exception:
-                        bs_err('arc particles')
+                    pts = bs_arc_particles(c, w)
+                    if pts:
+                        parts.append([round(t, 3), [bs_v(x) for x in pts[:240]]])
         except Exception:
             bs_err('scan')
     # gone = not seen this frame

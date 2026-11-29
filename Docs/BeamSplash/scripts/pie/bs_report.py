@@ -23,6 +23,9 @@ ARC_END_TOL, ARC_LINE_TOL = 100.0, 300.0
 # Preview on a sentinel: how far (cm) the sphere's centre may lie from the target sentinel's server position (the
 # point on its capsule axis; a client shows sentinels a little behind the server)
 PREVIEW_SENTINEL_TOL = 300.0
+# The beam's reach against a sentinel: UGA_Beam BeamSentinelRadius 40 + FMechSentinelParameters CapsuleRadius 70 (cm),
+# and the band under it where the harness's aim line and the crosshair trace's line may disagree (see shot_report)
+BEAM_REACH, EDGE_TOL = 110.0, 25.0
 
 
 def expected(t):
@@ -193,22 +196,77 @@ def shot_report(s, log_line):
         # PREVIEW_SENTINEL_TOL. A client sees the sentinels a little behind the server, whose positions the harness
         # aims at, so its beam may miss a moving one on some frames (the preview then hides or drops to the crosshair
         # hit): up to a quarter of the frames may miss there, none on the authority
+        #
+        # Frames where the aim itself was off every sentinel are not misses: the harness's aim loop lags a flying
+        # sentinel for a moment after the press (seen 2026-11-29: up to 5.5 degrees, the target 110-161 cm from the aim
+        # line, past the beam's reach of BeamSentinelRadius 40 + capsule radius 70). There the beam would hit nothing,
+        # so with the sky behind it the preview must hide (the C++ Hide case). Whether the aim was on a sentinel is
+        # row[6]: the server's first sentinel along this frame's aim line (camera through the crosshair, swept with the
+        # beam's 40 cm), the same line and radius UGA_Beam sweeps. So per frame:
+        #   on    : the preview within PREVIEW_SENTINEL_TOL of the target or of row[6]
+        #   miss  : row[6] found a sentinel but the preview is not on one, or the preview shows with the sky behind it
+        #           and no sentinel there
+        #   off   : row[6] found none and the preview is hidden (sky behind) or at the crosshair hit (no sky): correct
+        #   edge  : row[6] found a sentinel only at the edge of the reach (its capsule axis more than
+        #           BEAM_REACH - EDGE_TOL from the harness's aim line) and the preview hid. The harness's line runs from
+        #           the camera after the frame; the crosshair trace UGA_Beam uses ran from the camera before it (the
+        #           controller's tick), and the two lines part by up to ~20 cm at 40 m while the aim loop turns the
+        #           camera (seen 2026-11-29: 105 cm from the harness's line, 123 cm from the one through the previous
+        #           frame's camera). Not counted as a miss, but printed
         late = rows[1:]
 
         def off(r):
             refs = [x for x in (r[4] if len(r) > 4 else None, r[6] if len(r) > 6 else None) if x]
             return min(dist(r[2][0][2], x) for x in refs) if refs and r[2] and r[2][0][1] > 0.0 else None
-        offs = [off(r) for r in late]
-        misses = [o for o in offs if o is None or o > PREVIEW_SENTINEL_TOL]
-        hits = [o for o in offs if o is not None and o <= PREVIEW_SENTINEL_TOL]
+
+        def aim_gap(r):
+            # the target sentinel's point from the camera's aim line (cm), for the printout
+            if len(r) > 5 and r[4] and r[5]:
+                return seg_dist(r[4], r[5], [c + 30.0 * (h - c) for c, h in zip(r[5], r[3])])
+            return None
+
+        def first_gap(r):
+            # the harness's first sentinel on the aim line: its capsule axis point from that line (cm)
+            if len(r) > 6 and r[6] and r[5]:
+                return seg_dist(r[6], r[5], [c + 30.0 * (h - c) for c, h in zip(r[5], r[3])])
+            return None
+
+        def kind(r):
+            o = off(r)
+            if o is not None and o <= PREVIEW_SENTINEL_TOL:
+                return 'on'
+            first = r[6] if len(r) > 6 else None
+            if first:
+                g = first_gap(r)
+                shown_here = bool(r[2] and r[2][0][1] > 0.0)
+                return 'edge' if (not shown_here and g is not None and g > BEAM_REACH - EDGE_TOL) else 'miss'
+            shown_here = bool(r[2] and r[2][0][1] > 0.0)
+            is_sky = r in sky
+            if not shown_here:
+                return 'off' if is_sky else 'miss'
+            return 'miss' if is_sky else ('off' if dist(r[2][0][2], r[3]) < 1.0 else 'miss')
+        kinds = [kind(r) for r in late]
+        hits = [off(r) for r, k in zip(late, kinds) if k == 'on']
+        misses = [r for r, k in zip(late, kinds) if k == 'miss']
+        offs_aim = [r for r, k in zip(late, kinds) if k == 'off']
+        edges = [r for r, k in zip(late, kinds) if k == 'edge']
+        raw_misses = len(late) - len(hits)
         allowed = len(late) // 4 if s['shooter'] == 'client' else 0
         good = len(misses) <= allowed and bool(hits)
         ok &= good
         checked['sentinel_preview'] = True
-        checked['sky_frames'] = len([r for r in sky if r in late and off(r) is not None and off(r) <= PREVIEW_SENTINEL_TOL])
-        out.append('  preview aimed at a sentinel: on the sentinel on %d of %d frames after the first (%d misses, %d allowed), %d of them with the sky behind it; centre from the sentinel: max %s cm, mean %s cm (limit %.0f): %s' % (
-            len(hits), len(late), len(misses), allowed, checked['sky_frames'], round(max(hits), 1) if hits else None,
-            round(sum(hits) / len(hits), 1) if hits else None, PREVIEW_SENTINEL_TOL, 'PASS' if good else 'FAIL'))
+        checked['sky_frames'] = len([r for r, k in zip(late, kinds) if k == 'on' and r in sky])
+        gaps_off = [g for g in (aim_gap(r) for r in offs_aim) if g is not None]
+        gaps_on = [g for g in (aim_gap(r) for r, k in zip(late, kinds) if k == 'on') if g is not None]
+        out.append('  preview aimed at a sentinel: on the sentinel on %d of %d frames after the first, %d of them with the sky behind it; centre from the sentinel: max %s cm, mean %s cm (limit %.0f)' % (
+            len(hits), len(late), checked['sky_frames'], round(max(hits), 1) if hits else None,
+            round(sum(hits) / len(hits), 1) if hits else None, PREVIEW_SENTINEL_TOL))
+        out.append('    not on it: %d frame(s): %d with the aim off every sentinel (no sentinel on the aim line, the target %s cm from it; preview hidden or at the crosshair hit, as it should), %d at the edge of the reach (hidden; a sentinel %s cm from the harness\'s line, reach %.0f), %d miss(es), %d allowed; target from the aim line on the frames on it: %s cm: %s' % (
+            raw_misses, len(offs_aim), ('%.0f-%.0f' % (min(gaps_off), max(gaps_off))) if gaps_off else '-', len(edges),
+            ', '.join('%.0f' % first_gap(r) for r in edges) or '-', BEAM_REACH, len(misses), allowed,
+            ('%.0f-%.0f' % (min(gaps_on), max(gaps_on))) if gaps_on else '-', 'PASS' if good else 'FAIL'))
+        for r in misses[:5]:
+            out.append('      miss at held %.3f: preview %s, aim %s, target %s, first on the aim line %s' % (r[0], r[2], r[3], r[4], r[6] if len(r) > 6 else None))
     vis = [(r[0], r[1], r[2][0][1], r[2][0][2], r[3]) for r in shown]
     if vis:
         rerr = max([abs(v[2] - expected(v[1])) for v in vis if v[1] is not None] or [0.0])
