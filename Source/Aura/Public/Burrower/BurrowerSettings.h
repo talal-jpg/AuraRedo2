@@ -71,7 +71,12 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Spawning")
 	bool bRespawnAfterDeath = true;
 
-	/** A Burrower further than this (cm) from its living player is removed (and comes back after SpawnInterval). 0 = never. */
+	/**
+	 * A Burrower further than this (cm) from its living player is removed (and comes back after SpawnInterval). 0 = never.
+	 * Aboard a living ship it is measured from the centre of the Burrower's circle round the ship instead, and pushed
+	 * out as far as the ship spawn is beyond SpawnDistanceBehind (out past that circle, about 51.5 m from the hull
+	 * centre), so keep it above SpawnDistanceBehind either way.
+	 */
 	UPROPERTY(Config, EditAnywhere, Category = "Spawning", meta = (ClampMin = "0.0"))
 	float DespawnDistance = 0.f;
 

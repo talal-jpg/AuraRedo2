@@ -101,6 +101,31 @@ public:
 	 */
 	static FVector GetBehindDirection(const APawn* Pawn, float MinSpeed);
 
+	/**
+	 * The hull maths of the ship circle, in one place for ResolveOrbitCircle and UBurrowerSpawnSubsystem: the hull's
+	 * (AAirshipPawn::GetHull) local bounds turned with it. OutCentre = their centre in world space (without
+	 * ShipOrbitHeightOffset); OutHalfDiagonal = their flat (X, Y) half diagonal in cm, scaled, which unlike the world box
+	 * doesn't grow as the ship yaws (about 28.5 m for the 51.6 x 24 m hull). The Burrower's circle round the ship is
+	 * OutCentre + ShipOrbitHeightOffset, radius OutHalfDiagonal + ShipOrbitMargin. False (both zero) with no ship or no
+	 * hull; it doesn't ask whether the ship is alive or driven.
+	 */
+	static bool GetShipHullCircle(const class AAirshipPawn* Ship, FVector& OutCentre, double& OutHalfDiagonal);
+
+	/**
+	 * Flat radius (cm) round the hull centre inside which it starts circling a ship whose hull has HullHalfDiagonal
+	 * (GetShipHullCircle): the ship circle's radius (HullHalfDiagonal + ShipOrbitMargin, as ResolveOrbitCircle) +
+	 * OrbitCaptureMargin, the earlier capture at a closing speed left out; about 51.5 m with the defaults. Public for
+	 * UBurrowerSpawnSubsystem, which reads it on the class defaults (the orbit values are protected) to spawn a
+	 * ship-borne player's Burrower just outside it.
+	 */
+	double GetShipCaptureRadius(double HullHalfDiagonal) const;
+
+	/** ShipOrbitHeightOffset: the ship circle's height (cm) above the hull centre. */
+	float GetShipOrbitHeightOffset() const { return ShipOrbitHeightOffset; }
+
+	/** FollowHeightOffset: the chase goal's and the player circle's height (cm) above the player. */
+	float GetFollowHeightOffset() const { return FollowHeightOffset; }
+
 
 	// -------------------------------------------------------------------------
 	// Rotor (cosmetic spin read by UBurrowerAnimInstance; the tile cutting is the server's RotorBox check)
@@ -427,6 +452,25 @@ protected:
 	UPROPERTY(Transient, VisibleInstanceOnly, BlueprintReadOnly, Category = "Burrower|Bridges")
 	int32 BridgeCheckCount = 0;
 
+	/**
+	 * Server, for tests: the circling refresh's RefreshBoneTransforms (UpdateBridgePoseRefresh) after which the bone
+	 * revision moved, so the physics asset bodies were put on the new pose.
+	 */
+	UPROPERTY(VisibleInstanceOnly, Transient, BlueprintReadOnly, Category = "Burrower|Bridges")
+	int32 CirclePoseRefreshCount = 0;
+
+	/**
+	 * Server, for tests: of CirclePoseRefreshCount, the ones that needed a second RefreshBoneTransforms: the first only
+	 * finished the mesh's own pending update task (an unrendered AlwaysTickPose mesh that ticked before the actor this
+	 * frame), which doesn't evaluate.
+	 */
+	UPROPERTY(VisibleInstanceOnly, Transient, BlueprintReadOnly, Category = "Burrower|Bridges")
+	int32 CirclePoseRefreshRetryCount = 0;
+
+	/** Server, for tests: circling refreshes after which the bone revision still hadn't moved, the second call included. */
+	UPROPERTY(VisibleInstanceOnly, Transient, BlueprintReadOnly, Category = "Burrower|Bridges")
+	int32 CirclePoseRefreshStaleCount = 0;
+
 
 	// -------------------------------------------------------------------------
 	// GAS
@@ -491,8 +535,9 @@ protected:
 	 * The server refreshes the bones every frame even when it doesn't render the Burrower, so its
 	 * physics asset hit bodies follow the body wave there too. Costs the full rig evaluation per frame.
 	 * Off: every frame only while the bridge check needs the real pose (a live bridge within reach of the body), and
-	 * about 10 times a second while it circles a player or a ship (UpdateBridgePoseRefresh), so the server's hit bodies
-	 * stay on the bent body there; elsewhere (chasing far from bridges) they keep the last refreshed pose.
+	 * about 10 times a second while it circles a player or a ship with the mesh at AlwaysTickPose
+	 * (UpdateBridgePoseRefresh), so the server's hit bodies stay on the bent body there; elsewhere (chasing far from
+	 * bridges) they keep the last refreshed pose.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Burrower|Mesh")
 	bool bRefreshBonesOnServer = false;
@@ -523,7 +568,8 @@ private:
 	/**
 	 * Server: the circle for Target this update. Ship (OutMode 2) when UAirshipSubsystem::FindShipCarrying(Target) is a
 	 * living ship that is driven (a pilot, or Target is the ship and has a controller) or that Target rides: the hull's
-	 * local bounds centre (+ ShipOrbitHeightOffset), its flat half diagonal + ShipOrbitMargin, the hull's velocity.
+	 * local bounds centre (+ ShipOrbitHeightOffset), its flat half diagonal + ShipOrbitMargin (both GetShipHullCircle),
+	 * the hull's velocity.
 	 * None (0) when Target is a ship that isn't (no pilot or controller, dead, no hull): chase only, never the player
 	 * circle inside the hull. Else player (1): Target + FollowHeightOffset, OrbitRadiusPlayer.
 	 */
@@ -558,8 +604,10 @@ private:
 	 * bRefreshBonesOnServer or a Blueprint option that refreshes anyway, nor while someone else's option holds the mesh:
 	 * set to refreshing while the switch is off, or changed while it is on (the switch then lets go without putting
 	 * anything back and yields until the hold would have run out, bBridgePoseYielded). With the switch off and not
-	 * yielded, while it circles (OrbitMode != 0) it also refreshes the bones itself (RefreshBoneTransforms) once they
-	 * haven't moved for 0.1 s, so the server's physics asset hit bodies follow the bent body; the option isn't touched.
+	 * yielded, while it circles (OrbitMode != 0) and the mesh is AlwaysTickPose (the one option left here that keeps
+	 * updating the anim graph unrendered), it also refreshes the bones itself (RefreshBoneTransforms, a second time
+	 * when the first only finished the mesh's pending update task) once they haven't moved for 0.1 s, so the server's
+	 * physics asset hit bodies follow the bent body; the option isn't touched (CirclePoseRefresh*Count).
 	 */
 	void UpdateBridgePoseRefresh(float DeltaTime);
 
@@ -685,6 +733,12 @@ private:
 	/** The circling refresh (UpdateBridgePoseRefresh): the mesh's bone revision at the last update, and how long (s) it hasn't moved. */
 	uint32 CirclePoseRevision = 0;
 	float CirclePoseIdleTime = 0.f;
+
+	/** Logged once that the circling refresh is skipped: the mesh's option doesn't update its anim graph while unrendered. */
+	bool bLoggedCirclePoseSkip = false;
+
+	/** Warned once that a circling refresh left the bone revision where it was. */
+	bool bWarnedCirclePoseStale = false;
 
 	/** GetLiveBridges' result, kept for its allocation (reset after each use: no pointer is kept between ticks). */
 	TArray<class AMyHexBridge*> LiveBridgesScratch;

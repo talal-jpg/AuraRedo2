@@ -1244,6 +1244,35 @@ FRotator ABurrowerCharacter::SteerToward(const FVector& Goal, float DeltaTime)
 	return HeadingRotation;
 }
 
+bool ABurrowerCharacter::GetShipHullCircle(const AAirshipPawn* Ship, FVector& OutCentre, double& OutHalfDiagonal)
+{
+	OutCentre = FVector::ZeroVector;
+	OutHalfDiagonal = 0.0;
+
+	const UStaticMeshComponent* Hull = IsValid(Ship) ? Ship->GetHull() : nullptr;
+
+	if (!Hull)
+	{
+		return false;
+	}
+
+	// The hull's local bounds turned with it: its world box grows as it yaws (about 51.6 x 24 m flat), so the circle
+	// would breathe with the heading
+	const FBoxSphereBounds LocalBounds = Hull->CalcBounds(FTransform::Identity);
+	const FTransform HullToWorld = Hull->GetComponentTransform();
+	const FVector Extent = LocalBounds.BoxExtent * HullToWorld.GetScale3D().GetAbs();
+
+	OutCentre = HullToWorld.TransformPosition(LocalBounds.Origin);
+	OutHalfDiagonal = FMath::Sqrt(FMath::Square(Extent.X) + FMath::Square(Extent.Y));
+	return true;
+}
+
+double ABurrowerCharacter::GetShipCaptureRadius(double HullHalfDiagonal) const
+{
+	// The circle as ResolveOrbitCircle makes it, plus the margin the orbit update captures within
+	return HullHalfDiagonal + FMath::Max(static_cast<double>(ShipOrbitMargin), 0.0) + FMath::Max(static_cast<double>(OrbitCaptureMargin), 0.0);
+}
+
 void ABurrowerCharacter::ResolveOrbitCircle(const APawn* Target, uint8& OutMode, FVector& OutCentre, double& OutRadius, FVector& OutCentreVelocity) const
 {
 	using namespace BurrowerCharacterPrivate;
@@ -1261,17 +1290,15 @@ void ABurrowerCharacter::ResolveOrbitCircle(const APawn* Target, uint8& OutMode,
 	// Ship: the one he drives (the target is then the ship itself), or the one he rides (pilot, gunner, deck)
 	AAirshipPawn* Ship = UAirshipSubsystem::FindShipCarrying(Target);
 	const UStaticMeshComponent* Hull = IsValid(Ship) ? Ship->GetHull() : nullptr;
+	FVector HullCentre = FVector::ZeroVector;
+	double HullHalfDiagonal = 0.0;
 
-	if (Hull && !Ship->IsAirshipDead() && IsShipOrbitTarget(Ship, Target))
+	// The hull's bounds last: they are only worked out for a ship it will circle
+	if (Hull && !Ship->IsAirshipDead() && IsShipOrbitTarget(Ship, Target) && GetShipHullCircle(Ship, HullCentre, HullHalfDiagonal))
 	{
-		// The hull's local bounds turned with it: its world box grows as it yaws (about 51.6 x 24 m flat)
-		const FBoxSphereBounds LocalBounds = Hull->CalcBounds(FTransform::Identity);
-		const FTransform HullToWorld = Hull->GetComponentTransform();
-		const FVector Extent = LocalBounds.BoxExtent * HullToWorld.GetScale3D().GetAbs();
-
 		OutMode = OrbitModeShip;
-		OutCentre = HullToWorld.TransformPosition(LocalBounds.Origin) + FVector(0.0, 0.0, ShipOrbitHeightOffset);
-		OutRadius = FMath::Sqrt(FMath::Square(Extent.X) + FMath::Square(Extent.Y)) + FMath::Max(static_cast<double>(ShipOrbitMargin), 0.0);
+		OutCentre = HullCentre + FVector(0.0, 0.0, ShipOrbitHeightOffset);
+		OutRadius = HullHalfDiagonal + FMath::Max(static_cast<double>(ShipOrbitMargin), 0.0);
 		OutCentreVelocity = Hull->GetComponentVelocity();
 		return;
 	}
@@ -1581,12 +1608,73 @@ void ABurrowerCharacter::UpdateBridgePoseRefresh(float DeltaTime)
 	if (!bBridgePoseRefreshOn && OrbitMode != OrbitModeNone && !MeshComp->bNoSkeletonUpdate
 		&& CirclePoseIdleTime >= CirclePoseRefreshInterval)
 	{
-		// On the game thread, at once (waits for the mesh's own anim task if one is running): new bone transforms, the
-		// kinematic bodies moved onto them, the bounds
-		MeshComp->RefreshBoneTransforms();
+		// Only AlwaysTickPose keeps updating the anim graph while unrendered (AlwaysTickPoseAndRefreshBones refreshes by
+		// itself and never gets here). OnlyTickPoseWhenRendered updates nothing then, OnlyTickMontagesWhenNotRendered only
+		// the montages, and OnlyTickMontagesAndRefreshBonesWhenPlayingMontages refreshes by itself while one plays and
+		// updates nothing otherwise. A refresh under those would evaluate a graph that hasn't moved: the same pose.
+		if (MeshComp->VisibilityBasedAnimTickOption != EVisibilityBasedAnimTickOption::AlwaysTickPose)
+		{
+			if (!bLoggedCirclePoseSkip)
+			{
+				bLoggedCirclePoseSkip = true;
+				UE_LOG(LogBurrower, Log, TEXT("%s: circling with the mesh's VisibilityBasedAnimTickOption at %d, which doesn't update the anim graph while unrendered: the server doesn't refresh the bones while it circles (its hit bodies keep the last refreshed pose unless something renders it)"),
+					*GetName(), static_cast<int32>(MeshComp->VisibilityBasedAnimTickOption));
+			}
+		}
+		else
+		{
+			// Without a tick function the refresh evaluates on the game thread at once, unless the mesh's own anim task
+			// is still pending: unrendered, an AlwaysTickPose mesh's tick dispatches a parallel update that doesn't
+			// evaluate (DispatchParallelTickPose), and the mesh isn't ordered against this Tick. Then the call only
+			// waits for that task, finishes it (anim update, notifies; no buffer flip, so the revision stays) and
+			// returns. The second call, with no task left, evaluates: new bone transforms, the kinematic bodies moved
+			// onto them, the bounds, the revision.
+			const uint32 RevisionBefore = MeshComp->GetBoneTransformRevisionNumber();
 
-		CirclePoseRevision = MeshComp->GetBoneTransformRevisionNumber();
-		CirclePoseIdleTime = 0.f;
+			// For the stale warning, read before the first call: that call waits for any pending task and releases it,
+			// and one without a tick function dispatches none, so after it no task is ever pending
+			const bool bTaskPendingAtFirstCall = MeshComp->IsRunningParallelEvaluation();
+
+			MeshComp->RefreshBoneTransforms();
+
+			const bool bRetried = MeshComp->GetBoneTransformRevisionNumber() == RevisionBefore;
+
+			if (bRetried)
+			{
+				MeshComp->RefreshBoneTransforms();
+			}
+
+			const uint32 RevisionAfter = MeshComp->GetBoneTransformRevisionNumber();
+
+			if (RevisionAfter != RevisionBefore)
+			{
+				++CirclePoseRefreshCount;
+
+				if (bRetried)
+				{
+					++CirclePoseRefreshRetryCount;
+				}
+			}
+			else
+			{
+				// Neither call evaluated (update rate optimizations skipping this frame, animation off, no bones, a
+				// leader pose): counted, and tried again after the interval
+				++CirclePoseRefreshStaleCount;
+
+				if (!bWarnedCirclePoseStale)
+				{
+					bWarnedCirclePoseStale = true;
+					const UAnimInstance* AnimInstance = MeshComp->GetAnimInstance();
+					UE_LOG(LogBurrower, Warning, TEXT("%s: the circling refresh left the bone revision at %u after two RefreshBoneTransforms (VisibilityBasedAnimTickOption %d, bEnableAnimation %d, update rate optimizations %d, anim instance %s, leader pose %d, anim task pending at the first call %d, %d bone transforms): the server's hit bodies keep the last refreshed pose"),
+						*GetName(), RevisionAfter, static_cast<int32>(MeshComp->VisibilityBasedAnimTickOption), MeshComp->bEnableAnimation ? 1 : 0,
+						MeshComp->ShouldUseUpdateRateOptimizations() ? 1 : 0, *GetNameSafe(AnimInstance), MeshComp->LeaderPoseComponent.IsValid() ? 1 : 0,
+						bTaskPendingAtFirstCall ? 1 : 0, MeshComp->GetNumComponentSpaceTransforms());
+				}
+			}
+
+			CirclePoseRevision = RevisionAfter;
+			CirclePoseIdleTime = 0.f;
+		}
 	}
 }
 

@@ -141,7 +141,9 @@ public:
 	 * when a component has since been attached to or detached from the bridge's root (RefreshPiecesIfAttachChanged).
 	 * Invalid (IsValid false) before, when the generation was cancelled or aborted, and on a client that joined after
 	 * the bridge started collapsing (no PCG there). Not shrunk while the bridge collapses (it is out of GetLiveBridges
-	 * then).
+	 * then). The box is where the pieces were at the cache: the bridge and the parts attached to it are assumed
+	 * static, so a part that moves later (an attached actor that swings, slides or simulates) is not followed. Only an
+	 * attach-count change on the root caches again.
 	 */
 	const FBox& GetPiecesBounds() const;
 
@@ -169,7 +171,10 @@ public:
 	 * first touch, OutTouchPoint = the point of that piece nearest the capsule's axis (or nearest the box's centre).
 	 * Game thread, no heap allocation up to 16 capsules (unless a late attach makes it cache the pieces again). Works
 	 * on any machine that generated the graph; the pieces are tested as they are now (a collapse removes them, a
-	 * destroyed attached actor is skipped).
+	 * destroyed attached actor is skipped). Attached parts are assumed static, though: the exact test reads each ISM's
+	 * and part's transform now, but the gates before it (PiecesBounds, and each ISM's Bounds) are from the cache, so
+	 * a part that has moved away from its cached place can be rejected there. Only an attach-count change on the root
+	 * caches again (RefreshPiecesIfAttachChanged). Nothing attached to today's bridges moves.
 	 */
 	bool FindGeometricTouch(TConstArrayView<FVector> CapsuleStart, TConstArrayView<FVector> CapsuleEnd, TConstArrayView<float> CapsuleRadius, const FTransform& BoxToWorld, const FVector& BoxHalfExtent, FVector& OutTouchPoint) const;
 
@@ -466,7 +471,7 @@ private:
 	 * OnGraphGenerated caches again at the end) or once a collapse has started. One compare otherwise. A detach and an
 	 * attach between two queries, or a component added to an attached actor later, go unseen; so does an actor attached
 	 * late to another bridge component (GetPieceActors gathers it at the next cache, but only the root's count triggers
-	 * one; nothing attaches there).
+	 * one; nothing attaches there). A part that moves doesn't trigger one either: the cache assumes static parts.
 	 */
 	void RefreshPiecesIfAttachChanged() const;
 
@@ -477,7 +482,8 @@ private:
 
 		/**
 		 * World box of its instances when the pieces were cached, from the instance matrices (what the ISM's own
-		 * Bounds sum, but never behind them). Instances only go after that, so it stays a bound.
+		 * Bounds sum, but never behind them). Instances only go after that, so it stays a bound while the ISM stays
+		 * where it was; an attached actor's ISM is assumed static (one that moves is not re-cached).
 		 */
 		FBox Bounds = FBox(ForceInit);
 	};
@@ -491,7 +497,9 @@ private:
 		FBox LocalBox = FBox(ForceInit);
 	};
 
-	// The piece cache (CachePieces), mutable so that the const queries can rebuild it after a late attach
+	// The piece cache (CachePieces), mutable so that the const queries can rebuild it after a late attach. Its boxes
+	// (PiecesBounds, FPieceISM::Bounds) are from cache time: the bridge and its attached parts are assumed static, and
+	// only an attach-count change on the root caches them again
 
 	mutable TArray<FPieceISM> PieceISMs;
 

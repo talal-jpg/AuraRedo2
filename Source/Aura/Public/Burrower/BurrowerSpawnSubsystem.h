@@ -17,9 +17,9 @@ class UBurrowerSettings;
  * Server only (listen server or standalone; nothing on clients, and off on a dedicated server, where
  * AMyEnemyChar::BeginPlay would crash on the missing health bar widget). Only where the GameMode is an
  * AMyGameMode with DA_MyEnemyCharacterClassInfo set (the attributes and the kill's XP need it). Gives every player
- * their own Burrower: spawned SpawnDistanceBehind behind them after a per-player countdown, told to
- * follow them, tracked, and replaced SpawnInterval after it dies (UBurrowerSettings, Project Settings >
- * Game > Burrower).
+ * their own Burrower: spawned SpawnDistanceBehind behind them (aboard a ship: behind the ship, past its circle) after
+ * a per-player countdown, told to follow them, tracked, and replaced SpawnInterval after it dies (UBurrowerSettings,
+ * Project Settings > Game > Burrower).
  *
  * Players are polled every PollInterval from GameState->PlayerArray and keyed by their PlayerState, which
  * survives respawns: a new pawn is retargeted, a dead or missing pawn pauses that player's countdown
@@ -141,13 +141,23 @@ private:
 
 	FPlayerEntry* FindEntry(const APlayerState* PlayerState);
 
-	/** Drops dead or destroyed Burrowers (re-arming the countdown), removes far ones, retargets the rest. */
+	/**
+	 * Drops dead or destroyed Burrowers (re-arming the countdown), removes far ones (DespawnDistance; aboard a ship from
+	 * its circle, as far further out as the ship spawn is), retargets the rest.
+	 */
 	void UpdateEntryBurrowers(FPlayerEntry& Entry, APawn* LivingPawn, const UBurrowerSettings& Settings);
 
 	/** BurrowerClass from the settings (loaded), or null with a warning once. */
 	UClass* ResolveBurrowerClass();
 
-	/** Spawns one behind the pawn, following it, and adds it to the entry. */
+	/**
+	 * Spawns one behind the pawn, following it, and adds it to the entry. Aboard a living ship
+	 * (UAirshipSubsystem::FindShipCarrying: the ship itself for its pilot, or the ship a gunner or deck rider rides):
+	 * behind the ship (against its velocity, or its bow when slow) from the hull centre
+	 * (ABurrowerCharacter::GetShipHullCircle), at the larger of SpawnDistanceBehind and the ship circle's radius +
+	 * OrbitCaptureMargin (ABurrowerCharacter::GetShipCaptureRadius on the class defaults), so never inside the hull, and
+	 * behind the ship's motion (its stern when slow; ahead of the bow while it goes astern).
+	 */
 	ABurrowerCharacter* SpawnBehind(FPlayerEntry& Entry, APawn* Pawn, const UBurrowerSettings& Settings);
 
 	bool IsMapAllowed(const UBurrowerSettings& Settings) const;

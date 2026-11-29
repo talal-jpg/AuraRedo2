@@ -49,7 +49,13 @@ Changed:
   * The living Burrowers (weak pointers).
   * A countdown, and a death count.
 * Each poll, a Burrower that is dead or gone is dropped and the countdown re-arms to at least SpawnInterval. A
-  Burrower beyond DespawnDistance is destroyed and re-armed the same way.
+  Burrower beyond DespawnDistance is destroyed and re-armed the same way. Aboard a living ship (fourth re-review,
+  2026-11-29, `BurrowerSpawnPrivate::IsBeyondDespawnDistance`) it is measured from the ship circle's centre (hull centre
+  + `ShipOrbitHeightOffset`), against `DespawnDistance + (ship spawn distance - SpawnDistanceBehind)`. From the pawn,
+  the ship spawn below is about 51.5 m from a pilot's hull centre and about 77 m from a bow gunner, so a
+  DespawnDistance under that (50 m, say, well above SpawnDistanceBehind) removed every ship-borne spawn at the next
+  poll and re-armed SpawnInterval, forever. Now any value above SpawnDistanceBehind keeps the ship spawn as it keeps an
+  on-foot one (with the default heights, where the ship spawn is level with the circle). The default 0 never checks.
 * The others get `SetTargetPlayer(livingPawn or null)`. With a null target the Burrower brakes and waits.
 * The countdown runs only while the player has a living pawn, there is room under MaxAlivePerPlayer, and
   (bRespawnAfterDeath or nothing died yet). At 0 it spawns and resets to SpawnInterval. If the class is unset or not
@@ -61,6 +67,22 @@ Changed:
   * The Burrower spawns facing the player (yaw only).
   * `SpawnActorDeferred` with `AlwaysSpawn`, then `MarkSpawnedBySubsystem()` + `SetTargetPlayer()` before
     `FinishSpawning`.
+* Ship-borne spawn (2026-11-29): a gunner's velocity is 0 and a deck rider's leaves out the ship's motion, so behind
+  him could be inside the hull or ahead of the bow. When `UAirshipSubsystem::FindShipCarrying(pawn)` is a valid ship
+  that isn't `IsAirshipDead()` (a pilot's pawn is the ship itself, which it returns) and `GetShipHullCircle` works,
+  behind = `GetBehindDirection(Ship, MinSpeedForVelocityDirection)` (the hull is the simulating root: its velocity,
+  else its bow), from the hull centre at `max(half diagonal + ShipOrbitMargin + OrbitCaptureMargin,
+  SpawnDistanceBehind)` (about 51.5 m, just outside the capture ring), height `+ ShipOrbitHeightOffset +
+  SpawnHeightOffset - FollowHeightOffset` (the ship circle's plane with the defaults, as a player spawn is level with
+  his circle). Those four are protected on ABurrowerCharacter, so the spawner reads them on BurrowerClass's CDO
+  (`GetDefault<ABurrowerCharacter>(Class)`) through public getters the compiler checks (fourth re-review; before, a
+  by-name reflection lookup that read 0 with a warning on every spawn after a rename):
+  `GetShipCaptureRadius(HullHalfDiagonal)` (half diagonal + `ShipOrbitMargin` + `OrbitCaptureMargin`, each margin at
+  least 0), `GetShipOrbitHeightOffset()`, `GetFollowHeightOffset()`. `BurrowerSpawnPrivate::FindShipSpawn` (ship,
+  circle centre, distance) is shared by the spawn and the despawn check. Behind is against the hull's velocity above
+  MinSpeedForVelocityDirection, so a ship going astern (reverse, or the ASTERN order notch, up to 12 m/s) gets it
+  ahead of its bow: behind its motion, never inside the hull. A dead or hull-less ship takes the player path. The
+  spawn log line ends with the mode (`player, ...` or `ship <name>, ...`).
 * Console commands (not in shipping):
   * `Aura.Burrower.SpawnNow [PlayerIndex]` ignores the countdowns, bEnabled and MaxAlivePerPlayer.
   * `Aura.Burrower.KillAll` calls `Die()` on every living Burrower: the normal death path, no XP.
@@ -432,7 +454,12 @@ replicated `bWholeCollapse`) is the bridge agent's, see hex_api.md.
     Centre = the hull's **local** bounds centre (`GetHull()->CalcBounds(FTransform::Identity)`, then the hull's world
     transform: the world box would grow as the ship yaws) + `ShipOrbitHeightOffset`; radius = the flat half diagonal of
     the local extent (sqrt(X^2 + Y^2) x scale, about 28.5 m) + `ShipOrbitMargin` = about 43.5 m; centre velocity =
-    `Hull->GetComponentVelocity()`.
+    `Hull->GetComponentVelocity()`. Since the third re-review (2026-11-29) the centre (without the height offset) and
+    the half diagonal (without the margin) come from one public static helper,
+    `ABurrowerCharacter::GetShipHullCircle(const AAirshipPawn* Ship, FVector& OutCentre, double& OutHalfDiagonal)`
+    (false, both zero, with no ship or no hull; it doesn't test alive or driven), so `UBurrowerSpawnSubsystem` places
+    ship-borne players' Burrowers with the same maths. `ResolveOrbitCircle` calls it after its alive / target tests,
+    with the same expressions in the same order, so its results are unchanged.
   * **None** (mode 0, 2026-11-29) when the target is a ship that is not one of those (no pilot and no controller, dead,
     no hull): the plain chase toward its actor location, never the 25 m player circle (before: round its actor
     location, inside the 51.6 x 24 m hull). OrbitCentre / OrbitRadius are 0 then.
@@ -594,6 +621,15 @@ replicated `bWholeCollapse`) is the bridge agent's, see hex_api.md.
   retarget, UpdateFollow, and UBurrowerSpawnSubsystem's player tracking (`LivingPawn`) and SpawnNow. Other match rules
   (teams, lives, friendly fire, path growth on foot only, fall death) are untouched. With path growth on foot only, lane
   ships wait at the cruise end, so a Burrower circling a ship holds near the path end.
+* Balance (third re-review, 2026-11-29): a Burrower circling a ship in a match flies a ring about 43.5 m round the
+  hull centre, at the hull's height, so it can come between that ship and an enemy ship's cannonballs or turret rounds
+  aimed at the hull and stop them. That is by design on the projectile side: a cannonball explodes on the Burrower's
+  mesh like on any GAS actor (`AAirshipCannonball`'s Pawn overlap), and turret traces and projectiles hit its physics
+  asset bodies. So the ship a Burrower hunts gets some cover from the other team's fire. If that hurts the balance,
+  the knob is `ShipOrbitHeightOffset` (cm, the ring's height relative to the hull's bounds centre; default 0): a ring
+  above or below the hull leaves the hull-to-hull lines clear. Nothing is changed for it now.
+* Spawn: the spawn side (`UBurrowerSpawnSubsystem`, the spawn agent's part of this round) now spawns a ship-borne
+  player's Burrower behind the ship, out past its circle (from `GetShipHullCircle`, above), not behind the player.
 * Owned by the airship thread, left as they are (it updates them after this PR merges):
   `Docs/Airship/scripts/ue/as_74_pie_match.py` T5.2_burrower (t_burrower, ~line 1076: after boarding in a match it
   expects every Burrower target to go null and SpawnNow to spawn none, so it fails with the flag on);
@@ -703,12 +739,93 @@ replicated `bWholeCollapse`) is the bridge agent's, see hex_api.md.
       revision hasn't moved for `CirclePoseRefreshInterval` (0.1 s; `CirclePoseRevision`, `CirclePoseIdleTime`). The
       tick option is not touched, so the switch, the yield and the harness's tick-option judgement (default far from
       live bridges) are as before.
-      * Checked in the 5.8 source: with no tick function the call evaluates on the game thread at once, after waiting
-        for the mesh's own anim task if one runs (`HandleExistingParallelEvaluationTask`). The anim instance's update
-        is not run twice (the evaluation only runs a pending one). `PostAnimEvaluation` moves the kinematic bodies onto
-        the new pose (`UpdateKinematicBonesToAnim`), and `FinalizeAnimationUpdate` flips the buffers (the revision
-        moves), updates the bounds and, with overlap events on, the overlaps. That is the same path the per-frame
-        refresh takes, so a projectile already inside the new pose gets its overlap, as at HEAD.
+      * Corrected in the third re-review (2026-11-29). The second re-review's note said the call "evaluates on the
+        game thread at once, after waiting for the mesh's own anim task if one runs". It doesn't when that task is
+        pending: it then only finishes the task and returns, and the bones stay as they were. Checked in the 5.8
+        source (`Engine/Source/Runtime/Engine/Private/Components/`):
+        * Unrendered under `AlwaysTickPose`, the mesh's tick (`SkinnedMeshComponent.cpp:1875-1897`) runs `TickPose`,
+          skips `RefreshBoneTransforms` (`ShouldUpdateTransform` is `bRecentlyRendered` or
+          `AlwaysTickPoseAndRefreshBones`, `:1805-1808`) and calls `DispatchParallelTickPose`
+          (`SkeletalMeshComponent.cpp:3118-3179`). That sets `bDoEvaluation` and `bDoInterpolation` false
+          (`:3157-3161`) and, with parallel anim evaluation on and a tick function, dispatches the worker task plus a
+          game-thread completion task that the mesh's tick waits for (`DispatchParallelEvaluationTasks`, `:3061-3097`).
+          The worker only runs the anim instance's `ParallelUpdateAnimation`, no evaluation
+          (`PerformAnimationProcessing`, `:2536-2582`).
+        * The mesh ticks after the CMC (`Character.cpp:155`), and the CMC before the actor (`bTickBeforeOwner`,
+          `MovementComponent.cpp:35` and `:188`), but the mesh and the actor aren't ordered against each other. When
+          the mesh ticked first, its task can still be pending (`IsRunningParallelEvaluation`) during the actor's Tick.
+        * `RefreshBoneTransforms()` with no tick function (`:2862-3041`): no parallel evaluation without a tick
+          function, so `bBlockOnTask` is true, and `HandleExistingParallelEvaluationTask(true, true)` (`:2925-2928`,
+          defined at `:4995-5045`) waits for the pending task, runs `CompleteParallelAnimationEvaluation` and returns
+          true. So `RefreshBoneTransforms` returns without evaluating.
+        * `CompleteParallelAnimationEvaluation` (`:4980-4993`) runs `PostAnimEvaluation` (`:3181-3381`). With
+          `bDoEvaluation` and `bDoInterpolation` false that takes the else branch (`:3364-3378`): finalize the anim
+          instances and dispatch queued notifies. There is no `bNeedToFlipSpaceBaseBuffers` (`:3327`), no
+          `UpdateKinematicBonesToAnim` (`:3337` / `:3343`) and no `FinalizeAnimationUpdate` (`:3354` / `:3360`). So no
+          buffer flip (`SkinnedMeshComponent.cpp:4900-4949`) and no revision move (`UpdateBoneTransformRevisionNumber`,
+          `:4947`). The bodies stay where they were.
+        * Then nothing evaluated, and the revision didn't move. The next try came 0.1 s later in the same order, so in
+          a stable tick order the bodies could stay stale for the Burrower's whole life.
+        * A dedicated server is normally not affected: `FApp::ShouldUseThreadingForPerformance` is false there
+          (`Core/Private/Misc/App.cpp:290-302`; `-useperfthreads` or a forked server with threads after the fork turn
+          it back on), so `DispatchParallelTickPose` updates on the game thread and leaves no task. PIE (one process,
+          threads on) and a listen host are affected.
+      * Fix: `UpdateBridgePoseRefresh` reads the revision before the call. If it hasn't moved after
+        `RefreshBoneTransforms()`, it calls it once more. The first call has finished the pending task by then, so
+        the second evaluates on the game thread: `DoParallelEvaluationTasks_OnGameThread`, then `PostAnimEvaluation`'s
+        evaluation branch, which moves the kinematic bodies and the bounds (`FinalizeAnimationUpdate`, or
+        `FinalizeBoneTransform` at the end of `RefreshBoneTransforms` when physics blends) and the revision.
+        * The anim instance isn't updated twice: `PostUpdateAnimation` (from the finished task) clears `bNeedsUpdate`
+          (`Animation/AnimInstance.cpp:885-892`), and `PerformAnimationProcessing` updates only when `NeedsUpdate()`.
+        * The engine's own completion task, when it runs later, finds no task and does nothing
+          (`FParallelAnimationCompletionTask::DoTask`, `SkeletalMeshComponent.cpp:426`).
+        * The revision moves at most once per frame (`UpdateBoneTransformRevisionNumber` keeps the frame's first
+          previous value, `SkinnedMeshComponent.cpp:1133-1151`). The refresh only runs in a frame where it hasn't moved
+          yet (else `CirclePoseIdleTime` would have been reset), so a refresh that flips always shows.
+        * Counted for the PIE harness (`Burrower|Bridges`, Transient, VisibleInstanceOnly, BlueprintReadOnly):
+          * `CirclePoseRefreshCount` (`circle_pose_refresh_count`): refreshes after which the revision moved.
+          * `CirclePoseRefreshRetryCount` (`circle_pose_refresh_retry_count`): of those, the ones that needed the
+            second call.
+          * `CirclePoseRefreshStaleCount` (`circle_pose_refresh_stale_count`): tries where the revision still hadn't
+            moved after the second call, for example update rate optimizations skipping that frame's evaluation,
+            `bEnableAnimation` off, no bones, a leader pose. The first one logs a Warning with the tick option,
+            `bEnableAnimation`, URO, the anim instance, leader pose, whether an anim task was pending at the first
+            call, the bone count and the revision. The idle timer is reset either way, so it tries again 0.1 s later,
+            not every frame.
+          * The pending-task field is read before the first call (fourth re-review). It used to be read after the
+            second, where it is always 0: with no tick function `bBlockOnTask` is true, so the first call waits for a
+            pending task and releases it, and a call without a tick function never dispatches one. Only the
+            AutoRTFM / Verse transactional path differs.
+      * Gate (third re-review): the refresh runs only while the mesh's option is `AlwaysTickPose`. Under the other
+        options left at this point (`AlwaysTickPoseAndRefreshBones` returns earlier), the anim graph doesn't update
+        while unrendered. Checked in `SkeletalMeshComponent.cpp`:
+        * `OnlyTickPoseWhenRendered`: no `TickPose` at all (`ShouldTickPose`, `:1883-1916`, needs `<= AlwaysTickPose`
+          or rendered).
+        * `OnlyTickMontagesWhenNotRendered`: montages only (`AnimInstance.cpp:706-725`, `ShouldOnlyTickMontages`
+          `:1676-1683`).
+        * `OnlyTickMontagesAndRefreshBonesWhenPlayingMontages`: refreshes the bones itself while a montage plays
+          (`ShouldUpdateTransform`, `:1876-1878`) and doesn't tick otherwise.
+        * A refresh under those would evaluate a graph that hasn't moved, so it is skipped, with one Log line per
+          Burrower (`circling with the mesh's VisibilityBasedAnimTickOption at N, which doesn't update the anim graph
+          while unrendered`). It is logged only when the refresh would otherwise have run, so not while a listen host
+          renders it.
+        * `ShouldTickPose()` is not the test. It is false for the rest of the frame once the mesh has ticked its pose
+          (`PoseTickedThisFrame`, which is exactly the case above). It is also true while a montage plays under
+          `OnlyTickMontagesWhenNotRendered` (montages only) and under
+          `OnlyTickMontagesAndRefreshBonesWhenPlayingMontages` (full update + self refresh, so the revision moves
+          anyway: `UAnimInstance::UpdateAnimation`'s early out, `AnimInstance.cpp:709`, needs
+          `ShouldOnlyTickMontages`, or `ShouldOnlyTickMontagesAndRefreshBones` with no montage playing).
+      * Considered, not done: `GetMesh()->PrimaryComponentTick.AddPrerequisite(this, PrimaryActorTick)` on the server,
+        so the mesh ticks after the actor and no task can be pending at the refresh. It looks safe for each point
+        checked:
+        * No cycle: CMC, then the actor, then the mesh; nothing in Aura makes the actor wait for the mesh.
+        * `SampleDeathMotion` reads only the actor.
+        * The bridge switch's revision wait would only get shorter.
+        * Clients would keep the engine order.
+        * The anim update (`NativeUpdateAnimation`'s path follow) would see this tick's turn.
+        * Not done all the same: it would make the server's bridge check always see the mesh's own refreshes one frame
+          late, and change the order of everything on the mesh on the server and the listen host, for a case the retry
+          already covers in either order. So the tick order stays as it was tested.
       * About 10 refreshes a second instead of one per frame, and none while something else refreshes the bones (a
         listen host rendering it moves the revision every frame; the switch near a bridge). The hit bodies trail the
         body by at most 0.1 s; circling, the bend in mesh space changes slowly, so that is the body wave's phase, not
@@ -818,6 +935,27 @@ replicated `bWholeCollapse`) is the bridge agent's, see hex_api.md.
   and `bNoSkeletonUpdate` (public). The header adds two plain members below `GENERATED_BODY()` (line 39); the
   `OrbitCaptureMargin` and `bRefreshBonesOnServer` comments changed, which only changes their tooltip in the next UHT
   run. Nothing was run in Unreal.
+* Compile check 2026-11-29, third re-review (circling refresh retry + gate + counters, `GetShipHullCircle`, the
+  static-parts comments in `MyHexBridge.h`): `BurrowerCharacter.cpp`, then every includer of `BurrowerCharacter.h`
+  or `MyHexBridge.h` (`BurrowerSpawnSubsystem.cpp`, `BurrowerAnimInstance.cpp`, `MyHexBridge.cpp`,
+  `MyHexBridgeSubsystem.cpp`, `MyHexMinimapSubsystem.cpp`, `MyHexPlatform.cpp`), one at a time, the same way: no
+  errors, no warnings. New engine calls: `ShouldUseUpdateRateOptimizations()` (public, ENGINE_API),
+  `IsRunningParallelEvaluation()`, `GetNumComponentSpaceTransforms()` (public, inline), `bEnableAnimation`,
+  `LeaderPoseComponent` (public). The three counters are new UPROPERTYs and the two log flags plain members, all below
+  `GENERATED_BODY()` (still line 39). `GetShipHullCircle` is a plain static (no UFUNCTION), its `AAirshipPawn`
+  declared inline (`const class AAirshipPawn*`), so no line moved above it. `MyHexBridge.h` only changed comments
+  (`GENERATED_BODY()` still on line 99). UBT regenerates UHT; restart the editor for the counters. Nothing was run in
+  Unreal.
+* Compile check 2026-11-29, fourth re-review (ship-borne despawn from the ship circle, `GetShipCaptureRadius` and the
+  two height getters instead of the by-name reflection lookup, the stale warning's pending-task field read before the
+  first call, comments in `BurrowerSpawnSubsystem.h` and on `DespawnDistance`): `BurrowerCharacter.cpp`,
+  `BurrowerSpawnSubsystem.cpp`, then every other includer of `BurrowerCharacter.h`, `BurrowerSpawnSubsystem.h` or
+  `BurrowerSettings.h` (`BurrowerAnimInstance.cpp`, `MyGameMode.cpp`, `MyGameModeLobby.cpp`), one at a time, the same
+  way: no errors, no warnings. `BurrowerSpawnSubsystem.o`'s undefined `GetShipCaptureRadius` and `GetShipHullCircle`
+  match the definitions in `BurrowerCharacter.o`. The new getters are plain members (no UFUNCTION) below
+  `GENERATED_BODY()` (line 39); `BurrowerSettings.h` (line 23) and `BurrowerSpawnSubsystem.h` (line 37) only changed
+  comments below theirs, so no UHT change beyond the `DespawnDistance` tooltip. The three counter UPROPERTY names are
+  unchanged. Nothing was run in Unreal.
 
 ### Compile check (2026-11-28)
 * Nothing run in Unreal. `BurrowerCharacter.cpp` compiled with the SDK clang 20 from `Engine/Source`, the real
