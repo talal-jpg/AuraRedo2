@@ -55,7 +55,8 @@ The rest of PR B (`SPEC_B.md`):
   GE_GunShootDamage says. Talal's local 1000 no longer sinks a ship in one shot.
 * **The race keeps working:**
   * a player aboard a ship never becomes the lead and never grows the path;
-  * Burrowers don't hunt players on ships;
+  * Burrowers don't hunt players on ships (changed by PR #23: they now do by default and circle the ship at about 43 m;
+    `UBurrowerSettings::bTargetShipBorneDuringMatch` off restores this rule);
   * crew thrown off a ship over the void die by the fall instead of falling for minutes.
 
 ## 2. How to play it

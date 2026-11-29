@@ -974,7 +974,8 @@ AllowedMaps pattern, `BurrowerSpawnSubsystem.cpp:90-104`). CVar `Aura.Match.Enab
 With the match off the game plays as PR A (7.1 F8, F9; 7.3 for B9.1 / B9.2): no ship hook, the Burrower hunts a
 piloted free ship, the lead pawn and path growth count ship-borne pawns, no lanes are built. One difference on
 purpose: a kicked pilot of a free ship no longer leaves his character behind (7.1 F1). What the default on StartupMap
-means for everyday Play and for older harnesses: 7.4.
+means for everyday Play and for older harnesses: 7.4. Since PR #23 Burrowers also hunt ship-borne players while a match
+runs, unless `UBurrowerSettings::bTargetShipBorneDuringMatch` is off (B9.4).
 
 #### B5.6 Talal's local files
 
@@ -1286,6 +1287,11 @@ pawns while a match runs (with the match off it is PR A's, 7.1 F8); the subsyste
 he is aboard (`BurrowerSpawnSubsystem.cpp:252`). There is **no** respawn grace when he is back on foot (revision 1 said
 there was): the grace branch runs only for a new pawn (`:234-244`), and after unboarding `Entry.Pawn` is still the same
 character. Accepted: the countdown picks up where it paused.
+
+**Changed by PR #23 (2026-11-29, Talal's choice "Circle ships in matches too"):** `UBurrowerSettings::bTargetShipBorneDuringMatch`
+(default **on**) keeps pilots, gunners and deck riders as Burrower targets during a match: the Burrower chases and circles
+their ship at about 43 m, as outside a match, and may carve through platforms on its way out to the lanes. Turning the flag
+off restores the rule above. as_74 T5.2 checks both (T5.2a on, T5.2b off).
 
 #### B9.5 Sentinel waves
 
@@ -1765,7 +1771,7 @@ Map StartupMap (clone) unless noted; 1 player = practice.
 | T4.1 | before PIE `Aura.Match.Set DefaultRules.SwarmDifficulty 0`; load | **wave 1's** spawner DifficultyScale = Easy preset; its planned total = round(base x 0.6) +-1; its sentinels have Easy health; GetRules()->MaxAttackersPerPlayer 6; Burrower SpawnInterval 45 s (log); SelfBuffChance of a wave = rules' x 0.5 (not 0.25) |
 | T4.2 | `Aura.Match.Swarm 4` | Health / Damage multipliers of `GetWaveDefinition(next)` = base x 2.0 +-1 %; MaxAlive 800 (500 x 1.6) |
 | T5.1 | ship-borne leader: board, fly 600 m ahead along the path for 30 s | no platform with SplineDistance greater than the player's last platform minus 200 m is destroyed (count 0); the lead pawn is null while aboard (`Aura.Match.Dump`); path end u unchanged while only the ship is near the end |
-| T5.2 | Burrower on (`UBurrowerSettings.bEnabled`), board | no Burrower spawns for the player while aboard; the existing one stops targeting him (target null) |
+| T5.2 | Burrower on (`UBurrowerSettings.bEnabled`), board | since PR #23, with `bTargetShipBorneDuringMatch` on (default): the Burrower keeps him as its target and heads for the ship (T5.2a); with it off: no Burrower spawns for him while aboard and the existing one stops targeting him (target null) (T5.2b) |
 | T6.1 | ship hook from a platform edge 60 m from the cruising ship (L_AirshipTest variant: from the start platform to the lane ship) | the player lands on the deck (movement base = the hull) within 4 s in >= 4 of 5 tries; no server rejection on a cruising ship |
 | T6.2 | ship hook on a piloted ship at 25 m/s turning | the server ends the reel when the drift exceeds 6 m + 0.3 s x speed (log) and the player falls, no crash, no client stuck in root motion |
 | T6.3 | ship hook on a lane ship (a) during a catch-up ramp, (b) while it eases into the TeamPace cap | lands in >= 4 of 5 each; no server rejection; Clamp Reel logged while the reel runs |

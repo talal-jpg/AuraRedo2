@@ -39,7 +39,9 @@
 #  T2.11    ship-sized block (30 x 23 x 20 m) in the lane: Bypass after 5 +-0.5 s, passes >= 5 m clear, back <= 1.5 m
 #  T2.10    exit 200 m outside the lane, player 300 m away: Returning at 20 +-0.5 s (+ ShipReturning), Cruising <= 50 s
 #  T5.1     board, fly 600 m ahead: no platform ahead of the player's last - 200 m destroyed, lead pawn null, path end same
-#  T5.2     Burrower on, board: its target goes null, SpawnNow spawns none while aboard
+#  T5.2     Burrower on, board. Default (UBurrowerSettings.bTargetShipBorneDuringMatch on, PR #23): its target stays him
+#           aboard and it heads for the ship. Flag off (the old SPEC_B B9.4 rule): target null, SpawnNow spawns none.
+#           Rewritten 2026-11-29 for PR #23, not run in PIE yet.
 #  T3.6     pilot aboard 150 m below path height 10 s: alive; off the deck: fall death within 8 s
 #  T3.1     Aura.Match.KillShip 0: ShipsLost +1, ShipDestroyed, new ship +10.0 +-0.3 s at the team front +-5 m, protected
 #  T3.2     pilot aboard, KillShip: ejected, fall death within 8 s, respawn 5 s later on a platform on the team's side
@@ -1074,21 +1076,44 @@ class B74(MBRun):
                        flown / 100.0, len(gone_ahead), gone_ahead[:4], sorted(set(str(x) for x in leads)), pe0, sorted(set(pes))))
 
     def t_burrower(self):
-        """T5.2"""
+        """T5.2 (PR #23: Burrowers keep ship-borne players as targets during a match unless
+        UBurrowerSettings.bTargetShipBorneDuringMatch is off). Checks the default first, then the flag off (the old
+        SPEC_B B9.4 rule), then restores the flag."""
         c = yield from self.foot()
         if c is None:
             self.check('T5.2_burrower', 'FAIL', 'no living player')
             return
         bst = mb_cdo('burrower_settings')
+        try:
+            flag0 = bool(bst.get_editor_property('bTargetShipBorneDuringMatch'))
+        except Exception as e:
+            self.check('T5.2_burrower', 'FAIL', 'UBurrowerSettings has no bTargetShipBorneDuringMatch (PR #23 not in this build?) %r' % e)
+            return
         bst.set_editor_property('bEnabled', True, unreal.PropertyAccessChangeNotifyMode.NEVER)
+        bst.set_editor_property('bTargetShipBorneDuringMatch', True, unreal.PropertyAccessChangeNotifyMode.NEVER)
 
         def burrowers():
             return [b for b in unreal.GameplayStatics.get_all_actors_of_class(self.w, mb_cls('burrower')) if valid(b) and not b.is_burrower_dead()]
+
+        def ship_dist(b):
+            s = self.ship0()
+            return r(math.dist(self.loc(b), self.loc(s)) / 100.0, 1) if valid(s) else None   # loc() is [x, y, z]
         self.cmd(self.w, 'Aura.Burrower.SpawnNow 0')
         bur = yield from self.until(lambda: [b for b in burrowers() if mb_same(b.get_target_player(), self.me())], 6.0)
-        n0 = len(burrowers())
         yield from self.board()
         yield from self.wait(2.0)
+        tg_on = [mb_name(b.get_target_player()) for b in burrowers()]
+        mine_on = [b for b in burrowers() if mb_same(b.get_target_player(), self.me())]
+        d0 = [ship_dist(b) for b in mine_on]
+        yield from self.wait(4.0)
+        d1 = [ship_dist(b) for b in mine_on if valid(b)]
+        ok_on = bool(bur) and bool(mine_on)
+        self.check('T5.2a_burrower_ship_borne_on', self.ok(ok_on), 'flag on (default): on foot a Burrower hunts him %s; aboard 2 s: '
+                   'targets %s (want him); its distance to the ship %s m, 4 s later %s m (info: it circles at about 43 m)' % (
+                       bool(bur), tg_on, d0, d1))
+        bst.set_editor_property('bTargetShipBorneDuringMatch', False, unreal.PropertyAccessChangeNotifyMode.NEVER)
+        yield from self.wait(1.5)
+        n0 = len(burrowers())
         tg = [mb_name(b.get_target_player()) for b in burrowers()]
         ts = self.now
         self.cmd(self.w, 'Aura.Burrower.SpawnNow 0')
@@ -1096,10 +1121,11 @@ class B74(MBRun):
         n1 = len(burrowers())
         sl = [l[-120:] for _, l in self.log_since(ts, 'Aura.Burrower.SpawnNow')]
         self.cmd(self.w, 'Aura.Burrower.KillAll')
+        bst.set_editor_property('bTargetShipBorneDuringMatch', flag0, unreal.PropertyAccessChangeNotifyMode.NEVER)
         bst.set_editor_property('bEnabled', False, unreal.PropertyAccessChangeNotifyMode.NEVER)
-        ok = bool(bur) and all(t is None for t in tg) and n1 <= n0
-        self.check('T5.2_burrower', self.ok(ok), 'on foot a Burrower hunts him %s; aboard 2 s: targets %s (want none); SpawnNow while aboard: '
-                   'Burrowers %d -> %d (want no new one) %s' % (bool(bur), tg, n0, n1, sl))
+        ok = all(t is None for t in tg) and n1 <= n0
+        self.check('T5.2b_burrower_ship_borne_off', self.ok(ok), 'flag off: aboard 1.5 s later: targets %s (want none); SpawnNow while '
+                   'aboard: Burrowers %d -> %d (want no new one) %s; flag restored to %s' % (tg, n0, n1, sl, flag0))
 
     def t_low(self):
         """T3.6"""

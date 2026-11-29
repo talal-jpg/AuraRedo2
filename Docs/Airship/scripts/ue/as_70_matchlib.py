@@ -484,6 +484,10 @@ class MBRun(object):
         try:
             bst = mb_cdo('burrower_settings')
             self.orig['burrower'] = dict((n, bst.get_editor_property(n)) for n in ('bEnabled', 'SpawnInterval', 'FirstSpawnDelay'))
+            try:   # PR #23 (2026-11-29): as_74 T5.2 flips it; restored with the rest even if a phase stops early
+                self.orig['burrower']['bTargetShipBorneDuringMatch'] = bst.get_editor_property('bTargetShipBorneDuringMatch')
+            except Exception:  # noqa: BLE001  (a build before PR #23)
+                pass
             bst.set_editor_property('bEnabled', bool(self.cfg.get('burrower', False)), unreal.PropertyAccessChangeNotifyMode.NEVER)
         except Exception:  # noqa: BLE001
             self.err('snapshot_burrower')
