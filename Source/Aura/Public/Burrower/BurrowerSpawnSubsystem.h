@@ -23,8 +23,8 @@ class UBurrowerSettings;
  *
  * Players are polled every PollInterval from GameState->PlayerArray and keyed by their PlayerState, which
  * survives respawns: a new pawn is retargeted, a dead or missing pawn pauses that player's countdown
- * and leaves their Burrower waiting, a player who leaves takes their Burrower with them. A player aboard an
- * airship (piloting, manning a gun, riding on deck) counts as one without a pawn (ABurrowerCharacter::IsLivingTarget).
+ * and leaves their Burrower waiting, a player who leaves takes their Burrower with them. Aboard an airship in a match
+ * (bTargetShipBorneDuringMatch off) a player counts as one without a pawn (ABurrowerCharacter::IsLivingTarget).
  *
  * The match changes the settings at runtime only (SetDifficultyOverride, SetSpawningPaused): UBurrowerSettings
  * stays the base.

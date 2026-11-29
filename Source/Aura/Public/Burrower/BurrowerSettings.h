@@ -79,6 +79,15 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Spawning")
 	bool bOnlyCombatPawns = true;
 
+	/**
+	 * During a team match a player aboard an airship (piloting, manning a gun, riding on deck) stays a target, and his
+	 * Burrower chases and circles the ship as outside a match: on its way out to a ship in the lanes it may carve a path
+	 * through the platforms. Off: ship-borne players are no targets while a match runs (SPEC_B B5.5): no spawn for
+	 * them, their Burrower waits until they are back on foot.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Spawning")
+	bool bTargetShipBorneDuringMatch = true;
+
 	/** Seconds between the server's checks of the players (joins, leaves, respawns, deaths, countdowns). */
 	UPROPERTY(Config, EditAnywhere, Category = "Spawning", meta = (ClampMin = "0.05"))
 	float PollInterval = 0.25f;

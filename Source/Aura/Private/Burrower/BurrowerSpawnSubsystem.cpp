@@ -229,8 +229,10 @@ void UBurrowerSpawnSubsystem::Poll()
 
 		FPlayerEntry& Entry = FindOrAddEntry(PlayerState, Settings);
 
-		// Aboard a ship (the pawn is the ship he pilots, or a character riding or manning one) counts as no pawn: no
-		// spawn, his countdown holds, his Burrower waits instead of carving through the platforms toward the ship
+		// Aboard a ship (the pawn is the ship he pilots, or a character riding or manning one) during a match with
+		// bTargetShipBorneDuringMatch off counts as no pawn (IsLivingTarget): no spawn, his countdown holds, his Burrower
+		// waits instead of carving through the platforms toward the ship. On (the default) or with the match off he
+		// stays a target, and taking the helm is a new pawn (the ship): retargeted, with the respawn grace
 		APawn* Pawn = PlayerState->GetPawn();
 		APawn* LivingPawn = ABurrowerCharacter::IsLivingTarget(Pawn, Settings.bOnlyCombatPawns) ? Pawn : nullptr;
 

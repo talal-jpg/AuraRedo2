@@ -89,9 +89,9 @@ public:
 	FVector GetRotorBoxExtent() const;
 
 	/**
-	 * Valid, not ship-borne while a team match runs (UAirshipSubsystem::IsShipBorne: a piloted ship, its pilot or
-	 * gunners, a deck rider; with the match off a piloted free ship is a target as before), and not dead when it has
-	 * the combat interface. bRequireCombatInterface: pawns without it (menu or spectator pawns) don't count.
+	 * Valid, not ship-borne while a team match runs when UBurrowerSettings::bTargetShipBorneDuringMatch is off
+	 * (UAirshipSubsystem::IsShipBorne: a piloted ship, its pilot or gunners, a deck rider; on, the default, or with the
+	 * match off, a piloted ship and its crew are targets), and not dead when it has the combat interface. bRequireCombatInterface: pawns without it (menu or spectator pawns) don't count.
 	 */
 	static bool IsLivingTarget(APawn* Pawn, bool bRequireCombatInterface);
 
@@ -296,7 +296,8 @@ protected:
 	 * It starts circling when its horizontal distance to the centre is under radius + this (cm); round a ship also
 	 * earlier, at radius + its closing speed x 1.5 s when that is more. It stops (chases again) beyond radius + twice
 	 * this (at least 1.15 x radius, and this much beyond the capture distance), and never while it is still within
-	 * this of the closest it came since it started circling.
+	 * this of the closest it came since it started circling; round a ship, while it falls away from the centre, that
+	 * hold reaches at most radius + 3 x this.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Burrower|Orbit", meta = (ClampMin = "0.0"))
 	float OrbitCaptureMargin = 800.f;
@@ -397,8 +398,8 @@ protected:
 	 * The bridge = any of its pieces: first its collision (the wooden deck cubes, the stone bridge's walk colliders) by
 	 * an engine overlap query, then every PCG piece, colliding or not (AMyHexBridge::FindGeometricTouch: the stone
 	 * bridge's visible spans, edge stones and rock layers), of the live bridges whose pieces' bounds meet the body's.
-	 * While a live bridge is near or it circles, the server refreshes the mesh's bones (UpdateBridgePoseRefresh), so the
-	 * capsules sit where the bent body is.
+	 * While a live bridge is within reach of the body, the server refreshes the mesh's bones (UpdateBridgePoseRefresh),
+	 * so the capsules sit where the bent body is.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Burrower|Bridges")
 	bool bCollapseBridgesOnTouch = true;
@@ -489,7 +490,9 @@ protected:
 	/**
 	 * The server refreshes the bones every frame even when it doesn't render the Burrower, so its
 	 * physics asset hit bodies follow the body wave there too. Costs the full rig evaluation per frame.
-	 * Off: it refreshes them only while the bridge check needs the real pose (a live bridge near, or circling).
+	 * Off: every frame only while the bridge check needs the real pose (a live bridge within reach of the body), and
+	 * about 10 times a second while it circles a player or a ship (UpdateBridgePoseRefresh), so the server's hit bodies
+	 * stay on the bent body there; elsewhere (chasing far from bridges) they keep the last refreshed pose.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Burrower|Mesh")
 	bool bRefreshBonesOnServer = false;
@@ -550,13 +553,20 @@ private:
 
 	/**
 	 * Server, every tick while alive: the mesh refreshes its bones (VisibilityBasedAnimTickOption
-	 * AlwaysTickPoseAndRefreshBones) while the bridge check is on and it circles (OrbitMode != 0) or a live bridge's
-	 * pieces are within reach (IsLiveBridgeNear), and for BridgePoseHoldTime after; else the Blueprint's option again.
-	 * Nothing with bRefreshBonesOnServer or a Blueprint option that refreshes anyway.
+	 * AlwaysTickPoseAndRefreshBones) while the bridge check is on and a live bridge's pieces are within reach
+	 * (IsLiveBridgeNear), and for BridgePoseHoldTime after; then the option it had at the switch on. Nothing with
+	 * bRefreshBonesOnServer or a Blueprint option that refreshes anyway, nor while someone else's option holds the mesh:
+	 * set to refreshing while the switch is off, or changed while it is on (the switch then lets go without putting
+	 * anything back and yields until the hold would have run out, bBridgePoseYielded). With the switch off and not
+	 * yielded, while it circles (OrbitMode != 0) it also refreshes the bones itself (RefreshBoneTransforms) once they
+	 * haven't moved for 0.1 s, so the server's physics asset hit bodies follow the bent body; the option isn't touched.
 	 */
 	void UpdateBridgePoseRefresh(float DeltaTime);
 
-	/** Server: the refresh on or off (the Blueprint's option back); a switch on remembers the bone revision. */
+	/**
+	 * Server: the refresh on (remembers the mesh's option, BridgePoseSavedTickOption, and the bone revision) or off (that
+	 * option back while the mesh still has the switch's AlwaysTickPoseAndRefreshBones; else theirs stays).
+	 */
 	void SetBridgePoseRefresh(bool bOn);
 
 	/**
@@ -566,10 +576,11 @@ private:
 	bool IsLiveBridgeNear(float DeltaTime);
 
 	/**
-	 * Server, each bridge check: the bones are where the body is. False only just after the refresh was switched on,
-	 * until the mesh has refreshed them (the bone revision moved), at most BridgePoseMaxWaitTime: the check then skips
-	 * the capsules (the rotor box doesn't depend on the bones). With the refresh off no live bridge is near, so the pose
-	 * is used as it is.
+	 * Server, each bridge check: the bones are where the body is. False just after the refresh was switched on, until
+	 * the mesh has refreshed them (the bone revision moved), at most BridgePoseMaxWaitTime; and while the switch yielded
+	 * to someone else's option, unless the bones moved on since the last check (a listen host rendering it). The check
+	 * then skips the capsules (the rotor box doesn't depend on the bones). With the refresh off otherwise, the bones
+	 * refresh anyway or no live bridge has been within reach for BridgePoseHoldTime, so the pose is used as it is.
 	 */
 	bool IsBridgePoseUsable();
 
@@ -590,7 +601,8 @@ private:
 
 	/**
 	 * While circling: the closest (cm, flat) it came to the centre since it started, at least radius +
-	 * OrbitCaptureMargin. It doesn't leave the circle while it is within OrbitCaptureMargin of this.
+	 * OrbitCaptureMargin. It doesn't leave the circle while it is within OrbitCaptureMargin of this; while it falls away
+	 * from the centre this hold reaches at most radius + 3 x OrbitCaptureMargin.
 	 */
 	double OrbitHoldDistance = 0.0;
 
@@ -634,12 +646,28 @@ private:
 	 */
 	double BridgeBodyLength = 0.0;
 
-	/** The mesh's VisibilityBasedAnimTickOption (EVisibilityBasedAnimTickOption) as the Blueprint set it, read once in BeginPlay (server). */
+	/**
+	 * The mesh's VisibilityBasedAnimTickOption (EVisibilityBasedAnimTickOption) as the Blueprint set it, read once in
+	 * BeginPlay (server). Only for the switch's log: what the switch decides on is the mesh's option at the time.
+	 * bHasBridgeBaseAnimTickOption: that BeginPlay ran on the server.
+	 */
 	uint8 BridgeBaseAnimTickOption = 0;
 	bool bHasBridgeBaseAnimTickOption = false;
 
+	/** The mesh's VisibilityBasedAnimTickOption just before the last switch on, which the switch off puts back. */
+	uint8 BridgePoseSavedTickOption = 0;
+
 	/** The bridge check switched the bone refresh on (SetBridgePoseRefresh). */
 	bool bBridgePoseRefreshOn = false;
+
+	/**
+	 * Someone else changed the mesh's option while the switch was on: it let go without putting anything back, and
+	 * doesn't switch on again until the refresh would have gone off (BridgePoseHoldTimer at 0).
+	 */
+	bool bBridgePoseYielded = false;
+
+	/** While yielded: the mesh's bone revision at the last pose test (IsBridgePoseUsable). */
+	uint32 BridgePoseYieldRevision = 0;
 
 	/** Since the switch on, the mesh has refreshed the bones (or the wait ran out). */
 	bool bBridgePoseFresh = false;
@@ -651,8 +679,12 @@ private:
 	uint32 BridgePoseRevisionAtSwitch = 0;
 	double BridgePoseSwitchTime = 0.0;
 
-	/** Counts down from BridgePoseHoldTime once the refresh is no longer wanted; off at 0. */
+	/** Counts down from BridgePoseHoldTime once the refresh is no longer wanted; off at 0 (a yield ends there too). */
 	float BridgePoseHoldTimer = 0.f;
+
+	/** The circling refresh (UpdateBridgePoseRefresh): the mesh's bone revision at the last update, and how long (s) it hasn't moved. */
+	uint32 CirclePoseRevision = 0;
+	float CirclePoseIdleTime = 0.f;
 
 	/** GetLiveBridges' result, kept for its allocation (reset after each use: no pointer is kept between ticks). */
 	TArray<class AMyHexBridge*> LiveBridgesScratch;

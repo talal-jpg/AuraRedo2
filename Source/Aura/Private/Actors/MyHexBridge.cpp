@@ -9,6 +9,7 @@
 #include "Actors/MyHexPlatform.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Components/MeshComponent.h"
 #include "Components/SplineComponent.h"
 #include "Engine/CollisionProfile.h"
 #include "Engine/StaticMesh.h"
@@ -452,22 +453,32 @@ void AMyHexBridge::GetLiveBridges(const UWorld* World, TArray<AMyHexBridge*>& Ou
 	}
 }
 
-void AMyHexBridge::CachePieces()
+void AMyHexBridge::GetPieceActors(TArray<AActor*>& Out) const
 {
+	GetAttachedActors(Out);
+	Out.RemoveAll([](const AActor* Child) { return !IsValid(Child) || Child->GetIsReplicated(); });
+}
+
+void AMyHexBridge::CachePieces() const
+{
+	using namespace MyHexGeometry;
+
 	PieceISMs.Reset();
+	PieceParts.Reset();
+
+	// What RefreshPiecesIfAttachChanged compares: the graph's ISMs and the attached actors' roots hang off the root
+	PiecesAttachCount = BridgeSpline ? BridgeSpline->GetAttachChildren().Num() : 0;
 
 	// Every primitive, colliding or not (PCG updates each ISM's Bounds once it has added the instances)
 	PiecesBounds = GetComponentsBoundingBox(/*bNonColliding=*/true);
 
-	TInlineComponentArray<UInstancedStaticMeshComponent*> ISMs(this);
-
-	for (UInstancedStaticMeshComponent* ISM : ISMs)
+	auto AddISM = [this](UInstancedStaticMeshComponent* ISM)
 	{
 		const UStaticMesh* Mesh = ISM ? ISM->GetStaticMesh() : nullptr;
 
 		if (!Mesh || ISM->PerInstanceSMData.IsEmpty())
 		{
-			continue;
+			return;
 		}
 
 		// The same sum as the ISM's own Bounds, but worked out here, so it is never behind them (in the editor,
@@ -484,14 +495,98 @@ void AMyHexBridge::CachePieces()
 		}
 
 		PiecesBounds += Piece.Bounds;
+	};
+
+	// The graph's own ISMs all count, visible or not, with collision or without: all of them are bridge
+	TInlineComponentArray<UInstancedStaticMeshComponent*> ISMs(this);
+
+	for (UInstancedStaticMeshComponent* ISM : ISMs)
+	{
+		AddISM(ISM);
 	}
+
+	// The actors it spawned (torches), with their child actor components' actors (destroyed with them). Those are
+	// Blueprints, which can carry helpers, so only what can be seen or bumped into counts: a mesh drawn in game, or
+	// anything with physics collision. Not a trigger (query only), a hidden mesh, an effect (Niagara: its bounds are
+	// where the particles may go, and it is no mesh) or a spline; lights and sounds are no primitives at all. The torch
+	// fire (a point light and its flicker) has no part.
+	TArray<AActor*> PieceActors;
+	GetPieceActors(PieceActors);
+
+	for (const AActor* Child : PieceActors)
+	{
+		TInlineComponentArray<UPrimitiveComponent*> Components(Child, /*bIncludeFromChildActors=*/true);
+
+		for (UPrimitiveComponent* Component : Components)
+		{
+			const AActor* ComponentOwner = Component ? Component->GetOwner() : nullptr;
+
+			if (!ComponentOwner || !Component->IsRegistered())
+			{
+				continue;
+			}
+
+			const bool bDrawnMesh = Component->IsA<UMeshComponent>() && Component->IsVisible() && !ComponentOwner->IsHidden();
+
+			if (!bDrawnMesh && !CollisionEnabledHasPhysics(Component->GetCollisionEnabled()))
+			{
+				continue;
+			}
+
+			if (UInstancedStaticMeshComponent* ISM = Cast<UInstancedStaticMeshComponent>(Component))
+			{
+				AddISM(ISM);
+				continue;
+			}
+
+			// One box: its own bounds (a static mesh's are the mesh's, as for an instance) through its transform
+			const FBox LocalBox = Component->CalcBounds(FTransform::Identity).GetBox();
+			FObb PartBox;
+
+			if (LocalBox.GetExtent().IsNearlyZero() || !MakeObb(Component->GetComponentTransform().ToMatrixWithScale(), LocalBox, PartBox))
+			{
+				continue;
+			}
+
+			FPiecePart& Part = PieceParts.AddDefaulted_GetRef();
+			Part.Component = Component;
+			Part.LocalBox = LocalBox;
+
+			PiecesBounds += GetBounds(PartBox);
+		}
+	}
+}
+
+void AMyHexBridge::RefreshPiecesIfAttachChanged() const
+{
+	if (PiecesAttachCount == INDEX_NONE || !BridgeSpline || BridgeSpline->GetAttachChildren().Num() == PiecesAttachCount)
+	{
+		return;
+	}
+
+	// While generating, the graph is still adding (or, refreshed in the editor, has just removed) its pieces, and
+	// OnGraphGenerated caches them at the end. Collapsing, the pieces only go, and the bridge is out of GetLiveBridges.
+	if ((PCGComponent && PCGComponent->IsGenerating()) || IsCollapsingOrCollapsed())
+	{
+		return;
+	}
+
+	CachePieces();
+}
+
+const FBox& AMyHexBridge::GetPiecesBounds() const
+{
+	RefreshPiecesIfAttachChanged();
+	return PiecesBounds;
 }
 
 bool AMyHexBridge::FindGeometricTouch(TConstArrayView<FVector> CapsuleStart, TConstArrayView<FVector> CapsuleEnd, TConstArrayView<float> CapsuleRadius, const FTransform& BoxToWorld, const FVector& BoxHalfExtent, FVector& OutTouchPoint) const
 {
 	using namespace MyHexGeometry;
 
-	if (!PiecesBounds.IsValid || PieceISMs.IsEmpty())
+	RefreshPiecesIfAttachChanged();
+
+	if (!PiecesBounds.IsValid || (PieceISMs.IsEmpty() && PieceParts.IsEmpty()))
 	{
 		return false;
 	}
@@ -525,6 +620,41 @@ bool AMyHexBridge::FindGeometricTouch(TConstArrayView<FVector> CapsuleStart, TCo
 		return false;
 	}
 
+	// One piece's box against the capsules, then the box; on a touch OutTouchPoint is set
+	auto TouchesPiece = [&](const FObb& PieceBox)
+	{
+		const FBox PieceBounds = GetBounds(PieceBox);
+		const double PieceRadius = PieceBox.Extent.Size();
+
+		for (int32 Index = 0; Index < NumCapsules; ++Index)
+		{
+			const double Radius = FMath::Max(CapsuleRadius[Index], 0.f);
+
+			// The capsule's bounds, then the piece's bounding sphere, then exact
+			if (!CapsuleBounds[Index].Intersect(PieceBounds)
+				|| PointSegmentDistanceSquared(PieceBox.Center, CapsuleStart[Index], CapsuleEnd[Index]) > FMath::Square(Radius + PieceRadius))
+			{
+				continue;
+			}
+
+			FVector OnPiece;
+
+			if (SegmentObbDistanceSquared(PieceBox, CapsuleStart[Index], CapsuleEnd[Index], OnPiece) <= FMath::Square(Radius))
+			{
+				OutTouchPoint = OnPiece;
+				return true;
+			}
+		}
+
+		if (bHasBox && QueryBoxBounds.Intersect(PieceBounds) && ObbsOverlap(PieceBox, QueryBox))
+		{
+			OutTouchPoint = ClosestPointOnObb(PieceBox, QueryBox.Center);
+			return true;
+		}
+
+		return false;
+	};
+
 	for (const FPieceISM& Piece : PieceISMs)
 	{
 		const UInstancedStaticMeshComponent* ISM = Piece.ISM.Get();
@@ -550,39 +680,22 @@ bool AMyHexBridge::FindGeometricTouch(TConstArrayView<FVector> CapsuleStart, TCo
 
 			FObb PieceBox;
 
-			if (!MakeObb(Instance.Transform * ComponentToWorld, MeshBox, PieceBox))
+			if (MakeObb(Instance.Transform * ComponentToWorld, MeshBox, PieceBox) && TouchesPiece(PieceBox))
 			{
-				continue;
-			}
-
-			const FBox PieceBounds = GetBounds(PieceBox);
-			const double PieceRadius = PieceBox.Extent.Size();
-
-			for (int32 Index = 0; Index < NumCapsules; ++Index)
-			{
-				const double Radius = FMath::Max(CapsuleRadius[Index], 0.f);
-
-				// The capsule's bounds, then the piece's bounding sphere, then exact
-				if (!CapsuleBounds[Index].Intersect(PieceBounds)
-					|| PointSegmentDistanceSquared(PieceBox.Center, CapsuleStart[Index], CapsuleEnd[Index]) > FMath::Square(Radius + PieceRadius))
-				{
-					continue;
-				}
-
-				FVector OnPiece;
-
-				if (SegmentObbDistanceSquared(PieceBox, CapsuleStart[Index], CapsuleEnd[Index], OnPiece) <= FMath::Square(Radius))
-				{
-					OutTouchPoint = OnPiece;
-					return true;
-				}
-			}
-
-			if (bHasBox && QueryBoxBounds.Intersect(PieceBounds) && ObbsOverlap(PieceBox, QueryBox))
-			{
-				OutTouchPoint = ClosestPointOnObb(PieceBox, QueryBox.Center);
 				return true;
 			}
+		}
+	}
+
+	// The attached actors' other parts (a handful, none on the torches): where the component is now
+	for (const FPiecePart& Part : PieceParts)
+	{
+		const UPrimitiveComponent* Component = Part.Component.Get();
+		FObb PieceBox;
+
+		if (Component && MakeObb(Component->GetComponentTransform().ToMatrixWithScale(), Part.LocalBox, PieceBox) && TouchesPiece(PieceBox))
+		{
+			return true;
 		}
 	}
 
@@ -710,18 +823,15 @@ void AMyHexBridge::StartCollapse(bool bWithDebris)
 
 	// Actors the graph spawned (torches): removed when the front reaches them
 	TArray<AActor*> Attached;
-	GetAttachedActors(Attached);
+	GetPieceActors(Attached);
 
 	for (AActor* Child : Attached)
 	{
-		if (IsValid(Child) && !Child->GetIsReplicated())
-		{
-			FCollapsePiece Piece;
-			Piece.Actor = Child;
-			Piece.WorldTransform = Child->GetActorTransform();
-			Piece.Time = TimeAt(Piece.WorldTransform.GetLocation());
-			CollapsePieces.Add(Piece);
-		}
+		FCollapsePiece Piece;
+		Piece.Actor = Child;
+		Piece.WorldTransform = Child->GetActorTransform();
+		Piece.Time = TimeAt(Piece.WorldTransform.GetLocation());
+		CollapsePieces.Add(Piece);
 	}
 
 	CollapseOrder.Reserve(CollapsePieces.Num());

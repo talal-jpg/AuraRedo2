@@ -448,6 +448,18 @@ replicated `bWholeCollapse`) is the bridge agent's, see hex_api.md.
     at least radius + margin). Why the hold: after a far capture it slows to the ship-frame speed, its closing speed and
     so the capture distance shrink, and without the hold it left and entered again every few updates (simulated: 1-3
     extra entries per approach). Player circle: 33 m in, 41 m out as before (the hold is radius + margin there).
+  * The hold is capped while the head falls away from the centre (re-review 2026-11-29): with a closing speed (relative
+    velocity towards the centre) below 0, exit = max(that, min(hold + margin, radius + 3 x margin)), 67.5 m round the
+    default ship; closing in, the hold stays uncapped. Uncapped always, a capture far out that never gets closer (the
+    ship turns away or boosts to 74-92 m/s) keeps it circling out to the capture distance + margin, at the circle's cap
+    (FollowSpeed + ShipChaseSpeed = 74 m/s) instead of the chase's (CatchUpSpeed + ShipChaseSpeed = 92 m/s). The player
+    circle is unchanged (its hold + margin is radius + 2 x margin, under the cap). Simulated (`orbit_sim_cap.py`, the
+    4 starts x 11 straight ship speeds 0-70 m/s, first captures at 51-121 m): the reviewer's plain cap (always) made a
+    capture beyond 67.5 m leave and enter once more about 0.1 s later, 14 times in 14 of the 44 runs (exits at
+    67.5-78.5 m, back in 1-2 m closer); capped only while falling away, none, every row as uncapped (the real drop-outs:
+    4, ships at 50-70 m/s pulling away; head-on, 90 deg turn, ramp, harness q window). Time circling beyond 67.5 m after
+    a capture when the ship then boosts to 76-85 m/s or turns away: 0.17-2.7 s uncapped, 0.13-0.5 s with either cap.
+    Without any hold the re-entries were 22 times in 16 runs (up to 3 per approach).
   * Also out when the target or the mode changes (a player stepping onto a deck); entry is then looked at again on the
     next update. The direction is picked at entry: the sign of (velocity relative to the centre (minus the hull velocity
     round a ship), or the heading below 1 m/s, x to-the-centre).Z, the sign of the rate of its angle round the centre, so
@@ -571,6 +583,23 @@ replicated `bWholeCollapse`) is the bridge agent's, see hex_api.md.
   -Wshadow). No UFUNCTION or UPROPERTY added for the orbit; `GENERATED_BODY()` still on line 39, so the 2026-11-28
   build's UHT output matched. Nothing run in Unreal.
 
+### Ship-borne targets in a match (Talal's choice, 2026-11-29)
+* `UBurrowerSettings::bTargetShipBorneDuringMatch` (Config, default true, also set in `Config/DefaultGame.ini`). On:
+  during a team match a player who drives, pilots, mans a gun on or rides a ship stays a Burrower target, and the
+  Burrower chases and circles the ship (OrbitMode 2) exactly as outside a match. So in a match Burrowers may carve a
+  path through the platforms out to the ships in the lanes (~225 m out). Off: the old SPEC_B B5.5 rule exactly
+  (ship-borne players are no targets while `UMyTeamLibrary::IsMatchActive`: their Burrower waits, SpawnNow and the
+  spawn countdown skip them, and the target goes null when they board).
+* Read in one place, `ABurrowerCharacter::IsLivingTarget`; all its callers follow: FindNearestLivingPlayer, the 1 s
+  retarget, UpdateFollow, and UBurrowerSpawnSubsystem's player tracking (`LivingPawn`) and SpawnNow. Other match rules
+  (teams, lives, friendly fire, path growth on foot only, fall death) are untouched. With path growth on foot only, lane
+  ships wait at the cruise end, so a Burrower circling a ship holds near the path end.
+* Owned by the airship thread, left as they are (it updates them after this PR merges):
+  `Docs/Airship/scripts/ue/as_74_pie_match.py` T5.2_burrower (t_burrower, ~line 1076: after boarding in a match it
+  expects every Burrower target to go null and SpawnNow to spawn none, so it fails with the flag on);
+  `Docs/Airship/round2/SPEC_B.md` B5.5 / B9.4, `RESULTS_B.md` line 58, `Docs/Airship/CPP_NOTES.md` (1222, 1398) and the
+  comment in `AirshipSubsystem.h` (~68, "the Burrower ... skip it") still describe the old rule.
+
 ### Known limits (review 2026-11-29)
 * **Client end-tile / whole-collapse divergence under packet loss.** The whole collapse reaches a client through the
   bridge's reliable `MulticastCollapseWholeFrom` (or `bWholeCollapse` + `WholeCollapseOrigin`), an end tile through the
@@ -609,27 +638,87 @@ replicated `bWholeCollapse`) is the bridge agent's, see hex_api.md.
   The 2026-11-28 note said that costs "tens of cm at the tail". That was wrong while circling: the body bends round the
   ring, and the straight pose is off by about 1.9 m at J2, 3.7 m at J3 and 5.8 m at J4 (R 26 m). So bridges just
   outside the ring collapsed falsely and ones inside were missed. Now `UpdateBridgePoseRefresh` runs every server tick,
-  after `UpdateFollow` (this tick's OrbitMode):
+  after `UpdateFollow` and before the bridge check:
   * BeginPlay reads the Blueprint's option once (`BridgeBaseAnimTickOption`), before `bRefreshBonesOnServer` sets its
-    own. With `bRefreshBonesOnServer` on, or a Blueprint option that already is `AlwaysTickPoseAndRefreshBones`,
-    nothing is ever switched ("always").
+    own. With `bRefreshBonesOnServer` on nothing is ever switched ("always"). Since the re-review the snapshot is only
+    printed in the switch's Verbose log line: the switch itself saves the mesh's option at each switch on
+    (`BridgePoseSavedTickOption`) and puts that back at the switch off. A Blueprint option that already is
+    `AlwaysTickPoseAndRefreshBones` needs no early out of its own (second re-review nit, 2026-11-29): the mesh then
+    refreshes while the switch is off, which the next bullet leaves alone, and if that option is lowered later the
+    switch works as for any other. Before, the BeginPlay snapshot turned the switch (and the yield) off for good.
   * Review 2026-11-29: someone else's refresh is left alone. If the mesh is already `AlwaysTickPoseAndRefreshBones`
     while the switch is off (a Blueprint or the PIE harness's `force_refresh_bones` set it after BeginPlay; the
-    non-orbit configs do that on the server copies), nothing is switched. A switch off restores the Blueprint's option
+    non-orbit configs do that on the server copies), nothing is switched. A switch off restores the saved option
     only while the mesh still has the switch's `AlwaysTickPoseAndRefreshBones`. Before this fix, the first switch off
     after passing a bridge undid the harness force, and the old configs' server bone checks saw an unrefreshed pose.
-    One case is still open: a force set while the switch is on is undone when it goes off.
-  * The refresh is wanted while `bCollapseBridgesOnTouch` is on and either:
-    * it circles (`OrbitMode != 0`; the near test is skipped then), or
-    * a live bridge is near: `AMyHexBridge::GetLiveBridges` (the subsystem's list, no actor iterator) has one whose
-      `GetPiecesBounds()` is valid with `ComputeSquaredDistanceToPoint(head) <= reach^2`. Reach = BridgeBodyLength x
-      mesh scale + BridgeTouchPadding + speed x (max(BridgeCheckInterval, DeltaTime) + `BridgePoseLeadTime` 0.1 s):
-      21.9 m hovering, 28 m at 32 m/s, 40 m at 92 m/s (the fastest ship chase). An invalid box (graph not generated
-      yet) has no pieces to touch.
+  * Re-review 2026-11-29, someone else's option is kept in the other cases too:
+    * An option set after BeginPlay (say `OnlyTickPoseWhenRendered`) is what a later switch on saves and its switch
+      off restores. Before, the switch off put back the BeginPlay snapshot over it.
+    * While on, a mesh that no longer reads `AlwaysTickPoseAndRefreshBones` was changed by someone else. The switch
+      lets go without restoring anything (`bBridgePoseRefreshOn` false) and yields (`bBridgePoseYielded`, one Log
+      line: `the mesh's VisibilityBasedAnimTickOption was changed to N while the bridge check refreshed its bones`).
+      The hold timer keeps counting as if it were on, and the yield ends where the switch would have gone off: once
+      no live bridge has been within reach for `BridgePoseHoldTime`. Without the yield, the next update (the bridge
+      still near) would switch on again over their option.
+    * While yielded, `IsBridgePoseUsable` is true only when the bone revision moved since the last bridge check (a
+      listen host rendering it). Otherwise the capsules are left out and the rotor box alone counts, until the yield
+      is over.
+    * Still open: a force to `AlwaysTickPoseAndRefreshBones` set while the switch is on can't be told from the
+      switch's own value, so the switch off still undoes it.
+  * The refresh is wanted while `bCollapseBridgesOnTouch` is on and a live bridge is near:
+    `AMyHexBridge::GetLiveBridges` (the subsystem's list, no actor iterator) has one whose `GetPiecesBounds()` is valid
+    with `ComputeSquaredDistanceToPoint(head) <= reach^2`. Reach = BridgeBodyLength x mesh scale + BridgeTouchPadding +
+    speed x (max(BridgeCheckInterval, DeltaTime) + `BridgePoseLeadTime` 0.1 s): 21.9 m hovering, 28 m at 32 m/s, 40 m
+    at 92 m/s (the fastest ship chase). An invalid box (graph not generated yet) has no pieces to touch.
+    * Re-review 2026-11-29: circling (`OrbitMode != 0`) no longer switches it on. The reach holds every part of the
+      body from the head for any pose (a bent chain only gets shorter), so a circling body with no bridge within reach
+      can't touch one. The circling term kept the full rig evaluating on the server every frame while it circled with
+      no bridge near, which is its usual state near a player. The server's hit bodies get a slower refresh of their own
+      instead (the "circling refresh" bullet below).
+    * Checked before dropping it, what else on the server reads the bones while circling:
+      * The rotor box (`CheckRotorTiles`, the bridge check's box, `UpdateFollow`'s blade reach) is attached to the mesh
+        with no socket, so it follows the component transform.
+      * The death motion (`SampleDeathMotion`, `CaptureDeathMotion`) uses the actor's velocity and rotation.
+        `ApplyDeathMotionToMeshBodies` reads the simulating bodies' COMs. Those start from the last refreshed pose
+        whatever the switch did, since the death switches it off before the ragdoll starts. A dedicated server doesn't
+        simulate them. A listen host that renders the Burrower has it fresh anyway.
+      * The anim instance reads only the component transform and the reference pose.
+      * `UGA_Beam`'s server hit check (`IsNearActorCollision`) reads the option. On a mesh that isn't
+        `AlwaysTickPoseAndRefreshBones` and wasn't rendered, it uses the bounds sphere, so it stays right.
+      * No `GetSocket*` / `GetBone*` reads of the Burrower in the source.
+      * The server copy's physics asset hit bodies do need it (second re-review, 2026-11-29). An unrendered server
+        mesh never re-evaluates its bones (`ShouldUpdateTransform` is `bRecentlyRendered` or
+        `AlwaysTickPoseAndRefreshBones`); moving the component only carries the old pose along (`OnUpdateTransform`).
+        So without a refresh they keep the last refreshed pose: straight from spawn, or from an old bridge pass, metres
+        off the visible body (about 5.8 m at J4, R 26 m). The server hit tests that read them: `AMyProjectile`'s
+        overlap (damage + destroy), `AAirshipCannonball`'s Pawn overlap and its splash overlap,
+        `AAirshipTurret::TraceShotLine` (Visibility), `UMySplashDamageLibrary::GatherCharacters` (the beam splash:
+        `GetDistanceToCollision` on the nearest body), `UGA_Shards`' 100 cm and `UGA_Electrocute`'s Visibility
+        overlaps. Only the beam's direct hit (`IsNearActorCollision`, above) falls back to the bounds sphere. A shot at
+        the visible tail of a circling Burrower would then miss on the server, one 5 m outside it would hit, and a
+        splash near the tail would measure to the straight bodies. Players shoot it mostly while it circles them, and
+        gunners while it circles their ship.
+    * **Circling refresh** (second re-review, 2026-11-29). With the switch off and not yielded, while
+      `OrbitMode != 0`, `UpdateBridgePoseRefresh` calls `GetMesh()->RefreshBoneTransforms()` itself once the bone
+      revision hasn't moved for `CirclePoseRefreshInterval` (0.1 s; `CirclePoseRevision`, `CirclePoseIdleTime`). The
+      tick option is not touched, so the switch, the yield and the harness's tick-option judgement (default far from
+      live bridges) are as before.
+      * Checked in the 5.8 source: with no tick function the call evaluates on the game thread at once, after waiting
+        for the mesh's own anim task if one runs (`HandleExistingParallelEvaluationTask`). The anim instance's update
+        is not run twice (the evaluation only runs a pending one). `PostAnimEvaluation` moves the kinematic bodies onto
+        the new pose (`UpdateKinematicBonesToAnim`), and `FinalizeAnimationUpdate` flips the buffers (the revision
+        moves), updates the bounds and, with overlap events on, the overlaps. That is the same path the per-frame
+        refresh takes, so a projectile already inside the new pose gets its overlap, as at HEAD.
+      * About 10 refreshes a second instead of one per frame, and none while something else refreshes the bones (a
+        listen host rendering it moves the revision every frame; the switch near a bridge). The hit bodies trail the
+        body by at most 0.1 s; circling, the bend in mesh space changes slowly, so that is the body wave's phase, not
+        metres. None with `bNoSkeletonUpdate`, nor while chasing (as at HEAD: the chase refreshed only near a bridge).
+      * Not gated on `bCollapseBridgesOnTouch`: it is for the hit bodies, not the bridge check.
   * While wanted and for `BridgePoseHoldTime` (1 s) after, the mesh gets `VisibilityBasedAnimTickOption =
-    AlwaysTickPoseAndRefreshBones`; then the Blueprint's option again. The hold stops it flicking at the edge of the
-    reach or round the capture ring. At death (`HandleBurrowerDeath`) it goes back at once, so the corpse keeps the
-    Blueprint's option, as before the switch existed. Clients never switch.
+    AlwaysTickPoseAndRefreshBones`; then the option saved at the switch on. The hold stops it flicking at the edge of
+    the reach. At death (`HandleBurrowerDeath`) it goes back at once, so the corpse keeps the option the mesh had
+    before the switch (unless someone else changed it meanwhile; a yielded switch puts nothing back). There is no
+    EndPlay override; the death is the only other switch off. Clients never switch.
   * **One-tick delay.** The mesh ticks in TG_PrePhysics after the CMC, but not in any order against the actor's Tick,
     so the first refresh comes later in the switching frame or in the next one. The anim instance kept updating under
     AlwaysTickPose (`DispatchParallelTickPose` runs the parallel update without evaluation), so that first refresh
@@ -641,10 +730,13 @@ replicated `bWholeCollapse`) is the bridge agent's, see hex_api.md.
     skipped check can't be the one that would have touched it.
   * After 0.5 s (`BridgePoseMaxWaitTime`) without a refresh the pose is used as it is, with one warning. That covers
     `bNoSkeletonUpdate` or a mesh that doesn't tick.
-  * With the refresh off, no live bridge is within reach and it isn't circling, so the pose is used as it is: it can't
-    reach a live bridge's pieces. A listen host that renders the Burrower refreshes anyway; the switch costs nothing then.
-  * Cost: the full rig evaluation per frame on the server while it is on. Near a player on the path (circling, with
-    bridges close) that is most of the time. The PIE harness now leaves the server copies' option alone
+  * With the refresh off (not yielded), no live bridge has been within reach for the hold, so the pose is used as it
+    is: it can't reach a live bridge's pieces. A listen host that renders the Burrower refreshes anyway; the switch
+    costs nothing then.
+  * Cost: the full rig evaluation per frame on the server while it is on. Since the re-review the server refreshes the
+    bones every frame only while a live bridge is within reach of the body (plus the 1 s hold), not while it circles:
+    circling a player or a ship away from the bridges costs the circling refresh, about 10 evaluations a second (on
+    the game thread, not the anim worker). The PIE harness now leaves the server copies' option alone
     (`orbit.server_default_tick`) and records the switch.
 * **Pass 1, collision (kept).** Capsule world = element x the bone's component-space transform x the mesh's component
   transform; radius and half height + padding. Plus the RotorBox (scaled extent + padding), stretched back along its X
@@ -659,6 +751,12 @@ replicated `bWholeCollapse`) is the bridge agent's, see hex_api.md.
   * A hit counts when its component's owner is an `AMyHexBridge`, or an actor attached to one (a torch), that is not
     `IsCollapsingOrCollapsed()`. Touch point = the closest point of the touched instance's body to the shape's centre
     (`GetBodyInstance(NAME_None, true, ItemIndex)->GetSquaredDistanceToBody`), else the shape's centre.
+  * Checked 2026-11-29 (attached-actor pieces): `FindOwningBridge` walks the owner and then up to two attach parents
+    (`GetAttachParentActor`). That covers a torch's own component (torch -> bridge) and a component of a torch's child
+    actor (child -> torch -> bridge). It is a few pointer reads per hit, so no change was needed. It doesn't filter out
+    replicated attached actors the way the bridge's `GetPieceActors` does. Nothing replicated is attached to a bridge
+    (no project code attaches anything to one), and an overlap with such an actor would be at the bridge anyway. Today
+    there is nothing on the torch for pass 1 to hit: B_BridgeTorchFire is a scene root, a point light and a timeline.
 * **Pass 2, every piece (2026-11-29, review item 4: "any part of the bridge").**
   * Shapes: the same capsules as world segments (centre +- the capsule's Z x the scaled half core, radius x scale +
     padding) and the same swept rotor box (+ padding). The box's transform scale is ignored; the extent is world size,
@@ -670,6 +768,20 @@ replicated `bWholeCollapse`) is the bridge agent's, see hex_api.md.
   * So the stone bridge's visible spans, edge stones, snow and rock layers (all NoCollision) now count. A body passing
     under the stone deck through the rock layers alone collapses it (harness `stone_below`). The 2026-11-28 "misses by
     design" no longer holds.
+  * Since 2026-11-29 the bridge's pieces also include the parts of the actors attached to it. These are the graph's
+    spawned actors, which `GetPieceActors` gathers the same way `StartCollapse` does (and did at HEAD): the actors
+    attached to any of the bridge's components (`AActor::GetAttachedActors`, not recursive), valid, not replicated.
+    A part is a mesh drawn in game or anything with physics collision, plus the same for the actors of their child
+    actor components. Each is an oriented box from its own bounds, at the component's transform at the time of the
+    query (hex_api.md section 9, "Attached actors"). `GetPiecesBounds()` includes them, so the pose switch's "near"
+    test sees them too.
+    * The pieces are cached again when the number of components attached to the bridge's root changes after the graph
+      generated (`RefreshPiecesIfAttachChanged`, one compare per call). That catches a late attach to the root, which
+      is where PCG's Spawn Actor attaches. A late attach to another bridge component is gathered at the next cache
+      (a later root change, or a new generation) but doesn't trigger one; nothing attaches there today. Kept that way
+      rather than gathering root attachments only, so the collapse still removes every attached actor as at HEAD.
+    * Nothing changes for today's bridges: the torch fire actor has no part (a light), and the torch stick was already
+      an ISM piece. The Burrower side is unchanged.
 * Then, after both passes, each touched bridge once: `CollapseWholeFrom(point)`. Log:
   `<Burrower> touched <Bridge> at X=.. Y=.. Z=.. (its collision|a piece): the whole bridge collapses`. The harness
   matches "touched" + "the whole bridge collapses".
@@ -683,7 +795,11 @@ replicated `bWholeCollapse`) is the bridge agent's, see hex_api.md.
 * Still missed:
   * A bridge whose graph never generates in play, for example one placed with editor-generated PCG. OnGraphGenerated
     never fires there, so it has no PiecesBounds: only pass 1 sees it, and it never counts as near for the switch.
+    The same holds when the server's generation was cancelled or aborted (only the "Process Graph was called but
+    aborted" warning; unlikely, the spline has its points by BeginPlay).
   * Bridge debris, which is spawned on a separate holder actor.
+  * A component added to an attached actor after the pieces were cached, and PCG GPU / procedural instances
+    (`UPCGProceduralISMComponent`, not an ISM) if a bridge graph ever switches to them.
 * Debug: `Aura.Burrower.DebugRotorBox 2` draws the checks' capsules and box (magenta, red where pass 1 touched a bridge
   piece) and an orange sphere at a pass-2 touch point. A check that skipped the capsules draws none.
 * Compile check 2026-11-29 (pose switch + pass 2): `BurrowerCharacter.cpp` with the SDK clang 20 and the real
@@ -695,6 +811,13 @@ replicated `bWholeCollapse`) is the bridge agent's, see hex_api.md.
   * No UFUNCTION added. The three timing UPROPERTYs are new, and `GENERATED_BODY()` is still on line 39 (the forward
     declaration of `AMyHexBridge` is inline, `TArray<class AMyHexBridge*>`), so the old generated.h matched. UBT
     regenerates UHT; restart the editor for the new UPROPERTYs. Nothing was run in Unreal.
+* Compile check 2026-11-29, second re-review (circling refresh, early out, comments): `BurrowerCharacter.cpp`,
+  `BurrowerAnimInstance.cpp`, `BurrowerSpawnSubsystem.cpp`, `MyHexBridge.cpp`, `MyHexBridgeSubsystem.cpp`,
+  `MyHexMinimapSubsystem.cpp` and `MyHexPlatform.cpp` (the changed files and every includer of the changed headers),
+  one at a time, the same way: no errors, no warnings. New engine calls: `RefreshBoneTransforms()` (public, ENGINE_API)
+  and `bNoSkeletonUpdate` (public). The header adds two plain members below `GENERATED_BODY()` (line 39); the
+  `OrbitCaptureMargin` and `bRefreshBonesOnServer` comments changed, which only changes their tooltip in the next UHT
+  run. Nothing was run in Unreal.
 
 ### Compile check (2026-11-28)
 * Nothing run in Unreal. `BurrowerCharacter.cpp` compiled with the SDK clang 20 from `Engine/Source`, the real

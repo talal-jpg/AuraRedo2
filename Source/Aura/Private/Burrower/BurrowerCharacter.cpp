@@ -11,6 +11,7 @@
 #include "Actors/MyHexPlatform.h"
 #include "Airship/AirshipPawn.h"
 #include "Airship/AirshipSubsystem.h"
+#include "Burrower/BurrowerSettings.h"
 #include "AnimationRuntime.h"
 #include "CollisionQueryParams.h"
 #include "Components/BoxComponent.h"
@@ -93,12 +94,17 @@ namespace BurrowerCharacterPrivate
 	// so the check that skips the capsules (the pose not refreshed yet) can't be the one that would have touched it
 	constexpr double BridgePoseLeadTime = 0.1;
 
-	// ... and for this long (s) after it was last wanted (no flicking on and off at the edge of the reach or the circle)
+	// ... and for this long (s) after it was last wanted (no flicking on and off at the edge of the reach)
 	constexpr float BridgePoseHoldTime = 1.f;
 
 	// A switched-on refresh that hasn't come after this long (s) (bNoSkeletonUpdate, a paused or untickable mesh) is
 	// taken as it is, with one warning, so the capsules are never left out for good
 	constexpr double BridgePoseMaxWaitTime = 0.5;
+
+	// Circling with the switch off, the server still refreshes the bones once they haven't moved for this long (s), so
+	// its physics asset hit bodies stay on the bent body (at most this far behind it) at a fraction of the switch's
+	// per-frame cost
+	constexpr float CirclePoseRefreshInterval = 0.1f;
 
 	// Fallback body length (cm) when it couldn't be measured (no capsules: never, the PA_Burrower fallback has five)
 	constexpr double BridgeBodyLengthFallback = 2500.0;
@@ -354,7 +360,8 @@ void ABurrowerCharacter::BeginPlay()
 	{
 		InitializeBurrowerAttributes();
 
-		// The Blueprint's option (ACharacter: AlwaysTickPose), which the bridge check's bone refresh goes back to
+		// The Blueprint's option (ACharacter: AlwaysTickPose), for the switch's log only: the switch itself puts back what
+		// the mesh had when it switched on, and leaves a mesh that already refreshes alone
 		BridgeBaseAnimTickOption = static_cast<uint8>(GetMesh()->VisibilityBasedAnimTickOption);
 		bHasBridgeBaseAnimTickOption = true;
 
@@ -519,7 +526,7 @@ void ABurrowerCharacter::HandleBurrowerDeath()
 	bHasLastBridgeRotorCentre = false;
 
 	// The bridge check's bone refresh ends with it (server; nothing on a client, which never switched it): the corpse
-	// keeps the Blueprint's option, as before the switch existed
+	// gets back the option the mesh had before the switch, unless someone else changed it meanwhile (theirs stays)
 	BridgePoseHoldTimer = 0.f;
 	SetBridgePoseRefresh(false);
 
@@ -718,11 +725,12 @@ bool ABurrowerCharacter::IsLivingTarget(APawn* Pawn, bool bRequireCombatInterfac
 		return false;
 	}
 
-	// Aboard an airship (the ship he pilots, a pilot or gunner attached to it, a rider on its deck): a Burrower chasing a
-	// ship hundreds of metres out would carve through every platform in between. He counts again once back on foot.
-	// Only while a team match runs (its ships fly in lanes 225 m out); with the match off the Burrower hunts as in PR A,
-	// the piloted ship included (SPEC_B B5.5)
-	if (UMyTeamLibrary::IsMatchActive(Pawn) && UAirshipSubsystem::IsShipBorne(Pawn))
+	// Aboard an airship (the ship he pilots, a pilot or gunner attached to it, a rider on its deck) during a team match,
+	// with bTargetShipBorneDuringMatch off (SPEC_B B5.5): a Burrower chasing a ship in the lanes 225 m out carves
+	// through the platforms in between, so he counts again only once back on foot. On (the default), or with the match
+	// off, the Burrower hunts as in PR A, the piloted ship included, and circles the ship.
+	if (!GetDefault<UBurrowerSettings>()->bTargetShipBorneDuringMatch
+		&& UMyTeamLibrary::IsMatchActive(Pawn) && UAirshipSubsystem::IsShipBorne(Pawn))
 	{
 		return false;
 	}
@@ -836,8 +844,9 @@ void ABurrowerCharacter::Tick(float DeltaTime)
 			CheckRotorTiles(DeltaTime);
 		}
 
-		// The bones refreshed while a bridge is near or it circles (after UpdateFollow: this tick's OrbitMode), so the
-		// bridge check below has the bent body, not the last rendered (or the reference) pose
+		// The bones refreshed every frame while a live bridge is within reach of the body, so the bridge check below has
+		// the bent body, not the last rendered (or the reference) pose; and about 10 times a second while it circles
+		// (after UpdateFollow: this tick's OrbitMode), for the server's hit tests on the physics asset bodies
 		UpdateBridgePoseRefresh(DeltaTime);
 
 		// A bridge any part of the body touches collapses whole
@@ -945,13 +954,28 @@ void ABurrowerCharacter::UpdateFollow(float DeltaTime)
 		// Out: beyond radius + 2 x margin, at least OrbitExitMinRadiusFraction x radius and margin beyond the capture
 		// distance (so it can't leave the update after it entered); and not while it is still within margin of the
 		// closest it came since it entered: after a far capture it slows to the ship-frame speed, the capture distance
-		// shrinks with its closing speed, and it would leave and enter again every few updates (simulated).
+		// shrinks with its closing speed, and it would leave and enter again every few updates (simulated). While it
+		// falls away from the centre (losing ground) that hold reaches at most radius + 3 x margin: a capture far out
+		// that never got closer (a ship turning away or boosting to 74-92 m/s) would otherwise keep it circling, at the
+		// circle's FollowSpeed + ShipChaseSpeed cap, out to the capture distance + margin, instead of chasing at
+		// CatchUpSpeed + ShipChaseSpeed. Not while it still closes in: capped always, a capture beyond radius + 3 x
+		// margin left and entered again ~0.1 s later in 14 of 44 simulated straight runs at 0-70 m/s; capped only
+		// while falling away, none, and the same 0.13-0.52 s at most circling beyond 67.5 m when the ship gets away.
 		ExitDistance = FMath::Max3(Radius + 2.0 * Margin, OrbitExitMinRadiusFraction * Radius, CaptureDistance + Margin);
 
 		if (OrbitMode != OrbitModeNone && OrbitMode == CircleMode)
 		{
 			OrbitHoldDistance = FMath::Min(OrbitHoldDistance, FMath::Max(CentreDistance, Radius + Margin));
-			ExitDistance = FMath::Max(ExitDistance, OrbitHoldDistance + Margin);
+
+			const double RadialClosingSpeed = CentreDistance > 1.0 ? FVector::DotProduct(Relative, ToCentre / CentreDistance) : 0.0;
+			double HoldExitDistance = OrbitHoldDistance + Margin;
+
+			if (RadialClosingSpeed < 0.0)
+			{
+				HoldExitDistance = FMath::Min(HoldExitDistance, Radius + 3.0 * Margin);
+			}
+
+			ExitDistance = FMath::Max(ExitDistance, HoldExitDistance);
 		}
 
 		bool bLeftThisUpdate = false;
@@ -1475,29 +1499,95 @@ void ABurrowerCharacter::UpdateBridgePoseRefresh(float DeltaTime)
 {
 	using namespace BurrowerCharacterPrivate;
 
-	// bRefreshBonesOnServer (BeginPlay set the option) or a Blueprint option that refreshes anyway: nothing to switch
-	if (!bHasBridgeBaseAnimTickOption || bRefreshBonesOnServer
-		|| BridgeBaseAnimTickOption == static_cast<uint8>(EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones))
+	// bRefreshBonesOnServer (BeginPlay set the option): nothing to switch. A Blueprint option that refreshes anyway needs
+	// no test here: the mesh then already refreshes while the switch is off (below), and if it is lowered later the
+	// switch works as for any other option
+	if (!bHasBridgeBaseAnimTickOption || bRefreshBonesOnServer)
 	{
 		return;
 	}
 
-	// Someone else (a Blueprint, the PIE harness's force_refresh_bones) switched the mesh to refreshing after BeginPlay:
-	// theirs, so never switched back from here
-	if (!bBridgePoseRefreshOn && GetMesh()
-		&& GetMesh()->VisibilityBasedAnimTickOption == EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones)
+	USkeletalMeshComponent* MeshComp = GetMesh();
+
+	if (!MeshComp)
+	{
+		return;
+	}
+
+	const bool bMeshRefreshes = MeshComp->VisibilityBasedAnimTickOption == EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+
+	// On, but the mesh no longer has the switch's option: someone else (a Blueprint, the PIE harness) changed it
+	// meanwhile. Theirs: the switch lets go without putting anything back, and doesn't take the mesh again until the
+	// hold would have run out (the timer keeps counting below); else the next update would switch it straight back
+	// over their option while the bridge is still near.
+	if (bBridgePoseRefreshOn && !bMeshRefreshes)
+	{
+		bBridgePoseRefreshOn = false;
+		bBridgePoseYielded = true;
+		BridgePoseYieldRevision = MeshComp->GetBoneTransformRevisionNumber();
+
+		UE_LOG(LogBurrower, Log, TEXT("%s: the mesh's VisibilityBasedAnimTickOption was changed to %d while the bridge check refreshed its bones: left as it is, and not switched again until no live bridge has been within reach for %.1f s"),
+			*GetName(), static_cast<int32>(MeshComp->VisibilityBasedAnimTickOption), BridgePoseHoldTime);
+	}
+
+	// Someone else (a Blueprint, the PIE harness's force_refresh_bones) switched the mesh to refreshing while the switch
+	// was off: theirs, so never switched back from here
+	if (!bBridgePoseRefreshOn && bMeshRefreshes)
 	{
 		BridgePoseHoldTimer = 0.f;
 		return;
 	}
 
-	// Circling bends the body round the ring (R 26 m: J2 1.9 m, J3 3.7 m, J4 5.8 m off the straight pose); near a live
-	// bridge the capsules must sit where the body is. The near test is skipped while it circles.
-	const bool bWanted = bCollapseBridgesOnTouch && (OrbitMode != OrbitModeNone || IsLiveBridgeNear(DeltaTime));
+	// Near a live bridge the capsules must sit where the body is (circling R 26 m bends it J2 1.9 m, J3 3.7 m, J4 5.8 m
+	// off the straight pose). The near test's reach (BridgeBodyLength x scale + padding + the flight to the next check
+	// and the lead) holds every part of the body for any pose, so a bent body with no bridge within reach can't touch
+	// one: circling alone doesn't switch it on, which would keep the full rig evaluating on the server every frame for
+	// as long as it circles (most of the time near a player). The hit bodies get the slower refresh below instead.
+	const bool bWanted = bCollapseBridgesOnTouch && IsLiveBridgeNear(DeltaTime);
 
 	BridgePoseHoldTimer = bWanted ? BridgePoseHoldTime : FMath::Max(BridgePoseHoldTimer - DeltaTime, 0.f);
 
+	// Yielded: over where the switch would have gone off
+	if (bBridgePoseYielded)
+	{
+		if (BridgePoseHoldTimer > 0.f)
+		{
+			return;
+		}
+
+		bBridgePoseYielded = false;
+	}
+
 	SetBridgePoseRefresh(BridgePoseHoldTimer > 0.f);
+
+	// Circling, the body bends round the ring, and the server's own hit tests read its physics asset bodies: the
+	// projectiles' and cannonballs' overlaps, the turrets' Visibility traces, the splash distances
+	// (UMySplashDamageLibrary), the Shards and Electrocute overlaps. With the switch off those bodies would keep the last
+	// refreshed pose, metres off the tail the players see and shoot at. So while it circles the bones are refreshed
+	// here once they haven't moved for CirclePoseRefreshInterval: about 10 a second instead of every frame, and none
+	// while something else refreshes them (a listen host rendering it moves them every frame). The tick option stays.
+	const uint32 Revision = MeshComp->GetBoneTransformRevisionNumber();
+
+	if (Revision != CirclePoseRevision)
+	{
+		CirclePoseRevision = Revision;
+		CirclePoseIdleTime = 0.f;
+	}
+	else
+	{
+		CirclePoseIdleTime += DeltaTime;
+	}
+
+	if (!bBridgePoseRefreshOn && OrbitMode != OrbitModeNone && !MeshComp->bNoSkeletonUpdate
+		&& CirclePoseIdleTime >= CirclePoseRefreshInterval)
+	{
+		// On the game thread, at once (waits for the mesh's own anim task if one is running): new bone transforms, the
+		// kinematic bodies moved onto them, the bounds
+		MeshComp->RefreshBoneTransforms();
+
+		CirclePoseRevision = MeshComp->GetBoneTransformRevisionNumber();
+		CirclePoseIdleTime = 0.f;
+	}
 }
 
 void ABurrowerCharacter::SetBridgePoseRefresh(bool bOn)
@@ -1511,14 +1601,20 @@ void ABurrowerCharacter::SetBridgePoseRefresh(bool bOn)
 
 	bBridgePoseRefreshOn = bOn;
 
+	const uint8 OldOption = static_cast<uint8>(MeshComp->VisibilityBasedAnimTickOption);
+
 	if (bOn)
 	{
+		// What the mesh has now, the Blueprint's option or one set on it since BeginPlay (UpdateBridgePoseRefresh never
+		// switches on over a mesh that already refreshes), which the switch off puts back
+		BridgePoseSavedTickOption = OldOption;
 		MeshComp->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
 	}
 	else if (MeshComp->VisibilityBasedAnimTickOption == EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones)
 	{
-		// Back to the Blueprint's option, unless someone else changed it meanwhile (theirs stays)
-		MeshComp->VisibilityBasedAnimTickOption = static_cast<EVisibilityBasedAnimTickOption>(BridgeBaseAnimTickOption);
+		// Back to the option it had at the switch on, unless someone else changed it meanwhile (theirs stays: the
+		// death's switch off; UpdateBridgePoseRefresh lets go before it gets here)
+		MeshComp->VisibilityBasedAnimTickOption = static_cast<EVisibilityBasedAnimTickOption>(BridgePoseSavedTickOption);
 	}
 
 	if (bOn)
@@ -1532,7 +1628,8 @@ void ABurrowerCharacter::SetBridgePoseRefresh(bool bOn)
 		bBridgePoseFresh = false;
 	}
 
-	UE_LOG(LogBurrower, Verbose, TEXT("%s: bridge check bone refresh %s (OrbitMode %d)"), *GetName(), bOn ? TEXT("on") : TEXT("off"), OrbitMode);
+	UE_LOG(LogBurrower, Verbose, TEXT("%s: bridge check bone refresh %s (VisibilityBasedAnimTickOption %d -> %d, the Blueprint's %d)"), *GetName(), bOn ? TEXT("on") : TEXT("off"),
+		static_cast<int32>(OldOption), static_cast<int32>(MeshComp->VisibilityBasedAnimTickOption), static_cast<int32>(BridgeBaseAnimTickOption));
 }
 
 bool ABurrowerCharacter::IsLiveBridgeNear(float DeltaTime)
@@ -1585,14 +1682,26 @@ bool ABurrowerCharacter::IsBridgePoseUsable()
 {
 	using namespace BurrowerCharacterPrivate;
 
-	// Off: refreshed anyway (bRefreshBonesOnServer, the Blueprint's option, a listen host rendering it), or no live
-	// bridge near and not circling, where the pose as it is can't touch one
+	const USkeletalMeshComponent* MeshComp = GetMesh();
+
+	// Yielded (someone else's option, set while the switch was on): a live bridge may be within reach and the mesh
+	// refreshes only while something renders it (a listen host). The pose counts when the bones moved on since the last
+	// test, else the capsules are left out (the rotor box still counts) until the yield is over.
+	if (bBridgePoseYielded)
+	{
+		const uint32 Revision = MeshComp ? MeshComp->GetBoneTransformRevisionNumber() : BridgePoseYieldRevision;
+		const bool bRefreshed = Revision != BridgePoseYieldRevision;
+
+		BridgePoseYieldRevision = Revision;
+		return bRefreshed;
+	}
+
+	// Off: refreshed anyway (bRefreshBonesOnServer, the Blueprint's option, someone else's refresh, a listen host
+	// rendering it), or no live bridge within reach for BridgePoseHoldTime, where the pose as it is can't touch one
 	if (!bBridgePoseRefreshOn || bBridgePoseFresh)
 	{
 		return true;
 	}
-
-	const USkeletalMeshComponent* MeshComp = GetMesh();
 
 	// The revision moves with every refresh (FlipEditableSpaceBases), once per frame
 	if (MeshComp && MeshComp->GetBoneTransformRevisionNumber() != BridgePoseRevisionAtSwitch)
@@ -1728,9 +1837,11 @@ void ABurrowerCharacter::CheckBridgeTouch()
 	// (AlwaysTickPose, bRefreshBonesOnServer off): the pose is then the last one rendered, or the reference pose, at the
 	// mesh's current transform. Circling, the body bends round the ring, so that straight pose is off by metres
 	// (R 26 m: about 1.9 m at J2, 3.7 m at J3, 5.8 m at J4): false touches just outside the ring, misses inside it.
-	// So the server refreshes the bones while a live bridge is near or it circles (UpdateBridgePoseRefresh); just after
-	// the switch, until the mesh has refreshed them, the capsules are left out (the rotor box doesn't need the bones:
-	// it is on the mesh, not on a bone). The switch comes a check early (BridgePoseLeadTime), so that costs no touch.
+	// So the server refreshes the bones while a live bridge is within reach of the body (UpdateBridgePoseRefresh; with
+	// none in reach no part of the body, bent or not, can touch one); just after the switch, until the mesh has
+	// refreshed them, the capsules are left out (the rotor box doesn't need the bones: it is on the mesh, not on a
+	// bone). The switch comes a check early (BridgePoseLeadTime), so that costs no touch. Also left out while someone
+	// else's option stops the refresh (the switch yielded) and the bones haven't moved since the last check.
 	if (IsBridgePoseUsable())
 	{
 		const TArray<FTransform>& Pose = MeshComp->GetComponentSpaceTransforms();
