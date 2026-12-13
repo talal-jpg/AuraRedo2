@@ -1271,6 +1271,14 @@ platform; Talal has its header staged).
 racing ahead no longer adds segments (each segment also starts a sentinel wave, `MechSentinelWaveSpawner.cpp:1021`).
 When everyone is aboard ships, the path waits and the lane ships wait at CruiseEndU.
 
+**Changed 2026-12-13 (Talal):** ships grow the path too, so a ship ahead of the lead runner no longer waits at
+CruiseEndU. Ship-borne pawns still don't count as players in a match; `CheckPlayers` then checks the ships from
+`UAirshipSubsystem::GetAirships`, which ones by the spawner's `ShipPathGrowth` (None = the rule above, Crewed = a ship
+with a player at the helm, a station or on its deck, All = every living ship, the default). A ship counts when its u
+(`UMyLaneSubsystem::ProjectU`) is within ExtendDistance x S of the path end's u: the 2D test that players use can't
+see a lane ship, since a ship waiting at CruiseEndU is 246 m from the end point (B2.6). Without lanes: the 2D test.
+With All, an empty ship whose team has nobody on foot has no pace limit, so it cruises on and keeps growing the path.
+
 #### B9.3 Ranking
 
 Unchanged: ship-borne players keep the rank of the platform they last landed on (only on-foot landings update it,

@@ -17,6 +17,20 @@ class USplineComponent;
 /** A segment was added to the path (server). Its path distances and assumed bounds are set and its PCG has started. */
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnHexPathSegmentSpawned, AMyHexPathSpawner*, PathSpawner, AMyHexPathSegment*, Segment);
 
+/** Which airships grow the path, besides the players (AMyHexPathSpawner::ShipPathGrowth). */
+UENUM(BlueprintType)
+enum class EMyHexPathShipGrowth : uint8
+{
+	/** No ship: in a team match only players on foot grow the path (the rule before 2026-12-13). */
+	None UMETA(DisplayName = "None (players on foot only)"),
+
+	/** A ship with a player aboard: at the helm, at a gunner station or on its deck. */
+	Crewed UMETA(DisplayName = "Ships with a player aboard"),
+
+	/** Every living ship, an empty one cruising its lane too. */
+	All UMETA(DisplayName = "Every living ship")
+};
+
 /** A Niagara effect kept on the local camera, with its own spawn rate and slow gusts. */
 USTRUCT(BlueprintType)
 struct FMyHexCameraEffect
@@ -101,7 +115,8 @@ struct FMyHexAtmosphereVariant
  * Grows a path spline ahead of the players. Server only.
  *
  * Place one in the level; the path starts at the actor and heads along its forward (X) axis.
- * Whenever any player gets within ExtendDistance of the end, a segment of SegmentLength is added.
+ * Whenever any player, or an airship (ShipPathGrowth), gets within ExtendDistance of the end, a segment of
+ * SegmentLength is added.
  * Its heading wanders around the start heading by up to MaxYawDeviation, driven by Perlin noise
  * over the distance travelled, and its height can wander the same way.
  *
@@ -184,7 +199,10 @@ public:
 
 	float GetMaxYawDeviation() const { return MaxYawDeviation; }
 
-	/** A player on foot this close (cm, world, 2D) to the end of the path grows it. */
+	/**
+	 * A player on foot this close (cm, world, 2D) to the end of the path grows it; so does an airship (ShipPathGrowth)
+	 * this close to it along the lanes' start heading (u; 2D without lanes).
+	 */
 	float GetExtendDistanceWorld() const { return ExtendDistance * GetLayoutScale(); }
 
 protected:
@@ -235,9 +253,26 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Hex Path", meta = (ClampMin = "0"))
 	int32 InitialSegments = 2;
 
-	/** Extend when any player's pawn is within this distance (cm, horizontal, for HexRadius 100) of the end of the path. */
+	/**
+	 * Extend when any player's pawn is within this distance (cm, horizontal, for HexRadius 100) of the end of the path.
+	 * Airships (ShipPathGrowth) use it too, measured along the lanes' start heading so the lane's sideways gap from the
+	 * path doesn't count.
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Hex Path", meta = (ClampMin = "0.0"))
 	float ExtendDistance = 15000.f;
+
+	/**
+	 * Airships that grow the path like a player on foot, so a ship ahead of the lead runner doesn't wait at the path end.
+	 * In a team match a ship counts when its progress along the lanes' start heading (u, UMyLaneSubsystem::ProjectU) is
+	 * within ExtendDistance of the end's: the lanes run beside the platform field, too far to the side for the 2D test
+	 * (at S = 2 a ship waiting at the cruise end is 246 m from the end point, 100 m short of it along u). Without lanes:
+	 * the 2D test, like a player. Ship-borne players (pilot, gunners, riders) never count as players in a match; with
+	 * Crewed their ship counts for them.
+	 * All: an empty team ship whose team has nobody on foot cruises on without a pace limit and keeps growing the path
+	 * (one segment per SegmentLength it flies), with a sentinel wave per segment. Crewed stops that.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Hex Path")
+	EMyHexPathShipGrowth ShipPathGrowth = EMyHexPathShipGrowth::All;
 
 	/** Seconds between checks of the players' positions. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Hex Path", meta = (ClampMin = "0.02"))
@@ -405,6 +440,7 @@ private:
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<AMyHexAtmosphereFX>> CameraFXs;
 
+	/** Server timer: segments behind the lead, then one extension if a player or a ship (ShipPathGrowth) is near the end. */
 	void CheckPlayers();
 
 	/** Destroys segments that are DestroySegmentsBehindDistance behind the lead along the path. */
