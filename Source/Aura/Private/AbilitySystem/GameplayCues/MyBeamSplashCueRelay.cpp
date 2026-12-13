@@ -1,4 +1,5 @@
-// Beam splash: carries one splash (its centre, radius and the enemies it hit) to every machine and plays its cue there.
+// Beam splash and gun bounce: carries one splash (its centre, radius and the enemies it hit) or one bounce chain to every
+// machine and plays its cue there.
 
 #include "AbilitySystem/GameplayCues/MyBeamSplashCueRelay.h"
 
@@ -26,7 +27,7 @@ AMyBeamSplashCueRelay::AMyBeamSplashCueRelay()
 }
 
 AMyBeamSplashCueRelay* AMyBeamSplashCueRelay::PlaySplashCue(UWorld& World, AActor* InInstigator, const FGameplayTag& InCueTag, const FVector& InCenter, float InRadius,
-	TConstArrayView<FVector> InTargets)
+	TConstArrayView<FVector> InTargets, const bool bInChain)
 {
 	if (!InCueTag.IsValid() || World.GetNetMode() == NM_Client)
 	{
@@ -45,6 +46,7 @@ AMyBeamSplashCueRelay* AMyBeamSplashCueRelay::PlaySplashCue(UWorld& World, AActo
 	Relay->Center = InCenter;
 	Relay->Radius = InRadius;
 	Relay->CueInstigator = InInstigator;
+	Relay->bChain = bInChain;
 	Relay->ArcTargets.Reserve(InTargets.Num());
 	for (const FVector& Target : InTargets)
 	{
@@ -62,6 +64,7 @@ void AMyBeamSplashCueRelay::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>
 	DOREPLIFETIME_CONDITION(AMyBeamSplashCueRelay, Center, COND_InitialOnly);
 	DOREPLIFETIME_CONDITION(AMyBeamSplashCueRelay, Radius, COND_InitialOnly);
 	DOREPLIFETIME_CONDITION(AMyBeamSplashCueRelay, ArcTargets, COND_InitialOnly);
+	DOREPLIFETIME_CONDITION(AMyBeamSplashCueRelay, bChain, COND_InitialOnly);
 	DOREPLIFETIME_CONDITION(AMyBeamSplashCueRelay, CueInstigator, COND_InitialOnly);
 }
 

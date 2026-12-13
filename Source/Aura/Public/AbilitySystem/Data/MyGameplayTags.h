@@ -85,6 +85,7 @@ UE_DECLARE_GAMEPLAY_TAG_EXTERN(Ability_Activation_GunShoot)
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(GameplayCue_Beam)
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(GameplayCue_BeamCharge)
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(GameplayCue_BeamSplash)
+	UE_DECLARE_GAMEPLAY_TAG_EXTERN(GameplayCue_GunBounce)
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(GameplayCue_GunShootLooping)
 	
 	//StateTags

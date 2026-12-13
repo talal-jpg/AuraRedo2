@@ -15,6 +15,9 @@ class UNiagaraSystem;
  * the splash centre, which is the first enemy the beam hit, and RawMagnitude the splash radius: a low opacity sphere
  * of that radius shows the zone there. When the cue's target is an AMyBeamSplashCueRelay (how GA_Beam plays it), one
  * ArcSystem runs from the centre to each enemy the splash hit. Executed any other way, only the zone shows.
+ * A relay in chain mode (GA_GunShoot's bounce, RawMagnitude 0 so no zone) gets one arc per jump instead: from the centre
+ * (the shot's hit) to the first target, then from each target to the next, started one after the other over
+ * ArcSpreadTime.
  */
 UCLASS(Blueprintable, meta = (DisplayName = "Beam Splash Cue"))
 class AURA_API UGCN_BeamSplash : public UGameplayCueNotify_Static
@@ -60,7 +63,7 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Beam Splash|Arcs", meta = (ClampMin = "0", ForceUnits = "s"))
 	float ArcLifetime = 0.5f;
 
-	/** The arcs start one after the other over this many seconds, closest enemy first, like chain lightning. 0: all at once. */
+	/** The arcs start one after the other over this many seconds, closest enemy first (a chain: in jump order), like chain lightning. 0: all at once. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Beam Splash|Arcs", meta = (ClampMin = "0", ForceUnits = "s"))
 	float ArcSpreadTime = 0.12f;
 

@@ -40,26 +40,29 @@ bool UGCN_BeamSplash::OnExecute_Implementation(AActor* MyTarget, const FGameplay
 	{
 		return true;
 	}
+	// A splash: every arc from the centre. A chain: each from the point before it
 	const TConstArrayView<FVector_NetQuantize> Targets = Relay->GetArcTargets();
+	const bool bChain = Relay->IsChain();
 	for (int32 Index = 0; Index < Targets.Num(); ++Index)
 	{
+		const FVector From = (bChain && Index > 0) ? FVector(Targets[Index - 1]) : Center;
 		const FVector Target = Targets[Index];
 		const float Delay = Targets.Num() > 1 ? ArcSpreadTime * float(Index) / float(Targets.Num() - 1) : 0.f;
 		if (Delay <= KINDA_SMALL_NUMBER)
 		{
-			SpawnArc(*World, Center, Target);
+			SpawnArc(*World, From, Target);
 			continue;
 		}
 		FTimerHandle Handle;
 		const TWeakObjectPtr<const UGCN_BeamSplash> WeakThis(this);
 		const TWeakObjectPtr<UWorld> WeakWorld(World);
-		World->GetTimerManager().SetTimer(Handle, FTimerDelegate::CreateLambda([WeakThis, WeakWorld, Center, Target]()
+		World->GetTimerManager().SetTimer(Handle, FTimerDelegate::CreateLambda([WeakThis, WeakWorld, From, Target]()
 		{
 			const UGCN_BeamSplash* Cue = WeakThis.Get();
 			UWorld* WorldNow = WeakWorld.Get();
 			if (Cue && WorldNow)
 			{
-				Cue->SpawnArc(*WorldNow, Center, Target);
+				Cue->SpawnArc(*WorldNow, From, Target);
 			}
 		}), Delay, false);
 	}
