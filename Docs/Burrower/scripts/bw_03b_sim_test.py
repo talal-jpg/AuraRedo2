@@ -267,9 +267,12 @@ def _bw03b_module():
 
 
     def _constraints_ok(d):
-        if sorted(d.keys()) != sorted('%s-%s' % j for j in JOINTS):
+        # Only the 4 body joints: since 2026-12-13 PA_Burrower also holds the 12 hose joints (12 deg, between Kinematic
+        # hose bodies that the mesh never simulates; bw_03 checks them)
+        want = ['%s-%s' % j for j in JOINTS]
+        if any(k not in d for k in want):
             return False
-        for v in d.values():
+        for v in [d[k] for k in want]:
             a, l = v['angular'], v['linear']
             if len(a) != 6 or len(l) != 4 or v['disable_collision'] is not True:
                 return False

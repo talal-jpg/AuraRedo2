@@ -56,11 +56,14 @@ Read these first (all in `Docs/Burrower/`):
    (5.8 supports it) and say so in the report. Materials: a simple grey material on every slot is fine for now
    (or keep the generated ones).
 3. **Physics asset** `PA_Burrower`, simple shapes only: capsules along `J0_Head`..`J4_Tail` sized to the body
-   (radius about 120-180 cm, see the recipe's Step 1.3), optionally one box on `Rotor`; no bodies on the pipe bones.
-   Constraints between neighbours with limited swing/twist (about 20 deg). Set it as SK_Burrower's physics asset.
+   (radius about 120-180 cm, see the recipe's Step 1.3), optionally one box on `Rotor`; no colliding bodies on the
+   pipe bones. Constraints between neighbours with limited swing/twist (about 20 deg). Set it as SK_Burrower's physics
+   asset. Since 2026-12-13 `bw_03_physics_asset.py` also adds the 14 upper-hose bodies and their 12 joints (Kinematic,
+   Collision Response Disabled) that CR_Burrower imports (recipe Step 1.3 and 4.2, `HOSES_FROM_PA_PC_CHECKS.md`).
    Check the bodies cover the body in the physics asset editor and that a simulation in the editor does not explode.
 4. **CR_Burrower** (Control Rig on SKEL_Burrower) following `control_rig_recipe.md`: variables, construction
-   (ragdoll solver from PA_Burrower, rigid-body hoses, wire cables/side hoses), forwards solve in the recipe's order
+   (ragdoll solver from PA_Burrower, rigid-body hoses imported from PA_Burrower, wire cables/side hoses), forwards
+   solve in the recipe's order
    (body wave on J1..J4, ragdoll step driven by bIsDead, rotor spin on top of J0_Head, hose step, wire step). Run the
    recipe's Step 3 node-path check first and fix the recipe's node names where 5.8 differs (note what you changed).
 5. **ABP_Burrower**: parent class `BurrowerAnimInstance`, skeleton SKEL_Burrower, AnimGraph = Control Rig node

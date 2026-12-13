@@ -662,7 +662,9 @@ replicated `bWholeCollapse`) is the bridge agent's, see hex_api.md.
 * `Burrower|Bridges` properties: `bCollapseBridgesOnTouch` true, `BridgeCheckInterval` 0.1 s (remainder carried like the
   rotor timer), `BridgeTouchPadding` 50 cm. Alive only (Tick returns once dead).
 * Shapes, built once at BeginPlay on the server (`BuildBridgeTouchShapes`): every `FKSphylElem` of every
-  `SkeletalBodySetups` body of `GetMesh()->GetPhysicsAsset()`, kept in its bone's space (`GetTransform()`; the capsule
+  `SkeletalBodySetups` body of `GetMesh()->GetPhysicsAsset()` whose Collision Response is not Disabled (since
+  2026-12-13 PA_Burrower also holds the Control Rig's 14 hose bodies, Disabled and Kinematic, which this skips), kept
+  in its bone's space (`GetTransform()`; the capsule
   axis is the element's Z, so no hand-made rotation is needed). Fallback with a warning when the asset has no capsules:
   PA_Burrower's numbers (J0 (830,0,187) r160 core 40, J1 (460,0,195) r185 core 30, J2 (0,0,200) r175 core 170,
   J3 (-410,0,210) r125 core 50, J4 (-785,0,205) r85 core 290, axis = component X), put in bone space with the

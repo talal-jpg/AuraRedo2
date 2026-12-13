@@ -77,7 +77,7 @@ def _bw03c_module():
 
         pc = d.get('profile_check') or {}
         if pc.get('ok') is True:
-            _p('PASS', 'runtime constraints (DefaultProfile = saved data): 4 joints, 20 deg limited swing1/swing2/twist, '
+            _p('PASS', 'runtime constraints (DefaultProfile = saved data): the 4 body joints, 20 deg limited swing1/swing2/twist, '
                        'linear locked, collision disabled')
         elif pc.get('ok') is False:
             _p('FAIL', 'runtime constraints differ from the asset intent (DefaultProfile not in sync?): before %s after %s'

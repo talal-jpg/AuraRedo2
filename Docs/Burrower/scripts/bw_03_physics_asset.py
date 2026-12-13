@@ -32,6 +32,21 @@
 # Known limit: PreviewSkeletalMesh of a fresh PA cannot be set from Python (UPROPERTY() without Edit). The first
 # time the Physics Asset Editor opens PA_Burrower it warns and shows a cube: pick SK_Burrower as Preview Mesh in its
 # toolbar and save (see manual steps). CREATE_VIA_AUTOGEN_FOR_PREVIEW_MESH avoids that at a cost (see below).
+#
+# 2026-12-13 (Talal: make the hose bodies in the physics asset and import them in the Control Rig): ADD_HOSE_BODIES
+# adds the two upper armoured hoses (control_rig_recipe.md 4.2) to PA_Burrower: 14 bodies on pipe_upperhose_l_01.._07,
+# _end and pipe_upperhose_r_01.._05, _end, and 12 constraints between neighbours, with the values CR_Burrower used to
+# spawn itself (capsule from the bone to its child, r = L/8, core 0.75 L; _end a 6 cm ball; 20 kg; damping 0.5 / 2.0;
+# 12 deg soft limits, linear locked). PA_Burrower is also SK_Burrower's own asset, so the hose bodies are:
+#  * Physics Type KINEMATIC: never simulated by the mesh itself (the C++ fallback ragdoll keeps the hoses on J1, as
+#    before; ApplyDeathMotionToMeshBodies already skips Kinematic bodies). Instantiate From Physics Asset maps every
+#    type except Simulated to Kinematic, so the rig sees Kinematic and turns the 10 middle bodies Simulated itself.
+#  * Collision Response DISABLED: the rig gets NoCollision bodies (= the old CollisionType pin). On the mesh the body
+#    should ignore every channel (no hit traces, no overlaps; VERIFY ON PC), and the C++ bridge check skips it.
+#  * bConsiderForBounds false: the mesh bounds stay those of the 5 capsules.
+# Drives are NOT stored in the asset: CR_Burrower imports with bEnableDrives False and sets its SLERP drive per joint
+# (Instantiate would turn bUseSkeletalAnimation off; same pattern as the airship's CR). The ragdoll import masks the
+# bones to J0..J4, the hose import to the 14 hose bones.
 import unreal, json, math, time, traceback
 
 
@@ -85,10 +100,53 @@ def _bw03_module():
     TOOLSET = 'PhysicsToolsets.PhysicsAssetToolset'
     TOOLSET_CLASS = '/Script/PhysicsToolsets.PhysicsAssetToolset'
 
+    # Hose bodies (2026-12-13, see the header). Values = what bw_04 used to spawn in the rig (HOSE_BODY_PINS,
+    # HoseJointData, HOSE_END_SPHERES); chains and bone counts = bw_04 HOSE_CHAINS (Burrower_rig_info.json).
+    # False rebuilds the 5-body asset of 2026-11-21; CR_Burrower then needs BW04_HOSE_BODIES_FROM = 'rig'.
+    ADD_HOSE_BODIES = True
+    _bw03_g = globals()       # inbox wrapper override: BW03_ADD_HOSE_BODIES = False, then exec() this file
+    if 'BW03_ADD_HOSE_BODIES' in _bw03_g:
+        ADD_HOSE_BODIES = bool(_bw03_g.pop('BW03_ADD_HOSE_BODIES'))
+    HOSE_CHAINS = [('pipe_upperhose_l', 7), ('pipe_upperhose_r', 5)]
+    HOSE_MASS_KG = 20.0            # Dynamics.MassOverride
+    HOSE_LINEAR_DAMPING = 0.5
+    HOSE_ANGULAR_DAMPING = 2.0
+    # The rig's empty Collision pin auto-calculated a capsule from the bone to its only child (MinAspectRatio 0.25,
+    # notes_cr_plugins row 13): radius L/8, total length L, so core = L - 2r = 0.75 L, centred between the two bones.
+    HOSE_RADIUS_PER_LENGTH = 0.125
+    HOSE_CORE_PER_LENGTH = 0.75
+    # The rig's leaf _end body was a 6 cm sphere at the bone origin. A capsule with a 0.5 cm core stands in for it
+    # (SetCapsule is the shape tool this script already uses; same mass override, practically the same inertia).
+    HOSE_END_RADIUS = 6.0
+    HOSE_END_CORE = 0.5
+    HOSE_LIMIT_DEG = 12.0          # HoseJointData AngularLimit (12, 12, 12): twist, swing 1, swing 2
+    # Soft limits: HoseJointData SoftStrength 2 / SoftDampingRatio 1 turned into spring values with the PhysicsControl
+    # strength formula, stiffness = (2 pi f)^2, damping = 2 ratio (2 pi f). VERIFY ON PC that Make Articulation Joint
+    # Data converts the same way (ControlRigPhysics/Private/RigPhysicsJointExecution.cpp:202-296); if not, put its
+    # numbers here.
+    HOSE_SOFT_STRENGTH = 2.0
+    HOSE_SOFT_DAMPING_RATIO = 1.0
+    HOSE_SOFT_STIFFNESS = (2.0 * math.pi * HOSE_SOFT_STRENGTH) ** 2                          # 157.91
+    HOSE_SOFT_DAMPING = 2.0 * HOSE_SOFT_DAMPING_RATIO * (2.0 * math.pi * HOSE_SOFT_STRENGTH)  # 25.13
+    TOL_HOSE_CM = 0.25             # hose capsule centre / radius / core tolerance
+
+
+    def _hose_chain_bones():
+        return [['%s_%02d' % (c, i) for i in range(1, n + 1)] + [c + '_end'] for c, n in HOSE_CHAINS]
+
+
+    HOSE_BONES = [b for ch in _hose_chain_bones() for b in ch] if ADD_HOSE_BODIES else []
+    HOSE_SET = set(HOSE_BONES)
+    # (child = ConstraintBone1, parent = ConstraintBone2), neighbours inside one hose only: no constraint to J1, so the
+    # ragdoll import (bones J0..J4) and the hose import (hose bones) never share a joint
+    HOSE_JOINTS = ([(ch[k], ch[k - 1]) for ch in _hose_chain_bones() for k in range(1, len(ch))]
+                   if ADD_HOSE_BODIES else [])
+
     # enum values (PhysicsCore/Public/Chaos/ChaosEngineInterface.h 113/186, BodySetupEnums.h)
     ACM_LIMITED, LCM_LOCKED = 1, 2
     PHYS_DEFAULT, PHYS_KINEMATIC = 0, 1
     BODY_COLLISION_ENABLED = 0
+    BODY_COLLISION_DISABLED = 1    # EBodyCollisionResponse::BodyCollision_Disabled (BodySetupEnums.h)
     CTF_USE_SIMPLE_AS_COMPLEX = 2
     QUERY_ONLY = 1  # ECollisionEnabled::QueryOnly (EngineTypes.h)
 
@@ -446,14 +504,16 @@ def _bw03_module():
         return None
 
 
-    def _accessor_write(pa, child, parent):
-        """Fallback writer for limits/collision through the BP library (accessor release syncs DefaultProfile)."""
+    def _accessor_write(pa, child, parent, limit_deg=None):
+        """Fallback writer for limits/collision through the BP library (accessor release syncs DefaultProfile).
+        It writes no frames and no soft-limit values."""
+        limit_deg = LIMIT_DEG if limit_deg is None else limit_deg
         lib = unreal.ConstraintInstanceBlueprintLibrary
         lim = _enum_member(unreal.AngularConstraintMotion, 'LIMITED')
         lock = _enum_member(unreal.LinearConstraintMotion, 'LOCKED')
         acc = pa.get_constraint_by_bone_names(child, parent)
         try:
-            lib.set_angular_limits(acc, lim, LIMIT_DEG, lim, LIMIT_DEG, lim, LIMIT_DEG)
+            lib.set_angular_limits(acc, lim, limit_deg, lim, limit_deg, lim, limit_deg)
             lib.set_linear_limits(acc, lock, lock, lock, 0.0)
             lib.set_disable_collision(acc, True)
         finally:
@@ -522,15 +582,41 @@ def _bw03_module():
         return True
 
 
-    def _capsule_local(g, centre_cs):
+    def _shape_local(g, centre_cs, axis_cs):
+        """Component-space centre and long axis -> bone-local centre and the rotator whose Z is that axis."""
         t, q, s = g
         c_local = _qirot(q, _sub(centre_cs, t))
         c_local = (c_local[0] / s[0], c_local[1] / s[1], c_local[2] / s[2])
-        a_local = _qirot(q, (1.0, 0.0, 0.0))
-        return c_local, _rotator_from_z(a_local)
+        return c_local, _rotator_from_z(_qirot(q, axis_cs))
 
 
-    def _build_bodies(pa, G):
+    def _capsule_local(g, centre_cs):
+        return _shape_local(g, centre_cs, (1.0, 0.0, 0.0))
+
+
+    def _hose_plan(G):
+        """[(bone, centre_cs, axis_cs, radius, core)] for the hose bodies, from the reference pose (None if degenerate).
+        _01.._NN: the capsule the rig's Calculate Physics Collision made, bone -> its only child. _end: the 6 cm ball
+        at the bone origin, its short core along the last segment."""
+        plan = []
+        for bones in _hose_chain_bones() if ADD_HOSE_BODIES else []:
+            last = len(bones) - 1
+            for k, b in enumerate(bones):
+                t = G[b][0]
+                if k < last:
+                    c = G[bones[k + 1]][0]
+                    seg = _sub(c, t)
+                    L = _len(seg)
+                    if L < 1.0:
+                        _p('FAIL', 'hose segment %s -> %s is only %.2f cm long in the reference pose' % (b, bones[k + 1], L))
+                        return None
+                    plan.append((b, _mul(_add(t, c), 0.5), seg, HOSE_RADIUS_PER_LENGTH * L, HOSE_CORE_PER_LENGTH * L))
+                else:
+                    plan.append((b, t, _sub(t, G[bones[k - 1]][0]), HOSE_END_RADIUS, HOSE_END_CORE))
+        return plan
+
+
+    def _build_bodies(pa, G, hose_plan):
         bcls = unreal.load_class(None, '/Script/Engine.SkeletalBodySetup')
         before = _children(pa, bcls)
         plan = list(BODIES)
@@ -540,6 +626,12 @@ def _bw03_module():
             t_set_capsule(bone, bone + '_capsule', c_local, rot, r, l)
             _p('INFO', 'body %-16s capsule local centre %s rot (P %.2f, Y %.2f, R %.2f) r %.0f len %.0f'
                % (bone, _fmt(c_local), rot[0], rot[1], rot[2], r, l))
+        for bone, centre, axis, r, core in hose_plan:
+            t_add_body(bone)
+            c_local, rot = _shape_local(G[bone], centre, axis)
+            t_set_capsule(bone, bone + '_capsule', c_local, rot, r, core)
+            _p('INFO', 'hose body %-20s capsule local centre %s rot (P %.2f, Y %.2f, R %.2f) r %.2f core %.2f, '
+                       'centre %s in component space' % (bone, _fmt(c_local), rot[0], rot[1], rot[2], r, core, _fmt(centre)))
         if ADD_ROTOR_BOX:
             t, q, s = G['Rotor']
             c_local = _qirot(q, _sub(ROTOR_CENTRE_CS, t))
@@ -557,6 +649,22 @@ def _bw03_module():
             except Exception as e:
                 _p('WARN', 'cannot read BoneName of %s: %r' % (o.get_path_name(), e))
         wanted = [b[0] for b in plan] + (['Rotor'] if ADD_ROTOR_BOX else [])
+        for bone in HOSE_BONES:
+            o = objs.get(bone)
+            if o is None:
+                _p('FAIL', 'new body object for hose bone %s not found: its mass, damping and Collision Response stay at '
+                           'the defaults (computed mass, 0.01 / 0, Enabled = hit traces on the mesh)' % bone)
+                continue
+            # Kinematic: the mesh never simulates it (the rig turns the middle ones Simulated); Disabled: NoCollision in
+            # the rig, all channels ignored on the mesh; the rig's Dynamics values through the body instance
+            if not _set_props(o, {'PhysicsType': PHYS_KINEMATIC, 'CollisionReponse': BODY_COLLISION_DISABLED,
+                                  'DefaultInstance': {'bOverrideMass': True, 'MassInKgOverride': HOSE_MASS_KG,
+                                                      'LinearDamping': HOSE_LINEAR_DAMPING,
+                                                      'AngularDamping': HOSE_ANGULAR_DAMPING}}):
+                _p('FAIL', 'ToolsetLibrary.set_object_properties on hose body %s returned False (see the log)' % bone)
+            if not _set_props(o, {'bConsiderForBounds': False}):   # USkeletalBodySetup (SkeletalBodySetup.h)
+                _p('WARN', 'hose body %s: bConsiderForBounds not set; it counts for the mesh bounds (harmless, the '
+                           'hoses lie inside the body capsules)' % bone)
         for bone in wanted:
             o = objs.get(bone)
             if o is None:
@@ -595,7 +703,23 @@ def _bw03_module():
         return d
 
 
-    def _constraint_json_base(child, parent, p1, a1, s1, p2, a2, s2):
+    def _hose_constraint_json(G, child, parent):
+        p1, a1, s1, p2, a2, s2 = _frames(G, child, parent)
+        d = _constraint_json_base(child, parent, p1, a1, s1, p2, a2, s2, HOSE_LIMIT_DEG)
+        prof = d['DefaultInstance']['ProfileInstance']
+        for k in ('ConeLimit', 'TwistLimit'):   # FConstraintBaseParams (ConstraintTypes.h 35): soft spring on the limit
+            prof[k].update({'bSoftConstraint': True, 'Stiffness': HOSE_SOFT_STIFFNESS, 'Damping': HOSE_SOFT_DAMPING})
+        return d
+
+
+    def _all_joints():
+        """[(child, parent, limit_deg, json maker)] for every constraint this script builds."""
+        return ([(c, p, LIMIT_DEG, _constraint_json) for c, p in JOINTS] +
+                [(c, p, HOSE_LIMIT_DEG, _hose_constraint_json) for c, p in HOSE_JOINTS])
+
+
+    def _constraint_json_base(child, parent, p1, a1, s1, p2, a2, s2, limit_deg=None):
+        limit_deg = LIMIT_DEG if limit_deg is None else limit_deg
         return {'DefaultInstance': {
             'JointName': child, 'ConstraintBone1': child, 'ConstraintBone2': parent,
             'Pos1': _vj(p1), 'PriAxis1': _vj(a1), 'SecAxis1': _vj(s1),
@@ -605,14 +729,15 @@ def _bw03_module():
                 'bDisableCollision': True,
                 'LinearLimit': {'XMotion': LCM_LOCKED, 'YMotion': LCM_LOCKED, 'ZMotion': LCM_LOCKED, 'Limit': 0.0},
                 'ConeLimit': {'Swing1Motion': ACM_LIMITED, 'Swing2Motion': ACM_LIMITED,
-                              'Swing1LimitDegrees': LIMIT_DEG, 'Swing2LimitDegrees': LIMIT_DEG},
-                'TwistLimit': {'TwistMotion': ACM_LIMITED, 'TwistLimitDegrees': LIMIT_DEG}}}}
+                              'Swing1LimitDegrees': limit_deg, 'Swing2LimitDegrees': limit_deg},
+                'TwistLimit': {'TwistMotion': ACM_LIMITED, 'TwistLimitDegrees': limit_deg}}}}
 
 
     def _build_constraints(pa, G):
         ccls = unreal.load_class(None, '/Script/Engine.PhysicsConstraintTemplate')
         before = _children(pa, ccls)
-        for child, parent in JOINTS:
+        joints = _all_joints()
+        for child, parent, _, _ in joints:
             t_add_constraint(child, parent)
         after = _children(pa, ccls)
         new = [o for k, o in after.items() if k not in before]
@@ -620,29 +745,75 @@ def _bw03_module():
         for o in new:
             di = _get_props(o, ['DefaultInstance']).get('defaultinstance', {})
             objs[(str(di.get('constraintbone1')), str(di.get('constraintbone2')))] = o
-        for child, parent in JOINTS:
+        for child, parent, limit_deg, make_json in joints:
             o = objs.get((child, parent))
             if o is None:
                 _p('FAIL', 'new constraint template %s-%s not found among %d new objects; frames NOT set' % (child, parent, len(new)))
                 continue
-            if not _set_props(o, _constraint_json(G, child, parent)):
+            if not _set_props(o, make_json(G, child, parent)):
                 _p('WARN', 'set_object_properties on constraint %s-%s returned False; trying the BP library for limits'
                    % (child, parent))
                 try:
-                    _accessor_write(pa, child, parent)
+                    _accessor_write(pa, child, parent, limit_deg)
                 except Exception as e:
                     _p('FAIL', 'BP library fallback for %s-%s failed: %r' % (child, parent, e))
         return objs
 
 
     # ----------------------------------------------------------------------------------------------- verification
-    def _verify(pa, skm, G, bobjs, cobjs):
-        want = [b[0] for b in BODIES] + (['Rotor'] if ADD_ROTOR_BOX else [])
+    def _verify_hoses(names, G, hose_plan, bobjs):
+        """Hose bodies: one capsule where the rig's auto capsule was, Kinematic, Collision Response Disabled, 20 kg
+        override, damping 0.5 / 2.0, not in the bounds."""
+        for bone, centre, axis, r, core in hose_plan:
+            if bone not in names:
+                continue
+            shapes = t_shapes(bone)
+            caps = [s for s in shapes if 'CAPSULE' in str(s.get('shapetype', '')).upper()]
+            if len(shapes) != 1 or len(caps) != 1:
+                _p('FAIL', '%s: expected exactly one capsule, got %s' % (bone, [s.get('shapetype') for s in shapes]))
+                continue
+            s = caps[0]
+            t, q, sc = G[bone]
+            ro = s.get('rotation', {})
+            z_local = _rot_axes(float(ro.get('pitch', 0)), float(ro.get('yaw', 0)), float(ro.get('roll', 0)))[2]
+            c_cs = _add(t, _qrot(q, _cmul(sc, _jv(s.get('center', {})))))
+            axis_cs = _qrot(q, z_local)
+            derr = _len(_sub(c_cs, centre))
+            aerr = min(_ang(axis_cs, axis), _ang(axis_cs, _mul(axis, -1.0)))
+            rr, ll = float(s.get('radius', 0)), float(s.get('length', 0))
+            ok = derr <= TOL_HOSE_CM and abs(rr - r) <= TOL_HOSE_CM and abs(ll - core) <= TOL_HOSE_CM and aerr <= TOL_DEG
+            _p('PASS' if ok else 'FAIL', 'hose %-20s centre %s (want %s, err %.2f cm) r %.2f (want %.2f) core %.2f '
+               '(want %.2f) axis off %.2f deg' % (bone, _fmt(c_cs), _fmt(centre), derr, rr, r, ll, core, aerr))
+            o = bobjs.get(bone)
+            if o is None:
+                continue
+            try:
+                pr = _get_props(o, ['CollisionReponse', 'DefaultInstance', 'bConsiderForBounds'])
+                cr = pr.get('collisionreponse')
+                di = pr.get('defaultinstance', {}) or {}
+                _p('PASS' if _enum_is(cr, BODY_COLLISION_DISABLED, 'disabled') else 'FAIL',
+                   '%s Collision Response = %s (want Disabled: NoCollision in the rig, no hits on the mesh)' % (bone, cr))
+                mass_ok = di.get('boverridemass') is True and abs(float(di.get('massinkgoverride', -1)) - HOSE_MASS_KG) < 0.01
+                damp_ok = (abs(float(di.get('lineardamping', -1)) - HOSE_LINEAR_DAMPING) < 0.001 and
+                           abs(float(di.get('angulardamping', -1)) - HOSE_ANGULAR_DAMPING) < 0.001)
+                _p('PASS' if mass_ok and damp_ok else 'FAIL', '%s mass override %s %s kg, damping %s / %s (want %.0f kg, '
+                   '%.1f / %.1f)' % (bone, di.get('boverridemass'), di.get('massinkgoverride'), di.get('lineardamping'),
+                                     di.get('angulardamping'), HOSE_MASS_KG, HOSE_LINEAR_DAMPING, HOSE_ANGULAR_DAMPING))
+                if 'bconsiderforbounds' in pr:
+                    _p('PASS' if pr.get('bconsiderforbounds') is False else 'WARN',
+                       '%s counts for the mesh bounds = %s' % (bone, pr.get('bconsiderforbounds')))
+            except Exception as e:
+                _p('WARN', 'reading hose body props of %s: %r' % (bone, e))
+
+
+    def _verify(pa, skm, G, bobjs, cobjs, hose_plan):
+        want = [b[0] for b in BODIES] + (['Rotor'] if ADD_ROTOR_BOX else []) + HOSE_BONES
         names = t_names()
         if sorted(names) == sorted(want):
             _p('PASS', 'body count = %d: %s' % (len(names), ', '.join(names)))
         else:
             _p('FAIL', 'bodies %s, expected %s' % (names, want))
+        _verify_hoses(names, G, hose_plan, bobjs)
         for bone, centre, r, l in BODIES:
             if bone not in names:
                 continue
@@ -682,12 +853,12 @@ def _bw03_module():
                 continue
             try:
                 mode = t_get_mode(bone)
-                wanted_mode = 'KINEMATIC' if bone == 'Rotor' else 'DEFAULT'
+                wanted_mode = 'KINEMATIC' if bone == 'Rotor' or bone in HOSE_SET else 'DEFAULT'
                 _p('PASS' if wanted_mode in str(mode).upper() else 'FAIL', '%s Physics Type = %s' % (bone, mode))
             except Exception as e:
                 _p('WARN', 'GetBodyPhysicsMode(%s): %r' % (bone, e))
             o = bobjs.get(bone)
-            if o is not None:
+            if o is not None and bone not in HOSE_SET:   # hose collision: _verify_hoses
                 try:
                     pr = _get_props(o, ['CollisionReponse', 'CollisionTraceFlag'])
                     cr, tf = pr.get('collisionreponse'), pr.get('collisiontraceflag')
@@ -699,19 +870,23 @@ def _bw03_module():
         # constraints: toolset view
         cons = t_constraints()
         pairs = sorted((str(c.get('bone1name')), str(c.get('bone2name'))) for c in cons)
-        if pairs == sorted(JOINTS):
+        joints = _all_joints()
+        want_pairs = sorted((c, p) for c, p, _, _ in joints)
+        limit_of = dict(((c, p), lim) for c, p, lim, _ in joints)
+        if pairs == want_pairs:
             _p('PASS', '%d constraints: %s' % (len(cons), ', '.join('%s-%s' % p for p in pairs)))
         else:
-            _p('FAIL', 'constraints %s, expected %s' % (pairs, sorted(JOINTS)))
+            _p('FAIL', 'constraints %s, expected %s' % (pairs, want_pairs))
         for c in cons:
+            want_lim = limit_of.get((str(c.get('bone1name')), str(c.get('bone2name'))), LIMIT_DEG)
             lim = all(_enum_is(c.get(k + 'motion'), ACM_LIMITED, 'limited') and
-                      abs(float(c.get(k + 'limitdegrees', -1)) - LIMIT_DEG) < 0.01 for k in ('swing1', 'swing2', 'twist'))
+                      abs(float(c.get(k + 'limitdegrees', -1)) - want_lim) < 0.01 for k in ('swing1', 'swing2', 'twist'))
             _p('PASS' if lim else 'FAIL', 'constraint %s-%s swing1 %s %.1f, swing2 %s %.1f, twist %s %.1f'
                % (c.get('bone1name'), c.get('bone2name'), c.get('swing1motion'), float(c.get('swing1limitdegrees', -1)),
                   c.get('swing2motion'), float(c.get('swing2limitdegrees', -1)), c.get('twistmotion'),
                   float(c.get('twistlimitdegrees', -1))))
         # constraints: frames + profile through the template's JSON
-        for child, parent in JOINTS:
+        for child, parent, limit_deg, _ in joints:
             o = cobjs.get((child, parent))
             if o is None:
                 _p('FAIL', 'constraint %s-%s: template object not found, frames unchecked' % (child, parent))
@@ -736,16 +911,26 @@ def _bw03_module():
             _p('PASS' if pi.get('bdisablecollision') is True else 'FAIL',
                'constraint %s-%s collision between the two bodies disabled = %s' % (child, parent, pi.get('bdisablecollision')))
             cl, tl = pi.get('conelimit', {}), pi.get('twistlimit', {})
-            _p('INFO', 'constraint %s-%s angular limits soft: swing %s (stiffness %s, damping %s), twist %s (stiffness %s, damping %s)'
-               % (child, parent, cl.get('bsoftconstraint'), cl.get('stiffness'), cl.get('damping'),
-                  tl.get('bsoftconstraint'), tl.get('stiffness'), tl.get('damping')))
+            soft_msg = ('constraint %s-%s angular limits soft: swing %s (stiffness %s, damping %s), twist %s (stiffness %s, '
+                        'damping %s)' % (child, parent, cl.get('bsoftconstraint'), cl.get('stiffness'), cl.get('damping'),
+                                         tl.get('bsoftconstraint'), tl.get('stiffness'), tl.get('damping')))
+            if child in HOSE_SET:   # the hose joints carry the rig's soft limit as spring values
+                try:
+                    soft_ok = all(x.get('bsoftconstraint') is True and
+                                  abs(float(x.get('stiffness', -1)) - HOSE_SOFT_STIFFNESS) < 0.01 and
+                                  abs(float(x.get('damping', -1)) - HOSE_SOFT_DAMPING) < 0.01 for x in (cl, tl))
+                except (TypeError, ValueError):
+                    soft_ok = False
+                _p('PASS' if soft_ok else 'FAIL', soft_msg + ' (want soft, %.2f / %.2f)' % (HOSE_SOFT_STIFFNESS, HOSE_SOFT_DAMPING))
+            else:
+                _p('INFO', soft_msg)
         # constraints: engine BP library view (FConstraintInstanceAccessor on the asset)
-        for child, parent in JOINTS:
+        for child, parent, limit_deg, _ in joints:
             try:
                 r = _accessor_read(pa, child, parent)
                 ang, lin = r['ang'], r['lin']
                 ok = (r['child'] == child and r['parent'] == parent and len(ang) == 6 and len(lin) == 4 and
-                      all(_enum_is(ang[i], ACM_LIMITED, 'limited') and abs(float(ang[i + 1]) - LIMIT_DEG) < 0.01 for i in (0, 2, 4)) and
+                      all(_enum_is(ang[i], ACM_LIMITED, 'limited') and abs(float(ang[i + 1]) - limit_deg) < 0.01 for i in (0, 2, 4)) and
                       all(_enum_is(lin[i], LCM_LOCKED, 'locked') for i in (0, 1, 2)) and r['disable_collision'] is True)
                 _p('PASS' if ok else 'FAIL', 'BP library %s-%s: angular %s, linear %s, disable collision %s'
                    % (child, parent, [getattr(x, 'name', x) for x in ang], [getattr(x, 'name', x) for x in lin], r['disable_collision']))
@@ -764,13 +949,19 @@ def _bw03_module():
         if not isinstance(skm, unreal.SkeletalMesh):
             _p('FAIL', '%s not found or not a SkeletalMesh (run the import step bw_02 first). Nothing changed.' % SK_PATH)
             return
-        bones = [b[0] for b in BODIES] + ['Rotor', 'root']
+        bones = [b[0] for b in BODIES] + ['Rotor', 'root'] + HOSE_BONES
         G, route, all_names = _ref_globals(skm, bones)
         _p('INFO', 'reference pose from %s (%d bones)' % (route, len(all_names)))
-        missing = [b for b in [x[0] for x in BODIES] + (['Rotor'] if ADD_ROTOR_BOX else []) if b not in G]
+        missing = [b for b in [x[0] for x in BODIES] + (['Rotor'] if ADD_ROTOR_BOX else []) + HOSE_BONES if b not in G]
         if missing:
             _p('FAIL', 'bones missing in SK_Burrower: %s. Nothing changed.' % missing)
             return
+        hose_plan = _hose_plan(G)
+        if hose_plan is None:
+            _p('FAIL', 'hose bodies cannot be planned (see above). Nothing changed.')
+            return
+        _p('INFO', 'hose bodies: %s (%d bodies, %d joints)' % ('ON' if ADD_HOSE_BODIES else 'OFF (5-body asset)',
+                                                              len(HOSE_BONES), len(HOSE_JOINTS)))
         for b in bones:
             if b not in G:
                 _p('WARN', 'bone %s not found (informational)' % b)
@@ -812,19 +1003,21 @@ def _bw03_module():
         try:
             if not _clear(pa):
                 return
-            bobjs = _build_bodies(pa, G)
+            bobjs = _build_bodies(pa, G, hose_plan)
             cobjs = _build_constraints(pa, G)
             for bone in [b[0] for b in BODIES]:  # last toolset edit per body: Default + NotifyAssetChanged refresh
                 t_set_mode(bone, PHYS_DEFAULT)
             if ADD_ROTOR_BOX:
                 t_set_mode('Rotor', PHYS_KINEMATIC)
+            for bone in HOSE_BONES:              # Kinematic on the mesh; the rig turns the middle ones Simulated
+                t_set_mode(bone, PHYS_KINEMATIC)
         except Exception as e:
             _p('FAIL', 'build step raised: %r\n%s' % (e, traceback.format_exc()))
             _p('INFO', 'nothing saved; fix and re-run (the script reuses and rebuilds PA_Burrower)')
             return
 
         try:
-            _verify(pa, skm, G, bobjs, cobjs)
+            _verify(pa, skm, G, bobjs, cobjs, hose_plan)
         except Exception as e:
             _p('FAIL', 'verification raised: %r\n%s' % (e, traceback.format_exc()))
         finally:
@@ -860,7 +1053,9 @@ def _bw03_module():
                 _p('FAIL', 'save_asset(%s) raised %r' % (path, e))
         _p('INFO', 'bw_03 finished in %.1f s: %d FAIL, %d WARN' % (time.time() - t0, _BW03['fail'], _BW03['warn']))
         if not _BW03['fail']:
-            _p('PASS', 'PA_Burrower built, verified, assigned and saved. Next: bw_03b_sim_test.py')
+            _p('PASS', 'PA_Burrower built (%d body capsules + %d hose bodies, %d + %d constraints), verified, assigned '
+                       'and saved. Next: bw_03b_sim_test.py, then bw_04_control_rig.py (the rig imports the hose bodies)'
+               % (len(BODIES), len(HOSE_BONES), len(JOINTS), len(HOSE_JOINTS)))
         _p('INFO', 'manual (once): open PA_Burrower; if it warns "no skeletal mesh assigned", OK, then toolbar Preview '
                    'Mesh -> SK_Burrower, Save')
 
