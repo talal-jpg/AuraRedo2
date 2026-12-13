@@ -13,32 +13,39 @@ struct FMechSentinelAttributesFragment;
 struct FMechSentinelStateFragment;
 
 /**
- * Compact per-sentinel snapshot (~26 bytes). A changed fast array item is sent whole (with its ID, NetID and template ID,
- * ~60 bytes in all): there is no per-field delta. See mech.Swarm.NetBytesPerUpdate.
- * Clients do not simulate: they ease toward Position extrapolated with Velocity, and flash when a serial changes.
+ * Compact per-sentinel snapshot (~20 bytes on the wire: position ~8, velocity ~6, rotation 3, the rest 1 byte each).
+ * Clients do not simulate: they ease toward Position extrapolated with Velocity (PredictPosition), and flash when a
+ * serial changes. The server sends movement only when that extrapolation drifts too far (UMechSentinelReplicator).
  */
 USTRUCT()
 struct FMechSentinelReplicatedData
 {
 	GENERATED_BODY()
 
-	/** World position, 0.1 cm precision. */
+	/**
+	 * Clients extrapolate a sample along its Velocity for at most this long (s), then hold it. The server predicts the
+	 * same (PredictPosition) and sends a new sample once the prediction is off by more than its tolerance, so this can be
+	 * long: a sentinel flying straight needs few updates.
+	 */
+	static constexpr float MaxExtrapolationTime = 1.f;
+
+	/** World position, 1 cm precision (clients ease toward it; the movement tolerance is tens of cm). */
 	UPROPERTY(Transient)
-	FVector_NetQuantize10 Position{ ForceInitToZero };
+	FVector_NetQuantize Position{ ForceInitToZero };
 
 	/** Velocity (cm/s), integer precision. Used for client extrapolation. */
 	UPROPERTY(Transient)
 	FVector_NetQuantize Velocity{ ForceInitToZero };
 
-	/** Rotation axes compressed to 16 bits (FRotator::CompressAxisToShort). Roll carries the banking. */
+	/** Rotation axes compressed to 8 bits (FRotator::CompressAxisToByte, 1.4 degrees). Roll carries the banking. */
 	UPROPERTY(Transient)
-	uint16 Yaw = 0;
+	uint8 Yaw = 0;
 
 	UPROPERTY(Transient)
-	uint16 Pitch = 0;
+	uint8 Pitch = 0;
 
 	UPROPERTY(Transient)
-	uint16 Roll = 0;
+	uint8 Roll = 0;
 
 	/** EMechSentinelState. */
 	UPROPERTY(Transient)
@@ -64,6 +71,15 @@ struct FMechSentinelReplicatedData
 
 	void SetRotation(const FQuat& Rotation);
 	FQuat GetRotation() const;
+
+	/** Where a client shows this sample SecondsSinceSample after receiving it (before easing). */
+	FVector PredictPosition(float SecondsSinceSample) const;
+
+	/**
+	 * Server (dead reckoning): whether a client that got Sent SecondsSinceSent ago now shows this sentinel more than
+	 * MaxPositionError (cm) or MaxRotationError (degrees) away from this snapshot.
+	 */
+	bool DriftsFrom(const FMechSentinelReplicatedData& Sent, float SecondsSinceSent, float MaxPositionError, float MaxRotationError) const;
 
 	/** Anything a client would notice (with small movement tolerances). */
 	bool DiffersFrom(const FMechSentinelReplicatedData& Other) const;

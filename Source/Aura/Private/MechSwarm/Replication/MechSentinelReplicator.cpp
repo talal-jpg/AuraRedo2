@@ -2,6 +2,7 @@
 
 #include "MechSwarm/Replication/MechSentinelReplicator.h"
 
+#include "HAL/IConsoleManager.h"
 #include "MassExecutionContext.h"
 #include "MassReplicationFragments.h"
 #include "MassReplicationSubsystem.h"
@@ -11,6 +12,26 @@
 #include "MechSwarm/Sentinel/MechSentinelFragments.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MechSentinelReplicator)
+
+namespace MechSwarm::ReplicatorPrivate
+{
+	TAutoConsoleVariable<float> CVarNetPositionTolerance(
+		TEXT("mech.Swarm.NetPositionTolerance"),
+		25.f,
+		TEXT("Server: a sentinel's movement is sent once a client's extrapolation of its last sample is off by more than this ")
+		TEXT("(cm) for near sentinels (x2.5 medium, x6 far replication LOD). 0 = send at every LOD update interval."),
+		ECVF_Default);
+
+	TAutoConsoleVariable<float> CVarNetRotationTolerance(
+		TEXT("mech.Swarm.NetRotationTolerance"),
+		4.f,
+		TEXT("Server: same for the rotation (degrees) of near sentinels (x2.5 medium, x6 far)."),
+		ECVF_Default);
+
+	/** Tolerance multiplier per replication LOD (High, Medium, Low, Off): far sentinels are small on screen. */
+	constexpr float ToleranceScalePerLOD[] = { 1.f, 2.5f, 6.f, 6.f };
+	static_assert(int32(UE_ARRAY_COUNT(ToleranceScalePerLOD)) == int32(EMassLOD::Max), "One tolerance scale per LOD.");
+}
 
 void UMechSentinelReplicator::AddRequirements(FMassEntityQuery& EntityQuery)
 {
@@ -66,7 +87,9 @@ void UMechSentinelReplicator::ProcessClientReplication(FMassExecutionContext& Co
 	auto AddEntityCallback = [&](FMassExecutionContext& InContext, const int32 EntityIdx, FReplicatedMechSentinelAgent& InReplicatedAgent, const FMassClientHandle ClientHandle) -> FMassReplicatedAgentHandle
 	{
 		InReplicatedAgent.Data = MakeData(EntityIdx);
-		return GetBubble(ClientHandle).AddAgent(InContext.GetEntity(EntityIdx), InReplicatedAgent);
+		AMechSentinelClientBubbleInfo& BubbleInfo = GetBubbleInfo(ClientHandle);
+		BubbleInfo.NoteUpdateMarked();
+		return BubbleInfo.GetSentinelSerializer().Bubble.AddAgent(InContext.GetEntity(EntityIdx), InReplicatedAgent);
 	};
 
 	auto ModifyEntityCallback = [&](FMassExecutionContext& InContext, const int32 EntityIdx, const EMassLOD::Type LOD, const double Time, const FMassReplicatedAgentHandle Handle, const FMassClientHandle ClientHandle)
@@ -85,17 +108,37 @@ void UMechSentinelReplicator::ProcessClientReplication(FMassExecutionContext& Co
 		// then goes out with the next bubble net update instead of piling up behind a saturated connection.
 		const float IntervalScale = BubbleInfo.GetMovementIntervalScale(GFrameCounter);
 		BubbleInfo.AddMovementDemand(UpdateInterval);
-		const bool bIntervalElapsed = (Time - AgentData.LastUpdateTime) >= UpdateInterval * IntervalScale;
+		const double SinceSent = Time - AgentData.LastUpdateTime;
+		const bool bIntervalElapsed = SinceSent >= UpdateInterval * IntervalScale;
 
-		// Hits, attacks, state and health changes go out at once; continuous movement is throttled by LOD and budget.
-		if (!bIntervalElapsed && !Bubble.GetAgentChecked(Handle).Data.HasDiscreteChange(NewData))
+		// Hits, attacks, state and health changes go out at once (with the current movement).
+		const FMechSentinelReplicatedData& Sent = Bubble.GetAgentChecked(Handle).Data;
+		if (!Sent.HasDiscreteChange(NewData))
 		{
-			return;
+			// Movement: at most once per (stretched) LOD interval, and only once the client's extrapolation of the last
+			// sample is visibly off (dead reckoning). A sentinel on a steady course costs almost nothing.
+			if (!bIntervalElapsed)
+			{
+				return;
+			}
+
+			using namespace MechSwarm::ReplicatorPrivate;
+			const float PositionTolerance = CVarNetPositionTolerance.GetValueOnAnyThread();
+			if (PositionTolerance > 0.f)
+			{
+				const float ToleranceScale = ToleranceScalePerLOD[LODIndex];
+				const float RotationTolerance = FMath::Max(0.f, CVarNetRotationTolerance.GetValueOnAnyThread());
+				if (!NewData.DriftsFrom(Sent, float(SinceSent), PositionTolerance * ToleranceScale, RotationTolerance * ToleranceScale))
+				{
+					return;
+				}
+			}
 		}
 
 		if (Bubble.SetAgentData(Handle, NewData))
 		{
 			AgentData.LastUpdateTime = Time;
+			BubbleInfo.NoteUpdateMarked();
 		}
 	};
 

@@ -8,6 +8,7 @@
 #include "CoreMinimal.h"
 #include "MassClientBubbleHandler.h"
 #include "MassClientBubbleInfoBase.h"
+#include "Serialization/BitWriter.h"
 #include "MassEntityView.h"
 #include "MechSwarm/Replication/MechSentinelReplicatedAgent.h"
 #include "MechSentinelClientBubble.generated.h"
@@ -20,6 +21,9 @@ public:
 #if UE_REPLICATION_COMPILE_SERVER_CODE
 	/** Server: stores NewData in the agent and marks it dirty when a client would notice the difference. Returns true when marked. */
 	bool SetAgentData(FMassReplicatedAgentHandle Handle, const FMechSentinelReplicatedData& NewData);
+
+	/** Server: bits the fast array wrote for this client (legacy replication), for mech.Swarm.NetBudgetLog. */
+	int64 BitsWritten = 0;
 #endif // UE_REPLICATION_COMPILE_SERVER_CODE
 
 protected:
@@ -45,11 +49,25 @@ struct FMechSentinelClientBubbleSerializer : public FMassClientBubbleSerializerB
 	FMechSentinelClientBubbleSerializer()
 	{
 		Bubble.Initialize(Sentinels, *this);
+		// Per-property delta for changed items (legacy replication, net.SupportFastArrayDelta): an item whose sentinel only
+		// moved sends its position, velocity and rotation, not its NetID, template ID and state bytes again. Asked for
+		// here so it does not depend on the engine's default.
+		SetDeltaSerializationEnabled(true);
 	}
 
 	bool NetDeltaSerialize(FNetDeltaSerializeInfo& DeltaParams)
 	{
-		return FFastArraySerializer::FastArrayDeltaSerialize<FMechSentinelFastArrayItem, FMechSentinelClientBubbleSerializer>(Sentinels, DeltaParams, *this);
+#if UE_REPLICATION_COMPILE_SERVER_CODE
+		const int64 BitsBefore = DeltaParams.Writer ? DeltaParams.Writer->GetNumBits() : 0;
+#endif
+		const bool bResult = FFastArraySerializer::FastArrayDeltaSerialize<FMechSentinelFastArrayItem, FMechSentinelClientBubbleSerializer>(Sentinels, DeltaParams, *this);
+#if UE_REPLICATION_COMPILE_SERVER_CODE
+		if (DeltaParams.Writer)
+		{
+			Bubble.BitsWritten += FMath::Max<int64>(0, DeltaParams.Writer->GetNumBits() - BitsBefore);
+		}
+#endif
+		return bResult;
 	}
 
 	FMechSentinelClientBubbleHandler Bubble;
@@ -101,6 +119,9 @@ public:
 	/** Server: one sentinel of this bubble wants a movement update every UpdateInterval seconds (this frame). */
 	void AddMovementDemand(float UpdateInterval);
 
+	/** Server: a sentinel was added to this bubble or its snapshot changed (measures the real bytes per update). */
+	void NoteUpdateMarked() { ++UpdatesMarked; }
+
 protected:
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
@@ -113,6 +134,8 @@ private:
 	float MovementDemand = 0.f;
 	float MovementIntervalScale = 1.f;
 
-	/** Server: last mech.Swarm.NetBudgetLog line (real time). */
-	double LastBudgetLogTime = -1.0;
+	/** Server: one-second measurement window (real time): updates marked, and the bubble's bits written at its start. */
+	double WindowStartTime = -1.0;
+	int32 UpdatesMarked = 0;
+	int64 WindowStartBits = 0;
 };
