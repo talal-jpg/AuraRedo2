@@ -7,6 +7,7 @@
 #include "AbilitySystemGlobals.h"
 #include "AbilitySystem/MyAttributeSet.h"
 #include "Airship/AirshipFlightComponent.h"
+#include "Airship/AirshipLaneComponent.h"
 #include "Airship/AirshipPawn.h"
 #include "Airship/AirshipTurret.h"
 #include "Blueprint/WidgetLayoutLibrary.h"
@@ -98,6 +99,13 @@ namespace AirshipHUDPrivate
 		return Learned;
 	}
 
+	/** A warning's pulse, 0.45..1 every 0.8 s of real time (the off-lane fuel's low warning). */
+	float WarningPulse(double RealTimeSeconds)
+	{
+		const float Phase = static_cast<float>(FMath::Fmod(RealTimeSeconds, 0.8) / 0.8);
+		return 0.45f + 0.55f * (0.5f + 0.5f * FMath::Cos(2.f * UE_PI * Phase));
+	}
+
 	/** The gunner panel's station tag (EAirshipStation order). */
 	const TCHAR* GunnerStationLabel(int32 Station)
 	{
@@ -116,6 +124,7 @@ UAirshipHUDWidget::UAirshipHUDWidget(const FObjectInitializer& ObjectInitializer
 	BoostColor = FLinearColor(FColor(38, 120, 178));
 	ReloadColor = FLinearColor(FColor(232, 160, 40));
 	PilotColor = FLinearColor(FColor(74, 142, 64));
+	FuelColor = FLinearColor(FColor(46, 150, 138));
 
 	// Display only: clicks go through to the game
 	SetVisibilityInternal(ESlateVisibility::HitTestInvisible);
@@ -157,8 +166,8 @@ void UAirshipHUDWidget::SetAirship(AAirshipPawn* InAirship)
 
 FVector2D UAirshipHUDWidget::GetPanelSize() const
 {
-	// Team ships (round 2 PR B): the LANE row in both panels
-	const float LaneExtra = IsTeamShipLayout() ? LaneRowHeight : 0.f;
+	// Team ships (round 2 PR B): the LANE row in both panels (and its FUEL row with off-lane fuel on)
+	const float LaneExtra = GetLaneRowsHeight();
 
 	if (GunnerStation >= 0)
 	{
@@ -175,6 +184,16 @@ bool UAirshipHUDWidget::IsTeamShipLayout() const
 {
 	const AAirshipPawn* Ship = Airship.Get();
 	return Ship && Ship->GetTeamId() != MyMatch::NoTeam;
+}
+
+bool UAirshipHUDWidget::IsFuelRowLayout() const
+{
+	return IsTeamShipLayout() && UMyMatchSettings::Get()->bOffLaneFuel;
+}
+
+float UAirshipHUDWidget::GetLaneRowsHeight() const
+{
+	return IsTeamShipLayout() ? LaneRowHeight + (IsFuelRowLayout() ? FuelRowHeight : 0.f) : 0.f;
 }
 
 void UAirshipHUDWidget::SetGunnerStation(AAirshipPawn* InAirship, int32 InStation)
@@ -350,6 +369,27 @@ void UAirshipHUDWidget::RefreshOverlayValues(float DeltaSeconds)
 
 	bPFFreeLook = Ship->IsPFFreeLook();
 	bPFLock = Ship->IsPFGunLocked();
+
+	// Off-lane fuel: a warning over the crosshair, low out of the lane (pulsing) or empty (the lane flies the ship back)
+	OverlayFuelText.Reset();
+	OverlayFuelPulse = 1.f;
+
+	if (const UAirshipLaneComponent* Lane = Ship->GetTeamId() != MyMatch::NoTeam ? Ship->GetLane() : nullptr)
+	{
+		const UMyMatchSettings* MatchSettings = UMyMatchSettings::Get();
+		const float Fuel = Lane->GetOffLaneFuel();
+
+		if (Lane->HasOffLaneFuel() && Lane->IsDriveLocked())
+		{
+			OverlayFuelText = TEXT("OUT OF FUEL  ·  THE LANE FLIES YOU BACK");
+		}
+		else if (Lane->HasOffLaneFuel() && Lane->GetLaneState() == EMyLaneState::OutOfLane && Fuel < MatchSettings->OffLaneFuelLowShare)
+		{
+			OverlayFuelText = FString::Printf(TEXT("LOW FUEL  ·  %d s  ·  BACK TO THE LANE"), FMath::CeilToInt32(Fuel * FMath::Max(MatchSettings->OffLaneFuelSeconds, 0.f)));
+			const double RealTime = Ship->GetWorld() ? Ship->GetWorld()->GetRealTimeSeconds() : 0.0;
+			OverlayFuelPulse = WarningPulse(RealTime);
+		}
+	}
 	PFSwingDir = Ship->GetPFLockSwingDir();
 	AimSide = Ship->GetAimSide();
 	ReloadAlpha[AimSide == EAirshipSide::Port ? 0 : 1] = Ship->GetCannonReloadAlpha(AimSide);
@@ -1005,6 +1045,16 @@ int32 UAirshipHUDWidget::PaintPointFlyOverlay(const FGeometry& AllottedGeometry,
 		Stroke(ArcPoints(FVector2f(StripX(StripAimDeg), StripY), 7.5f, 0.f, 360.f, 16), (bFacingInArc && bLoaded) ? ReloadColor : InkColor, 3.f, Layer + 5);
 	}
 
+	// ---- Off-lane fuel: a red tag over the crosshair (low out of the lane: pulsing; empty: steady) ------------------------
+	if (!OverlayFuelText.IsEmpty())
+	{
+		const float WarnWidth = MeasureWidthAtScale(OverlayFuelText, SmallFont, PaintScale) + 16.f;
+		const float WarnHeight = SmallFont.Size * 1.9f;
+		const FVector2f WarnPosition(Centre.X - 0.5f * WarnWidth, Centre.Y - 64.f);
+		Box(WarnPosition, FVector2f(WarnWidth, WarnHeight), FillBrush, HullColor.CopyWithNewOpacity(0.9f * OverlayFuelPulse), Layer + 6);
+		Text(WarnPosition + FVector2f(8.f, 0.2f * SmallFont.Size), OverlayFuelText, SmallFont, PaperColor.CopyWithNewOpacity(FMath::Max(OverlayFuelPulse, 0.7f)), Layer + 7);
+	}
+
 	// ---- The boarding hint: at least 8 s in Point & Fly and until Aim has been held once (at most 45 s), once per
 	// session, fading -------------------------------------------------------------------------------------------------------
 	const float HintAlpha = HintAge >= 0.f ? FMath::Clamp((HintEndAge + 1.5f - HintAge) / 1.5f, 0.f, 1.f) : 0.f;
@@ -1199,8 +1249,8 @@ int32 UAirshipHUDWidget::PaintGunner(const FGeometry& AllottedGeometry, FSlateWi
 	// ---- The panel, bottom-left ----------------------------------------------------------------------------------------
 	const float Pad = 12.f;
 	const float ShadowOffset = 5.f;
-	// Team ships: the LANE row under the hull (round 2 PR B)
-	const FVector2f PanelSizeF(GunnerPanelSize + FVector2D(0.0, bLaneRow ? LaneRowHeight : 0.f));
+	// Team ships: the LANE row under the hull (round 2 PR B), with its FUEL row (off-lane fuel)
+	const FVector2f PanelSizeF(GunnerPanelSize + FVector2D(0.0, bLaneRow ? LaneRowHeight + (bFuelRow ? FuelRowHeight : 0.f) : 0.f));
 	const FVector2f Origin(24.f, Size.Y - 24.f - PanelSizeF.Y);
 	const FVector2f Panel(PanelSizeF.X - ShadowOffset, PanelSizeF.Y - ShadowOffset);
 	Layer += 4;
@@ -1297,6 +1347,7 @@ int32 UAirshipHUDWidget::PaintGunner(const FGeometry& AllottedGeometry, FSlateWi
 void UAirshipHUDWidget::RefreshLaneValues(const AAirshipPawn* Ship, const FAirshipFlightTelemetry& Telemetry, bool bForPilot)
 {
 	bLaneRow = Ship && Ship->GetTeamId() != MyMatch::NoTeam;
+	bFuelRow = false;
 
 	if (!bLaneRow)
 	{
@@ -1406,9 +1457,54 @@ void UAirshipHUDWidget::RefreshLaneValues(const AAirshipPawn* Ship, const FAirsh
 		LaneText = TEXT("RETURNING TO LANE");
 		break;
 
+	case EMyLaneState::FuelReturn:
+		// Off-lane fuel ran out: the lane flies the ship home, no drive key takes the helm until it's back in its lane
+		LaneText = bForPilot ? TEXT("OUT OF FUEL - THE LANE FLIES YOU BACK, AIM + FIRE") : TEXT("OUT OF FUEL - RETURNING TO LANE");
+		bLaneAlert = true;
+		break;
+
 	default:
 		LaneText = TEXT("NO LANE");
 		break;
+	}
+
+	// The FUEL row (off-lane fuel): the bar, then what the fuel does now. The refill needs the ship in its lane zone,
+	// which only the server knows: the states that refill in the zone say REFILL.
+	bFuelRow = Settings->bOffLaneFuel;
+
+	if (bFuelRow)
+	{
+		const float Fuel = Telemetry.bOffLaneFuel ? FMath::Clamp(Telemetry.OffLaneFuel, 0.f, 1.f) : 1.f;
+		const int32 Percent = FMath::FloorToInt32(Fuel * 100.f);
+		const bool bOutOfLane = State == EMyLaneState::OutOfLane;
+		const bool bLow = Fuel < Settings->OffLaneFuelLowShare;
+		const bool bEmpty = State == EMyLaneState::FuelReturn || (Telemetry.bOffLaneFuel && Fuel <= 0.f);
+		const bool bRefillState = State == EMyLaneState::Cruising || State == EMyLaneState::Waiting || State == EMyLaneState::Assist
+			|| State == EMyLaneState::PilotedInLane;
+
+		LaneFuelAlpha = Fuel;
+		bLaneFuelWarn = bEmpty || (bOutOfLane && bLow);
+
+		// Low out of the lane: the bar's warning pulses (0.8 s); empty is steady
+		const double RealTime = World ? World->GetRealTimeSeconds() : 0.0;
+		LaneFuelPulse = (bOutOfLane && bLow && !bEmpty) ? AirshipHUDPrivate::WarningPulse(RealTime) : 1.f;
+
+		if (bEmpty)
+		{
+			LaneFuelText = TEXT("EMPTY");
+		}
+		else if (bOutOfLane)
+		{
+			LaneFuelText = FString::Printf(TEXT("%d s LEFT"), FMath::CeilToInt32(Telemetry.OffLaneFuelLeftS));
+		}
+		else if (Percent >= 100)
+		{
+			LaneFuelText = TEXT("FULL");
+		}
+		else
+		{
+			LaneFuelText = bRefillState ? FString::Printf(TEXT("REFILL %d%%"), Percent) : FString::Printf(TEXT("%d%%"), Percent);
+		}
 	}
 }
 
@@ -1455,6 +1551,44 @@ int32 UAirshipHUDWidget::PaintLaneRow(const FGeometry& AllottedGeometry, FSlateW
 	// The lane line: 9 pt, 8 pt when that doesn't fit the panel
 	const FSlateFontInfo& LineFont = MeasureWidth(LaneText, SmallFont) <= Width ? SmallFont : TinyFont;
 	Text(TopLeft + FVector2f(0.f, 20.f), LaneText, LineFont, bLaneAlert ? HullColor : InkColor, Layer);
+
+	// The FUEL row (off-lane fuel, Talal 2026-12-13): label, bar with a mark at the low share, what it does now (REFILL n %,
+	// n s LEFT out of the lane, FULL, EMPTY). Low out of the lane and empty: red, the low warning pulsing.
+	if (bFuelRow)
+	{
+		const float RowY = TopLeft.Y + LaneRowHeight - 2.f;
+		const float LabelWidth = 40.f;
+		const float ValueWidth = 92.f;
+		const float BarHeight = 12.f;
+		const FVector2f BarPosition(TopLeft.X + LabelWidth, RowY + 2.f);
+		const FVector2f BarSize(FMath::Max(Width - LabelWidth - ValueWidth, 24.f), BarHeight);
+		const FLinearColor ValueColor = bLaneFuelWarn ? HullColor.CopyWithNewOpacity(LaneFuelPulse) : InkColor;
+
+		Text(FVector2f(TopLeft.X, RowY), TEXT("FUEL"), LabelFont, bLaneFuelWarn ? ValueColor : InkColor, Layer);
+
+		Box(BarPosition, BarSize, TrackBrush, FLinearColor::White, Layer);
+		const float Inset = 2.5f;
+		const float FillWidth = (BarSize.X - 2.f * Inset) * FMath::Clamp(LaneFuelAlpha, 0.f, 1.f);
+
+		if (FillWidth > 0.5f)
+		{
+			Box(BarPosition + FVector2f(Inset, Inset), FVector2f(FillWidth, BarHeight - 2.f * Inset), FillBrush,
+				bLaneFuelWarn ? HullColor.CopyWithNewOpacity(LaneFuelPulse) : FuelColor, Layer + 1);
+		}
+
+		// The low share: an ink tick across the bar
+		const float LowShare = FMath::Clamp(UMyMatchSettings::Get()->OffLaneFuelLowShare, 0.f, 1.f);
+
+		if (LowShare > 0.f && LowShare < 1.f)
+		{
+			const float MarkX = BarPosition.X + BarSize.X * LowShare;
+			FSlateDrawElement::MakeLines(OutDrawElements, Layer + 1, AllottedGeometry.ToPaintGeometry(),
+				TArray<FVector2f>{ FVector2f(MarkX, BarPosition.Y + 1.f), FVector2f(MarkX, BarPosition.Y + BarHeight - 1.f) }, ESlateDrawEffect::None,
+				InkColor * Opacity, true, 2.f);
+		}
+
+		Text(FVector2f(TopLeft.X + Width - MeasureWidth(LaneFuelText, ValueFont), RowY - 1.f), LaneFuelText, ValueFont, ValueColor, Layer);
+	}
 
 	return Layer + 2;
 }

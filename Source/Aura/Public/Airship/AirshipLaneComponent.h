@@ -22,7 +22,10 @@ struct FHitResult;
  * a ship left outside its lane, and the replicated hint for the HUD. Free ships (team 255), no match, no lanes or a dead
  * ship: NoLane, and nothing here touches the flight (PR A behaviour).
  *
- * Every machine: GetLaneState, GetLaneHint, IsAssistActive, GetRecallServerTime (replicated).
+ * Every machine: GetLaneState, GetLaneHint, IsAssistActive, GetRecallServerTime, GetOffLaneFuel (replicated).
+ *
+ * Off-lane fuel (UMyMatchSettings::bOffLaneFuel): burns while a pilot flies the ship outside its lane zone, refills in
+ * the lane; empty, the lane flies the ship back (FuelReturn) while the pilot aims and fires.
  */
 UCLASS(ClassGroup = (Airship), meta = (BlueprintSpawnableComponent))
 class AURA_API UAirshipLaneComponent : public UActorComponent
@@ -53,8 +56,20 @@ public:
 	/** Every machine, at most every LaneHintInterval: where the ship is against its lane (decimetres), the clamp. */
 	const FMyLaneHint& GetLaneHint() const { return LaneHint; }
 
-	/** Every machine: the lane flies, the pilot aims and fires (B2.9). */
-	bool IsAssistActive() const { return LaneState == EMyLaneState::Assist; }
+	/** Every machine: the lane flies, the pilot aims and fires (B2.9; also the fuel return). */
+	bool IsAssistActive() const { return LaneState == EMyLaneState::Assist || LaneState == EMyLaneState::FuelReturn; }
+
+	/** Every machine: out of off-lane fuel, the lane flies the ship home and no drive key takes the helm back. */
+	bool IsDriveLocked() const { return LaneState == EMyLaneState::FuelReturn; }
+
+	/**
+	 * Every machine: the off-lane fuel left (0..1; the server's exact value, clients' to 1/255). 1 on a ship without the
+	 * fuel (a free ship, NoLane, or UMyMatchSettings::bOffLaneFuel off).
+	 */
+	float GetOffLaneFuel() const;
+
+	/** Every machine: the ship carries off-lane fuel now (a team ship on a lane, the setting on). */
+	bool HasOffLaneFuel() const;
 
 	/** Every machine: server time the recall starts (B2.11), 0 = none. */
 	double GetRecallServerTime() const { return RecallServerTime; }
@@ -64,6 +79,9 @@ public:
 
 	/** Server, console (Aura.Lane.Teleport): on the lane at U (cm), DeltaZ above / below it, velocity zero, cruising. */
 	void DebugTeleportToLane(float U, float DeltaZ = 0.f);
+
+	/** Server, test hook (Aura.Lane.Fuel): sets the off-lane fuel (0..1). Empty outside the lane: the fuel return starts next tick. */
+	void DebugSetOffLaneFuel(float NewFuel);
 
 	/** Server, console (Aura.Match.Recall): the recall starts now. False when the ship can't recall (piloted, no lane). */
 	bool StartRecall();
@@ -81,7 +99,7 @@ public:
 
 	/** The lane target's u (cm) and speed (cm/s); the recall target's speed while Returning. */
 	float GetTargetU() const { return TargetU; }
-	float GetTargetSpeed() const { return LaneState == EMyLaneState::Returning ? RecallSpeed : TargetSpeed; }
+	float GetTargetSpeed() const { return (LaneState == EMyLaneState::Returning || LaneState == EMyLaneState::FuelReturn) ? RecallSpeed : TargetSpeed; }
 
 	EMyLaneClamp GetClamp() const { return Clamp; }
 
@@ -113,6 +131,10 @@ protected:
 	UPROPERTY(Replicated)
 	double RecallServerTime = 0.0;
 
+	/** The off-lane fuel for every machine (0..255, rounded up: 0 only when the server's tank is empty). */
+	UPROPERTY(Replicated)
+	uint8 OffLaneFuelQ = 255;
+
 private:
 
 	AAirshipPawn* GetShip() const;
@@ -135,7 +157,13 @@ private:
 	void HandlePilotExit(const TCHAR* Reason);
 
 	void EnterParked(const TCHAR* Reason);
-	void EnterReturning(const TCHAR* Reason);
+
+	/** The recall (Returning), or with bFuelReturn the fuel return of a piloted ship (FuelReturn): the same way home. */
+	void EnterReturning(const TCHAR* Reason, bool bFuelReturn = false);
+
+	/** Off-lane fuel: burns while OutOfLane (match in progress), refills in the lane, full without a lane. */
+	void UpdateOffLaneFuel(float Dt, EMyMatchPhase Phase);
+	void SetOffLaneFuel(float NewFuel);
 
 	/** Recall fallback (B2.11): a new ship at the team front through the game mode, the crew put on its deck. */
 	void ReplaceShip(const TCHAR* Reason);
@@ -149,8 +177,8 @@ private:
 	/** Cruising / Waiting / Assist: pace, target point, look-ahead, bypass; sets the flight's lane target. */
 	void UpdateFollow(const UMyLaneSubsystem& Lanes, UAirshipFlightComponent& Flight, float Dt, double Now, EMyMatchPhase Phase);
 
-	/** Returning: the recall target (climbing over the field when it must cross it), fallbacks. */
-	void UpdateReturning(const UMyLaneSubsystem& Lanes, UAirshipFlightComponent& Flight, float Dt, double Now);
+	/** Returning / FuelReturn: the recall target (climbing over the field when it must cross it), fallbacks. bPilotAboard: the lane wins over the pilot. */
+	void UpdateReturning(const UMyLaneSubsystem& Lanes, UAirshipFlightComponent& Flight, float Dt, double Now, bool bPilotAboard = false);
 
 	/** Parked: lane capture (parked in the zone for LaneParkSettleTime) and the recall timer. */
 	void UpdateParked(double Now, EMyMatchPhase Phase, bool bDebugInput);
@@ -227,6 +255,9 @@ private:
 	float LastRecallSpeed = 0.f;
 	bool bRecallCrossing = false;
 	bool bRecallReplacing = false;
+
+	// ---- Off-lane fuel (server, 0..1) ----
+	float OffLaneFuel = 1.f;
 
 	// ---- Hull size (cm) ----
 	float HullHalfLength = 1450.f;

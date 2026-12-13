@@ -594,8 +594,11 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Airship|PointFly")
 	bool IsPFParked() const { return bPFParked; }
 
-	/** The pilot's machine: the lane flies the ship and the pilot only looks and fires (the replicated lane state is Assist). */
+	/** The pilot's machine: the lane flies the ship and the pilot only looks and fires (the replicated lane state is Assist or FuelReturn). */
 	bool IsLaneAssistLook() const;
+
+	/** Off-lane fuel ran out (lane state FuelReturn): the lane flies the ship back and the drive keys do nothing until it's back in its lane. */
+	bool IsLaneDriveLocked() const;
 
 	/** The cannons' yaw limit (deg either side of their rest direction): the pilot's broadside and the HUD's arc marks. */
 	float GetCannonYawLimitDeg() const { return CannonYawLimitDeg; }

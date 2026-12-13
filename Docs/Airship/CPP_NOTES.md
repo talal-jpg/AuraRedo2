@@ -1511,3 +1511,68 @@ X, and camera turns of 90 and 180 deg; the console logs each switch. (2) A ship 
 exit, hold, a lane) behaves as before at every pace. (3) `Aura.Airship.Scheme 0` then `check`: 0 differences
 (Classic exact); `Aura.Airship.PFPace 0` restores the old Point & Fly. (4) Listen and client: both see the same pace
 (the console switches every world in the process; a separate client process needs its own command or the setting).
+
+## 19. Off-lane fuel (2026-12-13)
+
+Talal: "ship fuel while not in lane (so that it restricts players from using the ship out of the lane for a certain
+amount), add fuel gauge to hud etc."; on running dry he picked "the lane flies it back".
+
+**The rule.** A team ship carries off-lane fuel (`UAirshipLaneComponent`, server; every machine reads the replicated
+byte `OffLaneFuelQ`, rounded up so 0 means really empty):
+
+* It burns only while a pilot flies the ship outside its lane zone (lane state `OutOfLane`) and the match is in
+  progress. Hovering counts: it is the time out of the lane that burns, not the throttle.
+* It refills while the ship is in its lane zone and the lane state is `Cruising`, `Waiting`, `Assist` or
+  `PilotedInLane` (piloted or not). A ship parked out of the lane, or on the recall, neither burns nor refills.
+* Empty outside the lane: the new lane state `FuelReturn`. The lane flies the ship home the recall's way
+  (`EnterReturning(.., bFuelReturn)`, `UpdateReturning(.., bPilotAboard)`: `SetLaneTarget(.., bAssist = true)`, so the
+  flight model drops the pilot's drive exactly as in `Assist`). The pilot keeps the camera, aim, fire and Galleon's gun
+  deck; drive keys do nothing and hand over no helm (`AAirshipPawn::IsLaneDriveLocked`, cleared before the drive
+  intent bit). Back in the zone: `Assist`, and a drive key takes the helm as always. Leaving again with a nearly empty
+  tank ends in another fuel return as soon as what refilled is gone.
+* The pilot gets off during a fuel return: an unpiloted recall (`Returning`), then `Cruising` in the lane.
+* The recall's fallbacks apply: too far, not back within `ShipRecallMaxTime`, or blocked -> a new ship at the team
+  front, no life lost, and the pilot goes along on its deck with the gunners and riders (`ReplaceShip`). Without a game
+  mode to replace it, the pilot gets the helm back with a full tank (no loop).
+* Off for: free ships, `NoLane`, phases other than in progress (countdown, ended), the harness's debug input (it burns
+  but never takes the helm), `bOffLaneFuel` false (the tank reads full).
+
+**Settings** (Project Settings > Game > Match > Off-lane fuel; `Aura.Match.Set <Name> <Value>` live):
+
+| Setting | Default | |
+|---|---|---|
+| `bOffLaneFuel` | true | the whole feature |
+| `OffLaneFuelSeconds` | 45 | a full tank outside the lane (s) |
+| `OffLaneFuelRefillSeconds` | 15 | empty to full in the lane (s): 1 s in the lane buys 3 s out |
+| `OffLaneFuelLowShare` | 0.25 | below this, out of the lane, the HUD warns |
+
+**HUD.** The ship panel (pilot and gunners) gets a FUEL row under the lane line (`FuelRowHeight` 22, `FuelColor`
+teal): the bar with an ink tick at the low share, and its value: `FULL`, `REFILL n%` in the lane, `n s LEFT` out of the
+lane (red and pulsing below the low share), `EMPTY` (red) on a fuel return. The lane line says `OUT OF FUEL - THE LANE
+FLIES YOU BACK, AIM + FIRE` (gunners: `OUT OF FUEL - RETURNING TO LANE`). Point & Fly's overlay puts a red tag over the
+crosshair: `LOW FUEL · n s · BACK TO THE LANE` (pulsing) and `OUT OF FUEL · THE LANE FLIES YOU BACK`. The match bar's
+ship line adds `(FUEL n%)` out of the lane and says `SHIP: OUT OF FUEL, RETURNING TO LANE`; the fuel return also sends
+the recall's "Your ship is returning to its lane" toast. Telemetry: `bOffLaneFuel`, `OffLaneFuel`, `OffLaneFuelLeftS`.
+`Aura.Lane.Status` prints the fuel; the lane log says when a tank runs dry and when the lane takes over.
+
+**Console.** `Aura.Lane.Fuel <0..1> [Team]` sets the fuel of the team ships (server): `0.2` shows the low warning out
+of the lane, `0` out of the lane starts the fuel return on the next frame.
+
+**Offline check** (`Docs/Airship/sims/offlane_fuel/offlane_fuel.py`, a port of the transitions, the fuel update and a
+1-D ship; `offlane_fuel.json`): all 13 checks pass. A full tank lasts 45.0 s out; the lane takes over and, back in the
+zone, the tank is full 15.3 s later; a half-used tank carries over; drive keys are ignored on the way home; the pilot
+leaving mid-return hands over to the recall; debug input, the countdown and the setting off never take the helm; an
+empty tank at the zone's edge is pulled back within 0.4 s of leaving; the HUD row's texts and the rounded-up byte.
+With a drive key held outward the whole time, each later trip out carries only what refilled while crossing the zone
+(about 2.5 s -> 17 %, 7.5 s out).
+
+**To check in PIE** (team match, listen server and a client):
+1. Fly out of the lane: the FUEL row counts `45 s LEFT` down; at 11 s it turns red and pulses and Point & Fly shows the
+   LOW FUEL tag. `Aura.Lane.Fuel 0.2` skips the wait.
+2. Run dry (`Aura.Lane.Fuel 0` while out): the lane state goes `FuelReturn`, the ship turns for its lane, W/A/S/D and
+   the mouse steering do nothing, the camera, aim and fire still work. Back in the lane: `LANE AUTO`, the row says
+   `REFILL n%`, a drive key takes the helm.
+3. Get off during the return (F): the ship carries on home unpiloted and cruises.
+4. As a gunner on the same ship: the FUEL row and `OUT OF FUEL - RETURNING TO LANE`.
+5. `Aura.Match.Set bOffLaneFuel false`: no row after the next HUD layout (re-board), no fuel return.
+6. The harness (`as_70` lane tests with debug input) runs as before; `MB_LANE` knows `FuelReturn`.

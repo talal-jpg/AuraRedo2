@@ -1164,6 +1164,11 @@ bool AAirshipPawn::IsLaneAssistLook() const
 	return Lane && TeamId != MyMatch::NoTeam && Lane->IsAssistActive();
 }
 
+bool AAirshipPawn::IsLaneDriveLocked() const
+{
+	return Lane && TeamId != MyMatch::NoTeam && Lane->IsDriveLocked();
+}
+
 
 // =============================================================================
 // Input
@@ -1451,6 +1456,27 @@ void AAirshipPawn::GatherLocalInput(float DeltaSeconds)
 		const bool bThrottleDrive = ControlScheme == EAirshipControlScheme::Galleon ? GalleonNotch != AirshipGalleon::Stop : FMath::Abs(Controls.GetThrottle()) > 0.05f;
 		bDriveIntent = bThrottleDrive || FMath::Abs(Controls.GetSteer()) > 0.05f || FMath::Abs(Controls.GetLift()) > 0.05f
 			|| FMath::Abs(Controls.GetStrafe()) > 0.05f || Controls.IsBoost() || Controls.IsBrake();
+	}
+
+	// Off-lane fuel ran out (FuelReturn): the lane flies the ship back to its lane. The drive keys do nothing (the server
+	// clears the pilot's drive too, as in Assist) and hand over no helm; aim, fire and Galleon's gun deck stay. Galleon
+	// rings STOP, so the engines don't pick the old order up again the moment the lane lets go.
+	if (IsLaneDriveLocked())
+	{
+		Controls.Throttle = 0;
+		Controls.Steer = 0;
+		Controls.Lift = 0;
+		Controls.Strafe = 0;
+		Controls.HeadingTarget = 0;
+		Controls.SetButton(Airship::Button_Boost, false);
+		Controls.SetButton(Airship::Button_Brake, false);
+		PilotHeadingLoop = FPointFlyLoopState();
+		bDriveIntent = false;
+
+		if (ControlScheme == EAirshipControlScheme::Galleon)
+		{
+			GalleonNotch = AirshipGalleon::Stop;
+		}
 	}
 
 	// A team ship's lane hands the helm to the pilot on it; free ships send PR A's input unchanged (no bit)
@@ -5329,6 +5355,15 @@ FAirshipFlightTelemetry AAirshipPawn::GetFlightTelemetry() const
 		if (!HasAuthority())
 		{
 			Telemetry.bLaneAssist = Lane->IsAssistActive();
+		}
+
+		// Off-lane fuel (team ships with the setting on)
+		Telemetry.bOffLaneFuel = TeamId != MyMatch::NoTeam && Lane->HasOffLaneFuel();
+		Telemetry.OffLaneFuel = Lane->GetOffLaneFuel();
+
+		if (const UMyMatchSettings* MatchSettings = UMyMatchSettings::Get())
+		{
+			Telemetry.OffLaneFuelLeftS = Telemetry.OffLaneFuel * FMath::Max(MatchSettings->OffLaneFuelSeconds, 0.f);
 		}
 	}
 

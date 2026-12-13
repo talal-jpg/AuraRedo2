@@ -1,0 +1,466 @@
+{
+ "settings": {
+  "OffLaneFuelSeconds": 45.0,
+  "OffLaneFuelRefillSeconds": 15.0,
+  "OffLaneFuelLowShare": 0.25,
+  "zone_enter_m": 20.0,
+  "zone_exit_m": 40.0,
+  "model_return_ms": 6.0
+ },
+ "checks": [
+  {
+   "check": "1a full tank lasts OffLaneFuelSeconds outside the lane",
+   "ok": true,
+   "detail": "burned for 45.02 s"
+  },
+  {
+   "check": "1b empty: the lane flies it back (FuelReturn), the pilot's outward drive is ignored",
+   "ok": true,
+   "detail": "FuelReturn at 55.07, Assist at 61.72"
+  },
+  {
+   "check": "1c back in the lane the tank refills in about OffLaneFuelRefillSeconds",
+   "ok": true,
+   "detail": "full again 15.3 s after the lane took it back"
+  },
+  {
+   "check": "1d drive key held: ignored on the way home; each later trip out carries only what refilled crossing the zone",
+   "ok": true,
+   "detail": "FuelReturn 55.07, home 118.45, 4 re-exits at fuel [0.17, 0.17, 0.169, 0.17] (zone crossing 2.5 s / refill 15 s = 0.17); out of the lane 37 % of the time after"
+  },
+  {
+   "check": "2 fuel carries over: what the lane refilled is what the next trip out gets",
+   "ok": true,
+   "detail": "back in lane 39.52 (fuel 0.345), out again 65.05 (fuel 1.000), empty 110.07"
+  },
+  {
+   "check": "2b the second trip lasts fuel x OffLaneFuelSeconds",
+   "ok": true,
+   "detail": "lasted 45.02 s for fuel 1.000 (= 45.00 s)"
+  },
+  {
+   "check": "3 pilot leaves during FuelReturn: Returning, then Cruising in the lane (refilling)",
+   "ok": true,
+   "detail": "FuelReturn 55.07, Returning 60.03, Cruising 65.05"
+  },
+  {
+   "check": "4 debug input: no FuelReturn (harness tests keep flying)",
+   "ok": true,
+   "detail": "end state OutOfLane, fuel 0.00"
+  },
+  {
+   "check": "5 countdown: no burn out of the lane",
+   "ok": true,
+   "detail": "fuel 1.000"
+  },
+  {
+   "check": "6 bOffLaneFuel off: no fuel return, the ship flies out as before",
+   "ok": true,
+   "detail": "end state OutOfLane, fuel 1.00"
+  },
+  {
+   "check": "7 empty tank: leaving the lane ends in FuelReturn within a second",
+   "ok": true,
+   "detail": "OutOfLane 0.15 (fuel 0.0090), FuelReturn 0.55"
+  },
+  {
+   "check": "8a replicated byte rounds up (0 only when empty)",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "check": "8b HUD row",
+   "ok": true,
+   "detail": "{\"in lane, full\": [\"FULL\", false], \"in lane, refilling\": [\"REFILL 40%\", false], \"out of lane, 60 %\": [\"27 s LEFT\", false], \"out of lane, 20 %\": [\"9 s LEFT\", true], \"fuel return\": [\"EMPTY\", true], \"parked out of lane, 30 %\": [\"30%\", false]}"
+  }
+ ],
+ "results": {
+  "1_fly_out_and_stay": {
+   "left_lane_at": [
+    10.05,
+    1.0,
+    "left the lane zone"
+   ],
+   "empty_at": [
+    55.07,
+    0.0,
+    "out of off-lane fuel"
+   ],
+   "back_in_lane_at": [
+    61.72,
+    0.0,
+    "back in its lane"
+   ],
+   "full_again_at": 77.0,
+   "log": [
+    [
+     0.02,
+     "NoLane",
+     "PilotedInLane",
+     "team ship, piloted",
+     1.0
+    ],
+    [
+     1.02,
+     "PilotedInLane",
+     "Assist",
+     "no drive input",
+     1.0
+    ],
+    [
+     5.03,
+     "Assist",
+     "PilotedInLane",
+     "drive input",
+     1.0
+    ],
+    [
+     10.05,
+     "PilotedInLane",
+     "OutOfLane",
+     "left the lane zone",
+     1.0
+    ],
+    [
+     55.07,
+     "OutOfLane",
+     "FuelReturn",
+     "out of off-lane fuel",
+     0.0
+    ],
+    [
+     61.72,
+     "FuelReturn",
+     "Assist",
+     "back in its lane",
+     0.0
+    ]
+   ]
+  },
+  "1d_drive_key_held": {
+   "log": [
+    [
+     0.02,
+     "NoLane",
+     "PilotedInLane",
+     "team ship, piloted",
+     1.0
+    ],
+    [
+     1.02,
+     "PilotedInLane",
+     "Assist",
+     "no drive input",
+     1.0
+    ],
+    [
+     5.03,
+     "Assist",
+     "PilotedInLane",
+     "drive input",
+     1.0
+    ],
+    [
+     10.05,
+     "PilotedInLane",
+     "OutOfLane",
+     "left the lane zone",
+     1.0
+    ],
+    [
+     55.07,
+     "OutOfLane",
+     "FuelReturn",
+     "out of off-lane fuel",
+     0.0
+    ],
+    [
+     118.45,
+     "FuelReturn",
+     "Assist",
+     "back in its lane",
+     0.0
+    ],
+    [
+     118.47,
+     "Assist",
+     "PilotedInLane",
+     "drive input",
+     0.001
+    ],
+    [
+     121.0,
+     "PilotedInLane",
+     "OutOfLane",
+     "left the lane zone",
+     0.17
+    ],
+    [
+     128.65,
+     "OutOfLane",
+     "FuelReturn",
+     "out of off-lane fuel",
+     0.0
+    ],
+    [
+     142.22,
+     "FuelReturn",
+     "Assist",
+     "back in its lane",
+     0.0
+    ],
+    [
+     142.23,
+     "Assist",
+     "PilotedInLane",
+     "drive input",
+     0.001
+    ],
+    [
+     144.77,
+     "PilotedInLane",
+     "OutOfLane",
+     "left the lane zone",
+     0.17
+    ],
+    [
+     152.42,
+     "OutOfLane",
+     "FuelReturn",
+     "out of off-lane fuel",
+     0.0
+    ],
+    [
+     165.97,
+     "FuelReturn",
+     "Assist",
+     "back in its lane",
+     0.0
+    ],
+    [
+     165.98,
+     "Assist",
+     "PilotedInLane",
+     "drive input",
+     0.001
+    ],
+    [
+     168.5,
+     "PilotedInLane",
+     "OutOfLane",
+     "left the lane zone",
+     0.169
+    ],
+    [
+     176.1,
+     "OutOfLane",
+     "FuelReturn",
+     "out of off-lane fuel",
+     0.0
+    ],
+    [
+     189.58,
+     "FuelReturn",
+     "Assist",
+     "back in its lane",
+     0.0
+    ],
+    [
+     189.6,
+     "Assist",
+     "PilotedInLane",
+     "drive input",
+     0.001
+    ],
+    [
+     192.13,
+     "PilotedInLane",
+     "OutOfLane",
+     "left the lane zone",
+     0.17
+    ],
+    [
+     199.78,
+     "OutOfLane",
+     "FuelReturn",
+     "out of off-lane fuel",
+     0.0
+    ]
+   ],
+   "out_of_lane_share_after_return": 0.375
+  },
+  "2_partial_use": {
+   "log": [
+    [
+     0.02,
+     "NoLane",
+     "PilotedInLane",
+     "team ship, piloted",
+     1.0
+    ],
+    [
+     1.02,
+     "PilotedInLane",
+     "Assist",
+     "no drive input",
+     1.0
+    ],
+    [
+     5.03,
+     "Assist",
+     "PilotedInLane",
+     "drive input",
+     1.0
+    ],
+    [
+     10.05,
+     "PilotedInLane",
+     "OutOfLane",
+     "left the lane zone",
+     1.0
+    ],
+    [
+     39.52,
+     "OutOfLane",
+     "PilotedInLane",
+     "entered the lane zone",
+     0.345
+    ],
+    [
+     43.03,
+     "PilotedInLane",
+     "Assist",
+     "no drive input",
+     0.58
+    ],
+    [
+     60.03,
+     "Assist",
+     "PilotedInLane",
+     "drive input",
+     1.0
+    ],
+    [
+     65.05,
+     "PilotedInLane",
+     "OutOfLane",
+     "left the lane zone",
+     1.0
+    ],
+    [
+     110.07,
+     "OutOfLane",
+     "FuelReturn",
+     "out of off-lane fuel",
+     0.0
+    ],
+    [
+     116.07,
+     "FuelReturn",
+     "Assist",
+     "back in its lane",
+     0.0
+    ]
+   ]
+  },
+  "3_pilot_leaves_on_the_way_home": {
+   "log": [
+    [
+     0.02,
+     "NoLane",
+     "PilotedInLane",
+     "team ship, piloted",
+     1.0
+    ],
+    [
+     1.02,
+     "PilotedInLane",
+     "Assist",
+     "no drive input",
+     1.0
+    ],
+    [
+     5.03,
+     "Assist",
+     "PilotedInLane",
+     "drive input",
+     1.0
+    ],
+    [
+     10.05,
+     "PilotedInLane",
+     "OutOfLane",
+     "left the lane zone",
+     1.0
+    ],
+    [
+     55.07,
+     "OutOfLane",
+     "FuelReturn",
+     "out of off-lane fuel",
+     0.0
+    ],
+    [
+     60.03,
+     "FuelReturn",
+     "Returning",
+     "pilot left",
+     0.0
+    ],
+    [
+     65.05,
+     "Returning",
+     "Cruising",
+     "back in its lane",
+     0.0
+    ]
+   ]
+  },
+  "4_debug_input": {
+   "log": [
+    [
+     0.02,
+     "NoLane",
+     "PilotedInLane",
+     "team ship, piloted",
+     1.0
+    ],
+    [
+     10.05,
+     "PilotedInLane",
+     "OutOfLane",
+     "left the lane zone",
+     1.0
+    ]
+   ],
+   "fuel_end": 0.0
+  },
+  "8_hud_rows": {
+   "in lane, full": [
+    "FULL",
+    false
+   ],
+   "in lane, refilling": [
+    "REFILL 40%",
+    false
+   ],
+   "out of lane, 60 %": [
+    "27 s LEFT",
+    false
+   ],
+   "out of lane, 20 %": [
+    "9 s LEFT",
+    true
+   ],
+   "fuel return": [
+    "EMPTY",
+    true
+   ],
+   "parked out of lane, 30 %": [
+    "30%",
+    false
+   ]
+  }
+ },
+ "pass": true
+}

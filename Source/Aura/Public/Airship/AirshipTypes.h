@@ -610,6 +610,18 @@ struct AURA_API FAirshipFlightTelemetry
 	/** Someone reels in toward the ship with the ship hook (server; the lane holds its speed, B7.4). */
 	UPROPERTY(BlueprintReadOnly, Category = "Airship")
 	bool bIncomingReel = false;
+
+	/** Off-lane fuel is on for this ship (a team ship with UMyMatchSettings::bOffLaneFuel): the HUD shows the gauge. */
+	UPROPERTY(BlueprintReadOnly, Category = "Airship")
+	bool bOffLaneFuel = false;
+
+	/** Off-lane fuel 0..1 (server: exact; clients: the replicated byte). It drains while the ship flies outside its lane. */
+	UPROPERTY(BlueprintReadOnly, Category = "Airship")
+	float OffLaneFuel = 1.f;
+
+	/** Seconds of off-lane flight the fuel left is worth (UMyMatchSettings::OffLaneFuelSeconds x OffLaneFuel). */
+	UPROPERTY(BlueprintReadOnly, Category = "Airship")
+	float OffLaneFuelLeftS = 0.f;
 };
 
 /**

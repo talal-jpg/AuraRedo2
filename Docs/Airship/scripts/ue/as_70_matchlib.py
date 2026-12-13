@@ -56,7 +56,7 @@ MB_REASON = ['None', 'Eliminated', 'Forfeit', 'TimeLimit', 'Host']
 MB_EVENTS = ['Countdown', 'Started', 'ShipDestroyed', 'ShipRespawned', 'TeamEliminated', 'ForfeitWarning', 'Forfeited',
              'PracticeToVersus', 'Ended', 'ShipUnderAttack', 'ShipReturning', 'TimeWarning',
              'LobbyCancelled', 'LobbyTeamChanged', 'LobbyRulesChanged', 'LobbyReturn']   # lobby events appended (SPEC_B_LOBBY 4.3)
-MB_LANE = ['NoLane', 'Cruising', 'Waiting', 'Assist', 'PilotedInLane', 'OutOfLane', 'Parked', 'Returning']
+MB_LANE = ['NoLane', 'Cruising', 'Waiting', 'Assist', 'PilotedInLane', 'OutOfLane', 'Parked', 'Returning', 'FuelReturn']
 MB_CLAMP = ['None', 'TeamPace', 'PathEnd', 'Blocked', 'NotStarted', 'Ended', 'Bypass', 'Reel']
 MB_UNPILOTED = ['None', 'Coast', 'Drift', 'Hold', 'Lane']        # EAirshipUnpilotedMode (AirshipTypes.h)
 MB_HULL_HALF_WIDTH = 1130.0       # cm, lanes_map / research_blender (B2.1)
