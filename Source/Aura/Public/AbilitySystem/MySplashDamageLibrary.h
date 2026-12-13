@@ -1,4 +1,5 @@
 // Splash (area) damage: every enemy around a point takes damage, GAS characters and Mech Sentinels alike.
+// Bounce (chain) damage: a hit jumps on to the closest enemy around it, then from there to the next.
 
 #pragma once
 
@@ -99,6 +100,94 @@ struct AURA_API FMySplashDamageResult
 	int32 Num() const { return Characters.Num() + Sentinels.Num(); }
 };
 
+/** Which players a bounce may jump to (never the instigator; in a match never a teammate unless the rules allow friendly fire). */
+UENUM(BlueprintType)
+enum class EMyBouncePlayers : uint8
+{
+	/** No player character, nor a ship a player flies. */
+	Never,
+	/** Only while a match runs, so the players of the other teams. Without a match (co-op against the swarm): none. */
+	InMatch,
+	/** Every other player, in co-op too. */
+	Always,
+};
+
+/** How a hit bounces on (chain damage): how often, how far, how much each jump deals, and to whom. */
+USTRUCT(BlueprintType)
+struct AURA_API FMyBounceDamageSettings
+{
+	GENERATED_BODY()
+
+	/** Jumps after the hit: the hit enemy, then up to this many more. 0 = no bounce. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Bounce", meta = (ClampMin = "0", UIMax = "10"))
+	int32 MaxBounces = 3;
+
+	/**
+	 * How far each jump reaches, from the enemy hit last to the next one: a character's collision or a sentinel's hit
+	 * capsule within this distance. The closest one in reach is taken.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Bounce", meta = (ClampMin = "0", ForceUnits = "cm"))
+	float Range = 800.f;
+
+	/**
+	 * Falloff: each jump deals this share of the one before it, so the first deals this share of the hit's damage and the
+	 * n-th this share to the power n (0.7: 70%, 49%, 34%). 1 = full damage on every jump. It scales the SetByCaller
+	 * MyTags::SetDamageByCaller, as the splash falloff does: for sentinels (ExecCalc_SentinelDamage) only the base, the
+	 * instigator's AttackDamage bonus stays whole.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Bounce", meta = (ClampMin = "0", ClampMax = "1"))
+	float DamageScalePerBounce = 0.7f;
+
+	/** A jump never passes through a wall (the server's wall trace: the crosshair trace's channel, pawns looked past). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Bounce")
+	bool bRequireLineOfSight = true;
+
+	/** GAS characters and pawns: anything whose ASC has UMyAttributeSet (enemies, the Burrower, airships). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Bounce")
+	bool bDamageCharacters = true;
+
+	/** Which players count as targets (see EMyBouncePlayers). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Bounce", meta = (EditCondition = "bDamageCharacters"))
+	EMyBouncePlayers Players = EMyBouncePlayers::InMatch;
+
+	/** Mech Sentinels (the swarm). Server only: their hit capsules only exist on the authority. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Bounce")
+	bool bDamageSentinels = true;
+
+	/** Effect for characters, given the damage as SetByCaller MyTags::SetDamageByCaller. Empty: UMySetByCallerDamageEffect. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Bounce", meta = (EditCondition = "bDamageCharacters"))
+	TSubclassOf<UGameplayEffect> CharacterDamageEffect;
+
+	/** Effect for sentinels (should run ExecCalc_SentinelDamage). Empty: the caller's own sentinel effect, else the GameMode rules' DefaultSentinelDamageEffect. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Bounce", meta = (EditCondition = "bDamageSentinels"))
+	TSubclassOf<UGameplayEffect> SentinelDamageEffect;
+};
+
+/** What a bounce hit, in the order it jumped. */
+USTRUCT(BlueprintType)
+struct AURA_API FMyBounceDamageResult
+{
+	GENERATED_BODY()
+
+	/** Where the chain went: the start (the hit), then the point on each enemy it jumped to. One entry: no jump. */
+	UPROPERTY(BlueprintReadOnly, Category = "Bounce")
+	TArray<FVector> Path;
+
+	/** Characters the damage effect was applied to, in jump order. */
+	UPROPERTY(BlueprintReadOnly, Category = "Bounce")
+	TArray<TObjectPtr<AActor>> Characters;
+
+	/** Sentinels the damage effect was applied to, in jump order. */
+	UPROPERTY(BlueprintReadOnly, Category = "Bounce")
+	TArray<FMechSentinelHit> Sentinels;
+
+	/** Health actually removed from the sentinels. */
+	UPROPERTY(BlueprintReadOnly, Category = "Bounce")
+	float SentinelDamageDealt = 0.f;
+
+	int32 NumBounces() const { return Characters.Num() + Sentinels.Num(); }
+};
+
 UCLASS()
 class AURA_API UMySplashDamageLibrary : public UBlueprintFunctionLibrary
 {
@@ -168,15 +257,36 @@ public:
 	/** Same for a sentinel. Returns the health removed. */
 	static float ApplyScaledSpecToSentinel(UMechSentinelSwarmSubsystem& Swarm, const FGameplayEffectSpec& Spec, const FMechSentinelHit& Hit, float Scale);
 
+	/**
+	 * Bounce (chain) damage from Start, the point where a hit landed: the closest enemy within Settings.Range of it takes
+	 * the damage x Settings.DamageScalePerBounce, then the closest enemy within Range of that one takes that x the scale
+	 * again, and so on, Settings.MaxBounces times at most or until nobody is in reach (in sight with
+	 * bRequireLineOfSight). Characters and sentinels compete by distance (characters to their collision, sentinels to
+	 * their capsule axis). Nobody is hit twice, nor anything in IgnoreActors (and what is attached to it) or
+	 * IgnoreSentinels: pass the enemy the hit itself damaged. Each spec carries the hit's damage as SetByCaller
+	 * MyTags::SetDamageByCaller; an invalid spec skips that kind of enemy. The specs' source is the instigator for
+	 * damage numbers and kill XP. Server, outside the Mass phases (a timer, as GA_GunShoot does).
+	 * @param Instigator Never hit, nor its ability system. Also the actor the wall traces of bRequireLineOfSight ignore;
+	 *                   null skips them.
+	 */
+	static FMyBounceDamageResult ApplyBounceDamageWithSpecs(UWorld& World, const AActor* Instigator, const FVector& Start, const FMyBounceDamageSettings& Settings,
+		const FGameplayEffectSpecHandle& CharacterSpec, const FGameplayEffectSpecHandle& SentinelSpec, TConstArrayView<const AActor*> IgnoreActors,
+		TConstArrayView<FMechSentinelHandle> IgnoreSentinels);
+
+	/** Players count as bounce targets in World now (EMyBouncePlayers). */
+	static bool ShouldBounceToPlayers(const UWorld& World, EMyBouncePlayers Players);
+
 private:
 	struct FCharacterCandidate
 	{
 		AActor* Actor = nullptr;
 		UAbilitySystemComponent* ASC = nullptr;
 		float Distance = 0.f;
+		/** The point of its nearest overlapping collision closest to the centre (the centre itself when inside it). */
+		FVector Point = FVector::ZeroVector;
 	};
 
-	/** The characters within Radius of Center, sorted closest first (Distance = from Center to their nearest overlapping collision). */
+	/** The characters within Radius of Center, sorted closest first (Distance = from Center to their nearest overlapping collision, at Point). */
 	static void GatherCharacters(const UWorld& World, const AActor* Instigator, const FVector& Center, float Radius, bool bIncludePlayers,
 		TConstArrayView<const AActor*> IgnoreActors, TArray<FCharacterCandidate>& OutCandidates);
 

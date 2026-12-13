@@ -1,4 +1,5 @@
 // Splash (area) damage: every enemy around a point takes damage, GAS characters and Mech Sentinels alike.
+// Bounce (chain) damage: a hit jumps on to the closest enemy around it, then from there to the next.
 
 #include "AbilitySystem/MySplashDamageLibrary.h"
 
@@ -35,6 +36,12 @@ namespace MySplashDamagePrivate
 		AActor* MutableActor = const_cast<AActor*>(Actor);
 		return MutableActor && MutableActor->Implements<UMyCombatInterface>() && IMyCombatInterface::Execute_IsDead(MutableActor);
 	}
+
+	/**
+	 * A bounce tries at most this many of the closest candidates of each kind that a wall hides before it gives up on that
+	 * kind for the jump: bounds the wall traces of one jump in a crowd behind a wall.
+	 */
+	constexpr int32 MaxBounceSightChecks = 6;
 
 	bool IsIgnored(const AActor* Actor, TConstArrayView<const AActor*> IgnoreActors)
 	{
@@ -179,23 +186,34 @@ void UMySplashDamageLibrary::GatherCharacters(const UWorld& World, const AActor*
 		// Distance to the overlapping collision itself (0 inside it), so a long body is hit where it passes the centre. For
 		// a skeletal mesh this is its nearest physics body, not only its root body.
 		float Distance = -1.f;
+		FVector Point = Center;
 		if (const UPrimitiveComponent* Component = Overlap.GetComponent())
 		{
-			FVector OnBody;
-			Distance = Component->GetDistanceToCollision(Center, OnBody);
+			Distance = Component->GetDistanceToCollision(Center, Point);
+			if (Distance <= 0.f)
+			{
+				// Inside it (0): the centre itself; no collision to measure (below 0): the actor's location below
+				Point = Center;
+			}
 		}
 		if (Distance < 0.f)
 		{
 			Distance = FMath::Min(float(FVector::Dist(Center, Actor->GetActorLocation())), Radius);
+			Point = Actor->GetActorLocation();
 		}
 
 		if (const int32* Existing = IndexByASC.Find(ASC))
 		{
-			OutCandidates[*Existing].Distance = FMath::Min(OutCandidates[*Existing].Distance, Distance);
+			FCharacterCandidate& Candidate = OutCandidates[*Existing];
+			if (Distance < Candidate.Distance)
+			{
+				Candidate.Distance = Distance;
+				Candidate.Point = Point;
+			}
 			continue;
 		}
 		IndexByASC.Add(ASC, OutCandidates.Num());
-		OutCandidates.Add({ Actor, ASC, Distance });
+		OutCandidates.Add({ Actor, ASC, Distance, Point });
 	}
 
 	OutCandidates.Sort([](const FCharacterCandidate& A, const FCharacterCandidate& B) { return A.Distance < B.Distance; });
@@ -389,5 +407,152 @@ FMySplashDamageResult UMySplashDamageLibrary::ApplySplashDamageWithSpecs(UWorld&
 
 	UE_LOG(LogMySplashDamage, Verbose, TEXT("Splash at %s (r %.0f): %d character(s), %d sentinel(s), %.1f sentinel damage."),
 		*Center.ToCompactString(), Settings.Radius, Result.Characters.Num(), Result.Sentinels.Num(), Result.SentinelDamageDealt);
+	return Result;
+}
+
+bool UMySplashDamageLibrary::ShouldBounceToPlayers(const UWorld& World, const EMyBouncePlayers Players)
+{
+	switch (Players)
+	{
+	case EMyBouncePlayers::Always:
+		return true;
+	case EMyBouncePlayers::InMatch:
+		return UMyTeamLibrary::IsMatchActive(&World);
+	default:
+		return false;
+	}
+}
+
+FMyBounceDamageResult UMySplashDamageLibrary::ApplyBounceDamageWithSpecs(UWorld& World, const AActor* Instigator, const FVector& Start, const FMyBounceDamageSettings& Settings,
+	const FGameplayEffectSpecHandle& CharacterSpec, const FGameplayEffectSpecHandle& SentinelSpec, TConstArrayView<const AActor*> IgnoreActors,
+	TConstArrayView<FMechSentinelHandle> IgnoreSentinels)
+{
+	using namespace MySplashDamagePrivate;
+
+	FMyBounceDamageResult Result;
+	Result.Path.Add(Start);
+	if (World.GetNetMode() == NM_Client || Settings.MaxBounces <= 0 || Settings.Range <= 0.f)
+	{
+		return Result;
+	}
+
+	const bool bCharacters = Settings.bDamageCharacters && CharacterSpec.IsValid();
+	UMechSentinelSwarmSubsystem* Swarm = UMechSentinelSwarmSubsystem::Get(&World);
+	const bool bSentinels = Settings.bDamageSentinels && SentinelSpec.IsValid() && Swarm && Swarm->HasAuthority();
+	if (!bCharacters && !bSentinels)
+	{
+		return Result;
+	}
+	const bool bPlayers = ShouldBounceToPlayers(World, Settings.Players);
+	const float ScalePerBounce = FMath::Clamp(Settings.DamageScalePerBounce, 0.f, 1.f);
+
+	// Who was hit already: never twice in one chain
+	TArray<const AActor*> HitActors;
+	HitActors.Append(IgnoreActors.GetData(), IgnoreActors.Num());
+	TSet<FMechSentinelHandle> HitSentinels;
+	for (const FMechSentinelHandle& Sentinel : IgnoreSentinels)
+	{
+		HitSentinels.Add(Sentinel);
+	}
+
+	// A jump's path must be in the open (walls only: pawns and sentinels have no say), from the enemy hit last to the next
+	const AActor* PreviousActor = nullptr;
+	const auto IsInSight = [&](const FVector& From, const FVector& To, const AActor* Target)
+	{
+		if (!Settings.bRequireLineOfSight || !Instigator)
+		{
+			return true;
+		}
+		const AActor* Ends[] = { PreviousActor, Target };
+		return UMechSentinelCombatLibrary::IsAimPathClear(*Instigator, From, To, MakeArrayView(Ends));
+	};
+
+	FVector Current = Start;
+	float Scale = 1.f;
+	TArray<FCharacterCandidate> Characters;
+	TArray<FMechSentinelHit> Sentinels;
+	for (int32 Bounce = 0; Bounce < Settings.MaxBounces; ++Bounce)
+	{
+		Scale *= ScalePerBounce;
+		if (Scale <= UE_KINDA_SMALL_NUMBER)
+		{
+			break;
+		}
+
+		// The closest character in reach and in sight
+		const FCharacterCandidate* NextCharacter = nullptr;
+		if (bCharacters)
+		{
+			GatherCharacters(World, Instigator, Current, Settings.Range, bPlayers, HitActors, Characters);
+			int32 Hidden = 0;
+			for (const FCharacterCandidate& Candidate : Characters)
+			{
+				if (IsDead(Candidate.Actor))
+				{
+					continue;
+				}
+				if (IsInSight(Current, Candidate.Point, Candidate.Actor))
+				{
+					NextCharacter = &Candidate;
+					break;
+				}
+				if (++Hidden >= MaxBounceSightChecks)
+				{
+					break;
+				}
+			}
+		}
+
+		// The closest living sentinel in reach and in sight
+		const FMechSentinelHit* NextSentinel = nullptr;
+		if (bSentinels)
+		{
+			GatherSentinels(*Swarm, Current, Settings.Range, FMechSentinelHandle(), Sentinels);
+			int32 Hidden = 0;
+			for (const FMechSentinelHit& Hit : Sentinels)
+			{
+				if (HitSentinels.Contains(Hit.Sentinel))
+				{
+					continue;
+				}
+				if (IsInSight(Current, Hit.ImpactPoint, nullptr))
+				{
+					NextSentinel = &Hit;
+					break;
+				}
+				if (++Hidden >= MaxBounceSightChecks)
+				{
+					break;
+				}
+			}
+		}
+
+		if (!NextCharacter && !NextSentinel)
+		{
+			break;
+		}
+		if (NextSentinel && (!NextCharacter || NextSentinel->Distance <= NextCharacter->Distance))
+		{
+			const FMechSentinelHit Hit = *NextSentinel;
+			Result.SentinelDamageDealt += ApplyScaledSpecToSentinel(*Swarm, *SentinelSpec.Data.Get(), Hit, Scale);
+			HitSentinels.Add(Hit.Sentinel);
+			Result.Sentinels.Add(Hit);
+			Current = Hit.ImpactPoint;
+			PreviousActor = nullptr;
+		}
+		else
+		{
+			const FCharacterCandidate Candidate = *NextCharacter;
+			ApplyScaledSpecToCharacter(*CharacterSpec.Data.Get(), *Candidate.ASC, Scale);
+			HitActors.Add(Candidate.Actor);
+			Result.Characters.Add(Candidate.Actor);
+			Current = Candidate.Point;
+			PreviousActor = Candidate.Actor;
+		}
+		Result.Path.Add(Current);
+	}
+
+	UE_LOG(LogMySplashDamage, Verbose, TEXT("Bounce from %s (up to %d x %.0f cm, x%.2f each): %d character(s), %d sentinel(s), %.1f sentinel damage."),
+		*Start.ToCompactString(), Settings.MaxBounces, Settings.Range, ScalePerBounce, Result.Characters.Num(), Result.Sentinels.Num(), Result.SentinelDamageDealt);
 	return Result;
 }

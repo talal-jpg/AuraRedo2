@@ -12,7 +12,9 @@
 #include "AbilitySystem/Data/MyGameplayTags.h"
 #include "Airship/AirshipCannonball.h"
 #include "Airship/AirshipPawn.h"
+#include "Airship/AirshipSubsystem.h"
 #include "Airship/AirshipTurret.h"
+#include "AbilitySystem/GameplayCues/MyBeamSplashCueRelay.h"
 #include "Character/MyCharBase.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
@@ -44,6 +46,19 @@ namespace MechSwarm::GunShootPrivate
 
 	/** How far MyFunc's impact point may be from the last crosshair hit for that line to count as this shot's (cm). */
 	constexpr double SameShotTolerance = 100.0;
+
+	/**
+	 * A bounce starts from the character the crosshair hit when that hit lies this close to the server's line of the shot
+	 * (cm), plus BounceMoveSlackSeconds of the hit point's movement: the crosshair sweep's radius and the gap between
+	 * where the client and the server see a character (as GA_Beam's hit check).
+	 */
+	constexpr double BounceHitSlack = 100.0;
+	constexpr double BounceMoveSlackSeconds = 0.25;
+}
+
+UGA_GunShoot::UGA_GunShoot()
+{
+	BounceGameplayCue = MyTags::GameplayCue_BeamSplash;
 }
 
 void UGA_GunShoot::OnServerMouseCursorData(const FGameplayAbilityTargetDataHandle& Data)
@@ -61,7 +76,8 @@ void UGA_GunShoot::OnServerMouseCursorData(const FGameplayAbilityTargetDataHandl
 		}
 	}
 
-	if (!bDamageSentinels)
+	const bool bBounce = Bounce.MaxBounces > 0;
+	if (!bDamageSentinels && !bBounce)
 	{
 		return;
 	}
@@ -74,16 +90,21 @@ void UGA_GunShoot::OnServerMouseCursorData(const FGameplayAbilityTargetDataHandl
 	const FHitResult* AimHit = Shot.IsValid() ? Shot->GetHitResult() : nullptr;
 	// AT_SendMouseCursorData replays target data that arrived before it listened, and every one of its tasks waiting
 	// when a shot arrives gets that shot: damage each shot once.
-	if (!AimHit || Shot == LastSentinelShot)
+	if (!AimHit || Shot == LastServerShot)
 	{
 		return;
 	}
-	LastSentinelShot = Shot;
+	LastServerShot = Shot;
 
 	AActor* Avatar = GetAvatarActorFromActorInfo();
 	UWorld* World = Avatar ? Avatar->GetWorld() : nullptr;
-	UMechSentinelSwarmSubsystem* Swarm = World ? UMechSentinelSwarmSubsystem::Get(Avatar) : nullptr;
-	if (!Swarm || !Swarm->HasAuthority())
+	if (!World || !Avatar->HasAuthority())
+	{
+		return;
+	}
+	UMechSentinelSwarmSubsystem* Swarm = UMechSentinelSwarmSubsystem::Get(Avatar);
+	const bool bSwarm = Swarm && Swarm->HasAuthority();
+	if (!bSwarm && !bBounce)
 	{
 		return;
 	}
@@ -94,58 +115,241 @@ void UGA_GunShoot::OnServerMouseCursorData(const FGameplayAbilityTargetDataHandl
 		return;
 	}
 
-	const TSubclassOf<UGameplayEffect> EffectClass = SentinelDamageEffect ? SentinelDamageEffect : Swarm->GetRules()->DefaultSentinelDamageEffect;
-	if (!EffectClass)
+	// The specs are made now, while the ability is active (its level, tags and source); they touch no Mass data.
+	const float Level = float(GetAbilityLevel());
+
+	// The shot's own sentinel hits along its line
+	FGameplayEffectSpecHandle LineSpec;
+	if (bDamageSentinels && bSwarm)
 	{
-		UE_LOG(LogGunShoot, Warning, TEXT("%s: no sentinel damage effect. Set SentinelDamageEffect, or DefaultSentinelDamageEffect in the GameMode's Sentinel Swarm Rules."), *GetName());
-		return;
+		const TSubclassOf<UGameplayEffect> EffectClass = SentinelDamageEffect ? SentinelDamageEffect : Swarm->GetRules()->DefaultSentinelDamageEffect;
+		if (!EffectClass)
+		{
+			UE_LOG(LogGunShoot, Warning, TEXT("%s: no sentinel damage effect. Set SentinelDamageEffect, or DefaultSentinelDamageEffect in the GameMode's Sentinel Swarm Rules."), *GetName());
+		}
+		else
+		{
+			LineSpec = MakeOutgoingGameplayEffectSpec(EffectClass, Level);
+			if (LineSpec.IsValid())
+			{
+				const float BaseDamage = GetSentinelBaseDamage(Level);
+				LineSpec.Data->SetSetByCallerMagnitude(MyTags::SetDamageByCaller, BaseDamage);
+				UE_LOG(LogGunShoot, Verbose, TEXT("%s: sentinel base damage %.1f (%s)."), *GetName(), BaseDamage,
+					bSentinelDamageFromDamageEffect && DamageEffectClass ? *GetNameSafe(DamageEffectClass) : TEXT("SentinelDamage"));
+			}
+		}
 	}
 
-	// The spec is made now, while the ability is active (its level, tags and source); it touches no Mass data.
-	const float Level = float(GetAbilityLevel());
-	const FGameplayEffectSpecHandle Spec = MakeOutgoingGameplayEffectSpec(EffectClass, Level);
-	if (!Spec.IsValid())
+	// The bounce on from the shot's last hit
+	FBounceShot BounceShot;
+	const bool bBounceShot = bBounce && MakeBounceShot(*AimHit, *Avatar, Start, End, Level, BounceShot);
+	if (!LineSpec.IsValid() && !bBounceShot)
 	{
 		return;
 	}
-	const float BaseDamage = GetSentinelBaseDamage(Level);
-	Spec.Data->SetSetByCallerMagnitude(MyTags::SetDamageByCaller, BaseDamage);
-	UE_LOG(LogGunShoot, Verbose, TEXT("%s: sentinel base damage %.1f (%s)."), *GetName(), BaseDamage,
-		bSentinelDamageFromDamageEffect && DamageEffectClass ? *GetNameSafe(DamageEffectClass) : TEXT("SentinelDamage"));
 
 	// Hitting sentinels reads and writes Mass entities, which must not happen while a Mass phase runs, and this can be
 	// called in the middle of one (the host's shot comes from input, in TG_PrePhysics). Timers run after TG_PostPhysics,
-	// when every phase of the frame but FrameEnd is done, so the hit lands later this same frame.
+	// when every phase of the frame but FrameEnd is done, so the hit lands later this same frame. MyFunc (the graph) has
+	// damaged the character the shot hit by then, so the bounce comes after the hit.
+	const TWeakObjectPtr<UWorld> WeakWorld(World);
+	const TWeakObjectPtr<AActor> WeakAvatar(Avatar);
 	const TWeakObjectPtr<UMechSentinelSwarmSubsystem> WeakSwarm(Swarm);
 	const float Radius = SentinelShotRadius;
 	const int32 MaxTargets = SentinelMaxTargets;
-	World->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateLambda([WeakSwarm, Spec, Start, End, Radius, MaxTargets]()
+	World->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateLambda([WeakWorld, WeakAvatar, WeakSwarm, LineSpec, Start, End, Radius, MaxTargets, bBounceShot, BounceShot]()
 	{
-		UMechSentinelSwarmSubsystem* SwarmNow = WeakSwarm.Get();
+		// The sentinels the shot hits itself: the closest MaxTargets along its line (ApplySpecToHits keeps only those)
 		TArray<FMechSentinelHit> Hits;
-		if (SwarmNow && SwarmNow->QueryCapsule(Start, End, Radius, Hits) > 0)
+		UMechSentinelSwarmSubsystem* SwarmNow = WeakSwarm.Get();
+		if (LineSpec.IsValid() && SwarmNow && SwarmNow->QueryCapsule(Start, End, Radius, Hits) > 0)
 		{
 			float TotalDamage = 0.f;
-			const int32 Applied = UMechSentinelCombatLibrary::ApplySpecToHits(*SwarmNow, *Spec.Data.Get(), Hits, MaxTargets, &TotalDamage);
+			const int32 Applied = UMechSentinelCombatLibrary::ApplySpecToHits(*SwarmNow, *LineSpec.Data.Get(), Hits, MaxTargets, &TotalDamage);
 			UE_LOG(LogGunShoot, Verbose, TEXT("Shot hit %d sentinel(s) for %.1f damage."), Applied, TotalDamage);
 		}
+		else
+		{
+			Hits.Reset();
+		}
+
+		UWorld* WorldNow = WeakWorld.Get();
+		AActor* AvatarNow = WeakAvatar.Get();
+		if (bBounceShot && WorldNow && AvatarNow)
+		{
+			PlayBounce(*WorldNow, *AvatarNow, BounceShot, Start, End, Hits);
+		}
 	}));
+}
+
+bool UGA_GunShoot::MakeBounceShot(const FHitResult& AimHit, const AActor& Avatar, const FVector& Start, const FVector& End, const float Level, FBounceShot& OutShot) const
+{
+	using namespace MechSwarm::GunShootPrivate;
+
+	UWorld* World = Avatar.GetWorld();
+	if (!World)
+	{
+		return false;
+	}
+	OutShot.Settings = Bounce;
+	OutShot.CueTag = BounceGameplayCue;
+	const bool bPlayers = UMySplashDamageLibrary::ShouldBounceToPlayers(*World, Bounce.Players);
+
+	// Damage specs, carrying the shot's damage as SetByCaller (the library scales a copy for each jump)
+	const auto MakeSpec = [this, Level](const TSubclassOf<UGameplayEffect> Effect, const float Amount)
+	{
+		FGameplayEffectSpecHandle Spec = Effect ? MakeOutgoingGameplayEffectSpec(Effect, Level) : FGameplayEffectSpecHandle();
+		if (Spec.IsValid())
+		{
+			Spec.Data->SetSetByCallerMagnitude(MyTags::SetDamageByCaller, Amount);
+		}
+		return Spec;
+	};
+	if (Bounce.bDamageCharacters)
+	{
+		float CharacterDamage = 0.f;
+		if (!bBounceDamageFromShot || !ReadDamageEffectAmount(1.f, CharacterDamage))
+		{
+			CharacterDamage = BounceDamage.GetValueAtLevel(Level);
+		}
+		const TSubclassOf<UGameplayEffect> Effect = Bounce.CharacterDamageEffect
+			? Bounce.CharacterDamageEffect : TSubclassOf<UGameplayEffect>(UMySetByCallerDamageEffect::StaticClass());
+		OutShot.CharacterSpec = MakeSpec(Effect, CharacterDamage);
+	}
+	UMechSentinelSwarmSubsystem* Swarm = UMechSentinelSwarmSubsystem::Get(World);
+	if (Bounce.bDamageSentinels && Swarm && Swarm->HasAuthority())
+	{
+		TSubclassOf<UGameplayEffect> Effect = Bounce.SentinelDamageEffect ? Bounce.SentinelDamageEffect : SentinelDamageEffect;
+		if (!Effect)
+		{
+			Effect = Swarm->GetRules()->DefaultSentinelDamageEffect;
+		}
+		const float SentinelBase = bBounceDamageFromShot ? GetSentinelBaseDamage(Level) : BounceDamage.GetValueAtLevel(Level);
+		OutShot.SentinelSpec = MakeSpec(Effect, SentinelBase);
+	}
+	if (!OutShot.CharacterSpec.IsValid() && !OutShot.SentinelSpec.IsValid())
+	{
+		return false;
+	}
+
+	// The ship the shooter rides, unless it's an enemy's deck it stands on: never bounced to, nor its turrets and gunners
+	// (MyFunc spares what rides attached to it the same way)
+	const ACharacter* Shooter = Cast<ACharacter>(&Avatar);
+	AAirshipPawn* OwnShip = UAirshipSubsystem::FindShipCarrying(Cast<APawn>(&Avatar));
+	if (OwnShip && (OwnShip == &Avatar || (Shooter && OwnShip->IsRiderForDamage(Shooter))))
+	{
+		OutShot.OwnShip = OwnShip;
+	}
+
+	// The character (or ship) the crosshair hit starts the bounce when it is an enemy the server's line of the shot
+	// reaches: the client names it and the point, so the point must lie on that line (stopped by the first wall the
+	// server finds) and in the open from the shot's start. MyFunc deals the hit itself, so it is never jumped to either
+	AActor* const AimActor = AimHit.GetActor();
+	const FVector HitPoint = AimHit.ImpactPoint;
+	AActor* HitCharacter = UMySplashDamageLibrary::FindDamageableActor(AimActor);
+	OutShot.HitCharacter = HitCharacter;
+	const AActor* SparedShip = OutShot.OwnShip.Get();
+	if (HitCharacter && UMySplashDamageLibrary::IsDamageableEnemy(HitCharacter, &Avatar, bPlayers)
+		&& !(SparedShip && (HitCharacter == SparedShip || HitCharacter->IsAttachedTo(SparedShip))))
+	{
+		const double Slack = BounceHitSlack + UMechSentinelCombatLibrary::GetMoveVelocityAt(*HitCharacter, HitPoint).Size() * BounceMoveSlackSeconds;
+		const TArray<const AActor*> HitActors = { AimActor, HitCharacter };
+		if (FMath::PointDistToSegment(HitPoint, Start, End) <= Slack && UMechSentinelCombatLibrary::IsAimPathClear(Avatar, Start, HitPoint, HitActors))
+		{
+			OutShot.HitPoint = HitPoint;
+			OutShot.bHitCharacter = true;
+		}
+	}
+
+	// No enemy hit: where the shot stopped on something (not at the end of its range in the air), if that may bounce too
+	if (!bBounceOnlyFromEnemyHit && FVector::Dist(Start, End) < SentinelShotRange - 1.0)
+	{
+		OutShot.StopPoint = End;
+	}
+	return true;
+}
+
+void UGA_GunShoot::PlayBounce(UWorld& World, AActor& Avatar, const FBounceShot& Shot, const FVector& Start, const FVector& End, TConstArrayView<FMechSentinelHit> LineHits)
+{
+	// The shot's last hit along its line: the character the crosshair hit (the line stops there), else the farthest
+	// sentinel it damaged. A hit that killed still bounces
+	const FVector Direction = (End - Start).GetSafeNormal();
+	const auto Along = [&Start, &Direction](const FVector& Point) { return FVector::DotProduct(Point - Start, Direction); };
+	TOptional<FVector> Origin;
+	TArray<FMechSentinelHandle> IgnoreSentinels;
+	IgnoreSentinels.Reserve(LineHits.Num());
+	for (const FMechSentinelHit& Hit : LineHits)
+	{
+		IgnoreSentinels.Add(Hit.Sentinel);
+		if (!Origin.IsSet() || Along(Hit.ImpactPoint) > Along(Origin.GetValue()))
+		{
+			Origin = Hit.ImpactPoint;
+		}
+	}
+	if (Shot.bHitCharacter && (!Origin.IsSet() || Along(Shot.HitPoint) >= Along(Origin.GetValue())))
+	{
+		Origin = Shot.HitPoint;
+	}
+	if (!Origin.IsSet())
+	{
+		Origin = Shot.StopPoint;
+	}
+	if (!Origin.IsSet())
+	{
+		return;
+	}
+
+	TArray<const AActor*> IgnoreActors;
+	if (const AActor* HitCharacter = Shot.HitCharacter.Get())
+	{
+		IgnoreActors.Add(HitCharacter);
+	}
+	if (const AActor* OwnShip = Shot.OwnShip.Get())
+	{
+		IgnoreActors.Add(OwnShip);
+	}
+
+	const FMyBounceDamageResult Result = UMySplashDamageLibrary::ApplyBounceDamageWithSpecs(World, &Avatar, Origin.GetValue(), Shot.Settings,
+		Shot.CharacterSpec, Shot.SentinelSpec, IgnoreActors, IgnoreSentinels);
+	if (Result.Path.Num() < 2)
+	{
+		return;
+	}
+
+	// The arcs, hop by hop, on every machine (sentinels only exist here)
+	if (Shot.CueTag.IsValid())
+	{
+		AMyBeamSplashCueRelay::PlaySplashCue(World, &Avatar, Shot.CueTag, Result.Path[0], /*Radius*/ 0.f,
+			TConstArrayView<FVector>(Result.Path).Slice(1, Result.Path.Num() - 1), /*bChain*/ true);
+	}
+	UE_LOG(LogGunShoot, Verbose, TEXT("%s: shot bounced %d time(s): %d character(s), %d sentinel(s) (%.1f sentinel damage)."), *GetNameSafe(&Avatar),
+		Result.NumBounces(), Result.Characters.Num(), Result.Sentinels.Num(), Result.SentinelDamageDealt);
 }
 
 float UGA_GunShoot::GetSentinelBaseDamage(const float Level) const
 {
 	const float Fallback = SentinelDamage.GetValueAtLevel(Level);
-	if (!bSentinelDamageFromDamageEffect || !DamageEffectClass)
+	if (!bSentinelDamageFromDamageEffect)
 	{
 		return Fallback;
 	}
+	float Damage = 0.f;
+	return ReadDamageEffectAmount(Level, Damage) ? Damage : Fallback;
+}
+
+bool UGA_GunShoot::ReadDamageEffectAmount(const float Level, float& OutDamage) const
+{
+	if (!DamageEffectClass)
+	{
+		return false;
+	}
 
 	// A spec like the one the character path applies (MyFunc sets SetDamageByCaller to 1), so source captures and
-	// SetByCaller magnitudes read the same. Needs the ability's actor info: outside an activation this is the fallback.
+	// SetByCaller magnitudes read the same. Needs the ability's actor info: outside an activation there is none.
 	const FGameplayEffectSpecHandle SpecHandle = MakeOutgoingGameplayEffectSpec(DamageEffectClass, Level);
 	if (!SpecHandle.IsValid() || !SpecHandle.Data->Def)
 	{
-		return Fallback;
+		return false;
 	}
 	SpecHandle.Data->SetSetByCallerMagnitude(MyTags::SetDamageByCaller, 1.f);
 
@@ -161,13 +365,18 @@ float UGA_GunShoot::GetSentinelBaseDamage(const float Level) const
 		if (!Modifier.ModifierMagnitude.AttemptCalculateMagnitude(*SpecHandle.Data.Get(), Magnitude, /*WarnIfSetByCallerFail*/ false))
 		{
 			// A magnitude that needs the target (or a custom calculation that failed): don't guess a partial value.
-			return Fallback;
+			return false;
 		}
 		Damage += Magnitude;
 		bFoundDamage = true;
 	}
-	// No IncomingDamage modifier (e.g. an execution calculation does the damage): SentinelDamage.
-	return bFoundDamage ? FMath::Max(0.f, Damage) : Fallback;
+	// No IncomingDamage modifier (e.g. an execution calculation does the damage): not readable.
+	if (!bFoundDamage)
+	{
+		return false;
+	}
+	OutDamage = FMath::Max(0.f, Damage);
+	return true;
 }
 
 bool UGA_GunShoot::GetSentinelShotSegment(const FHitResult& AimHit, const AActor& Avatar, FVector& OutStart, FVector& OutEnd) const

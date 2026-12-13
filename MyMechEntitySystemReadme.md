@@ -364,7 +364,8 @@ Arrows read "uses / depends on". Engine pieces are in `[brackets]`.
            ExecCalc_SentinelDamage captures the attacker's AttackDamage)
   Core/MechSentinelSwarmRules.cpp --> GAS/MechSentinelDefaultEffects (the default effect classes; .cpp only)
   Replication/MechSentinelReplicationProcessor --> [UMassReplicationProcessor] (subclass), Replication/MechSentinelReplicator
-  AbilitySystem/Abilities/GA_GunShoot --> Combat/MechSentinelCombatLibrary, Core/MechSentinelSwarmSubsystem (server hits)
+  AbilitySystem/Abilities/GA_GunShoot --> Combat/MechSentinelCombatLibrary, Core/MechSentinelSwarmSubsystem (server hits),
+                                         AbilitySystem/MySplashDamageLibrary (bounce)
   AbilitySystem/AbilityTasks/AT_SendMouseCursorData --> AbilitySystem/Abilities/MyGameplayAbility (the shot hook)
 ```
 
@@ -875,6 +876,28 @@ no engine collision), so the ability sweeps the shot against their capsules itse
 | `SentinelShotRadius` | 15 cm | thickness of the shot, added to the sentinel capsules (slack for latency) |
 | `SentinelShotRange` | 20000 cm | how far sentinels can be shot when no wall or character stops the shot |
 | `SentinelMaxTargets` | 1 | sentinels per shot: 1 = the closest, 0 = every one on the line (piercing) |
+
+**Bounce (chain damage).** After the shot's own hits, the same timer bounces it on: from the shot's last hit along its
+line (the character the crosshair hit, else the farthest sentinel the shot damaged; a kill bounces too) to the closest
+other enemy within `Bounce.Range`, then from that one to the next, up to `Bounce.MaxBounces` times. Each jump deals
+`Bounce.DamageScalePerBounce` of the one before it, nobody is hit twice by one shot, a jump never passes through a wall,
+and the ship the shooter rides (with its turrets and gunners) is never a target. In a sentinel wave one shot thins out a
+cluster. Server only (`UMySplashDamageLibrary::ApplyBounceDamageWithSpecs`); every machine sees one arc per jump
+through an `AMyBeamSplashCueRelay` in chain mode (`BounceGameplayCue`, GC_BeamSplash's arcs by default). Details and the
+play-test plan: `Docs/GunBounce/README.md`.
+
+| Class Defaults > Bounce | Default | Meaning |
+|---|---|---|
+| `Bounce.MaxBounces` | 3 | jumps after the hit; 0 turns the bounce off |
+| `Bounce.Range` | 800 cm | how far each jump reaches, from the enemy hit last to the next |
+| `Bounce.DamageScalePerBounce` | 0.7 | falloff: each jump deals this share of the one before (70%, 49%, 34% of the shot) |
+| `Bounce.bRequireLineOfSight` | on | a jump never passes through a wall |
+| `Bounce.bDamageCharacters` / `Bounce.Players` / `Bounce.bDamageSentinels` | on / InMatch / on | who a jump can reach; players only in a match (other teams) by default, so co-op partners are never hit |
+| `Bounce.CharacterDamageEffect` / `Bounce.SentinelDamageEffect` | empty | effects for the jumps; empty: the built-in SetByCaller damage / the gun's `SentinelDamageEffect` (or the rules' default) |
+| `bBounceOnlyFromEnemyHit` | on | off: a shot that stops on the ground or a wall jumps to the closest enemy there too |
+| `bBounceDamageFromShot` | on | the jumps start from the shot's own damage (sentinels: `GetSentinelBaseDamage`; characters: `DamageEffectClass`'s IncomingDamage at level 1); off: `BounceDamage` |
+| `BounceDamage` | 40 | base of the jumps when `bBounceDamageFromShot` is off (or can't read the character damage) |
+| `BounceGameplayCue` | GameplayCue.BeamSplash | the arcs; empty: none |
 
 ---
 

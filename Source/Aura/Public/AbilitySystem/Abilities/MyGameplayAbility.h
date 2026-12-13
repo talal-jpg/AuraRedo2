@@ -30,7 +30,7 @@ public:
 	/**
 	 * Server only: UAT_SendMouseCursorData hands its target data to the ability here just before broadcasting it to the
 	 * ability's graph, for the listen server host's own data as well as for remote clients'. The graph may end the
-	 * ability in that broadcast, so this runs first. Does nothing by default (UGA_GunShoot damages Mech Sentinels).
+	 * ability in that broadcast, so this runs first. Does nothing by default (UGA_GunShoot damages Mech Sentinels and bounces).
 	 */
 	virtual void OnServerMouseCursorData(const FGameplayAbilityTargetDataHandle& TargetData) {}
 };
