@@ -580,6 +580,20 @@ void AAirshipPawn::EndPlay(const EEndPlayReason::Type EndPlayReason)
 
 	RemoveLocalMappingContext();
 
+	// A killing hit on the pilot at the helm still waiting for its tick (the timers are cleared): it is on foot now (or
+	// gone), the death runs here
+	if (HasAuthority() && PendingPilotDeath.IsValid())
+	{
+		KillPilotOnFoot();
+	}
+
+	// The crew's meshes and capsules back as they were (crew hits)
+	for (const TPair<TWeakObjectPtr<ACharacter>, FCrewBodyState>& Pair : CrewBodies)
+	{
+		RestoreCrewBody(Pair.Value);
+	}
+	CrewBodies.Reset();
+
 	// Clients: characters this ship made non-colliding get their collision back (and a body lost meanwhile)
 	for (const TWeakObjectPtr<ACharacter>& Weak : PassengersWithCollisionOff)
 	{
@@ -688,6 +702,9 @@ void AAirshipPawn::Tick(float DeltaSeconds)
 	{
 		UpdatePassengerCollision();
 	}
+
+	// Every machine: the crew's bodies are what hits them (bCrewHitOnBodyOnly)
+	UpdateCrewBodies();
 
 	// Lost local control without a controller change notification: drop the ship's keys
 	if (!IsLocallyControlled() && MappingSubsystem.IsValid())
@@ -1989,9 +2006,16 @@ bool AAirshipPawn::BoardPilot(ACharacter* Pilot, APlayerController* PC)
 		Move->DisableMovement();
 	}
 
-	// No collision aboard: the capsule would push the hull's physics body (clients do the same in UpdatePassengerCollision)
+	// Crew hits (bCrewHitOnBodyOnly, Talal 2026-12-13): with the passenger path on, the pilot keeps its actor collision like
+	// the gunners, so traces, bullets and fireballs can find its body (UpdateCrewBodies); RefreshPassengers below makes
+	// its capsule QueryOnly, so it never pushes the hull. Otherwise no collision aboard: the capsule would push the hull's
+	// physics body (clients do the same in UpdatePassengerCollision)
 	bPilotHadCollision = Pilot->GetActorEnableCollision();
-	Pilot->SetActorEnableCollision(false);
+
+	if (!IsPilotCollisionKept())
+	{
+		Pilot->SetActorEnableCollision(false);
+	}
 
 	// On the root: attachment replication resolves the parent's root component
 	Pilot->AttachToComponent(HullCollision, FAttachmentTransformRules::SnapToTargetNotIncludingScale);
@@ -2005,8 +2029,9 @@ bool AAirshipPawn::BoardPilot(ACharacter* Pilot, APlayerController* PC)
 	PilotController = PC;
 	OnRep_PilotCharacter();
 
-	// Attached: a passenger. Its capsule goes query only once its collision is back on (exit), not now: with the actor's
-	// collision off that switch would destroy the capsule's body and make none (it would fall through the deck)
+	// Attached: a passenger. With its collision kept, its capsule goes query only now (a valid QueryOnly body). With the
+	// collision off, once it is back on (exit), not now: with the actor's collision off that switch would destroy the
+	// capsule's body and make none (it would fall through the deck)
 	RefreshPassengers();
 
 	PC->Possess(this);
@@ -2264,8 +2289,9 @@ void AAirshipPawn::OnRep_PilotCharacter()
 	}
 	ResetSchemePilotState(false);
 
-	// Clients: no collision while attached (the old pilot gets it back in UpdatePassengerCollision once detached)
-	if (!HasAuthority() && NewPilot && NewPilot->GetActorEnableCollision())
+	// Clients: no collision while attached (the old pilot gets it back in UpdatePassengerCollision once detached), unless
+	// the pilot keeps it (crew hits, like the gunners)
+	if (!HasAuthority() && NewPilot && NewPilot->GetActorEnableCollision() && !IsPilotCollisionKept())
 	{
 		NewPilot->SetActorEnableCollision(false);
 		PassengersWithCollisionOff.AddUnique(NewPilot);
@@ -2280,8 +2306,11 @@ void AAirshipPawn::OnRep_PilotCharacter()
 void AAirshipPawn::UpdatePassengerCollision()
 {
 	// Attachment and PilotCharacter replicate separately: catch an attached character either way. Gunners keep their
-	// actor collision (a QueryOnly capsule through the passenger path): the other machines' traces must hit them.
-	if (HullCollision)
+	// actor collision (a QueryOnly capsule through the passenger path): the other machines' traces must hit them. So does
+	// the pilot when IsPilotCollisionKept (crew hits): then nothing attached is switched off here.
+	const bool bKeepAttached = IsPilotCollisionKept();
+
+	if (HullCollision && !bKeepAttached)
 	{
 		for (const TObjectPtr<USceneComponent>& Child : HullCollision->GetAttachChildren())
 		{
@@ -2307,8 +2336,9 @@ void AAirshipPawn::UpdatePassengerCollision()
 			continue;
 		}
 
-		// Detached, or attached as a gunner (its StationGunners entry came after the attachment)
-		if ((Passenger != PilotCharacter && !Passenger->IsAttachedTo(this)) || FindStationOf(Passenger) != INDEX_NONE)
+		// Detached, or attached as a gunner (its StationGunners entry came after the attachment), or every attached one
+		// keeps its collision now (crew hits)
+		if (bKeepAttached || (Passenger != PilotCharacter && !Passenger->IsAttachedTo(this)) || FindStationOf(Passenger) != INDEX_NONE)
 		{
 			Passenger->SetActorEnableCollision(true);
 			UAirshipSubsystem::RepairPhysicsState(Passenger);
@@ -3224,6 +3254,209 @@ bool AAirshipPawn::RedirectBulletAimToTurret(const AActor* Target, const FVector
 
 	InOutAimPoint = Boxes[FMath::RandHelper(Boxes.Num())]->GetComponentLocation();
 	return true;
+}
+
+
+// =============================================================================
+// Crew hits (UAirshipSettings::bCrewHitOnBodyOnly, Talal 2026-12-13): the pilot and the gunners are hurt only by hits on
+// their own skeletal mesh's physics asset bodies; a hit on the ship damages only the ship (CrewDamageShare 0)
+// =============================================================================
+
+bool AAirshipPawn::IsPilotCollisionKept() const
+{
+	return bPassengersQueryOnly && UAirshipSettings::Get()->bCrewHitOnBodyOnly;
+}
+
+AAirshipPawn* AAirshipPawn::GetCrewShip(const AActor* Actor)
+{
+	const ACharacter* Character = Cast<ACharacter>(Actor);
+	AAirshipPawn* Ship = Character ? Cast<AAirshipPawn>(Character->GetAttachParentActor()) : nullptr;
+
+	if (!Ship)
+	{
+		return nullptr;
+	}
+
+	return (Ship->PilotCharacter.Get() == Character || Ship->FindStationOf(Character) != INDEX_NONE) ? Ship : nullptr;
+}
+
+bool AAirshipPawn::PassesCrewBodyFilter(const AActor* Actor, const UPrimitiveComponent* Component)
+{
+	if (!UAirshipSettings::Get()->bCrewHitOnBodyOnly || !GetCrewShip(Actor))
+	{
+		return true;
+	}
+
+	// Aboard: the skeletal mesh (its physics asset bodies) only, not the capsule or anything the character carries
+	const ACharacter* Character = CastChecked<ACharacter>(Actor);
+	return Component != nullptr && Component == Character->GetMesh();
+}
+
+EMechSentinelPawnHit AAirshipPawn::FilterBulletPawnHit(const FHitResult& Hit, const FVector& From, const FVector& To, float Radius, FVector& OutImpact)
+{
+	const ACharacter* Character = Cast<ACharacter>(Hit.GetActor());
+
+	if (!Character || !UAirshipSettings::Get()->bCrewHitOnBodyOnly || !GetCrewShip(Character))
+	{
+		return EMechSentinelPawnHit::Default;
+	}
+
+	USkeletalMeshComponent* Mesh = Character->GetMesh();
+
+	// The sweep (Pawn objects) found the mesh itself
+	if (Mesh && Hit.GetComponent() == Mesh)
+	{
+		OutImpact = Hit.ImpactPoint;
+		return EMechSentinelPawnHit::Hit;
+	}
+
+	// The capsule: a hit only if the same stretch meets the mesh's physics asset bodies. A component sweep, whatever the
+	// mesh's object type (the mech's is WorldDynamic, so the Pawn sweep never finds it)
+	FHitResult BodyHit;
+
+	if (Mesh && Mesh->IsCollisionEnabled() && Mesh->SweepComponent(BodyHit, From, To, FQuat::Identity, FCollisionShape::MakeSphere(FMath::Max(Radius, 1.f))))
+	{
+		OutImpact = BodyHit.ImpactPoint;
+		return EMechSentinelPawnHit::Hit;
+	}
+
+	return EMechSentinelPawnHit::Miss;
+}
+
+bool AAirshipPawn::DeferPilotDeath(AActor* Character)
+{
+	AAirshipPawn* Ship = GetCrewShip(Character);
+
+	// The pilot at the helm only: gunners stay possessed, their death at the gun runs as it is (OnStationGunnerDied)
+	if (!Ship || !Ship->HasAuthority() || Ship->PilotCharacter.Get() != Character || Ship->IsActorBeingDestroyed())
+	{
+		return false;
+	}
+
+	if (Ship->PendingPilotDeath.Get() != Character)
+	{
+		Ship->PendingPilotDeath = CastChecked<ACharacter>(Character);
+		Ship->GetWorldTimerManager().SetTimerForNextTick(Ship, &ThisClass::KillPilotOnFoot);
+		UE_LOG(LogAirshipPawn, Log, TEXT("%s: %s took a killing hit at the helm: ejected, then the death on foot"), *Ship->GetName(), *Character->GetName());
+	}
+
+	return true;
+}
+
+void AAirshipPawn::KillPilotOnFoot()
+{
+	ACharacter* Pilot = PendingPilotDeath.Get();
+	PendingPilotDeath.Reset();
+
+	if (!HasAuthority() || !IsValid(Pilot) || Pilot->IsActorBeingDestroyed())
+	{
+		return;
+	}
+
+	// Still at the helm: thrown clear, its controller back on the character (UnboardPilot keeps the Health it has: 0)
+	if (PilotCharacter.Get() == Pilot)
+	{
+		UnboardPilot(/*bEject=*/true);
+	}
+
+	// Healed since, or already dead: nothing more
+	const UAbilitySystemComponent* PilotASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Pilot);
+	const bool bHasHealth = PilotASC && PilotASC->HasAttributeSetForAttribute(UMyAttributeSet::GetHealthAttribute());
+
+	if (bHasHealth && PilotASC->GetNumericAttribute(UMyAttributeSet::GetHealthAttribute()) > 0.f)
+	{
+		return;
+	}
+
+	IMyCombatInterface* Combat = Cast<IMyCombatInterface>(Pilot);
+
+	if (Combat && !IMyCombatInterface::Execute_IsDead(Pilot))
+	{
+		UE_LOG(LogAirshipPawn, Log, TEXT("%s: %s dies on foot (killed at the helm)"), *GetName(), *Pilot->GetName());
+		Combat->Die();
+	}
+}
+
+void AAirshipPawn::UpdateCrewBodies()
+{
+	// This frame's crew: the pilot at the helm and the gunners at their guns (none on a dead ship, or with the setting off)
+	TArray<ACharacter*, TInlineAllocator<1 + Airship::NumStations>> Crew;
+
+	if (UAirshipSettings::Get()->bCrewHitOnBodyOnly && !bIsDead)
+	{
+		if (IsValid(PilotCharacter) && PilotCharacter->IsAttachedTo(this))
+		{
+			Crew.Add(PilotCharacter);
+		}
+
+		for (int32 Station = 0; Station < Airship::NumStations; ++Station)
+		{
+			ACharacter* Gunner = GetStationGunner(Station);
+
+			if (IsValid(Gunner) && Gunner->IsAttachedTo(this))
+			{
+				Crew.AddUnique(Gunner);
+			}
+		}
+	}
+
+	// Gone (left, ejected, dead and dropped, destroyed): back as they were
+	for (auto It = CrewBodies.CreateIterator(); It; ++It)
+	{
+		ACharacter* Character = It.Key().Get();
+
+		if (!Character || !Crew.Contains(Character))
+		{
+			RestoreCrewBody(It.Value());
+			It.RemoveCurrent();
+		}
+	}
+
+	// New: the mesh blocks Visibility (gun, turret and sentinel traces find the body) and generates overlaps (fireballs,
+	// cannonballs); neither the mesh nor the capsule pulls the ship's camera boom in. Responses and the overlap flag
+	// only: the collision on / off state (the passenger path's) and the movement sweeps are left alone.
+	for (ACharacter* Character : Crew)
+	{
+		if (CrewBodies.Contains(Character))
+		{
+			continue;
+		}
+
+		FCrewBodyState& State = CrewBodies.Add(Character);
+
+		if (USkeletalMeshComponent* Mesh = Character->GetMesh())
+		{
+			State.Mesh = Mesh;
+			State.MeshCamera = Mesh->GetCollisionResponseToChannel(ECC_Camera);
+			State.MeshVisibility = Mesh->GetCollisionResponseToChannel(ECC_Visibility);
+			State.bMeshOverlapEvents = Mesh->GetGenerateOverlapEvents();
+			Mesh->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+			Mesh->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+			Mesh->SetGenerateOverlapEvents(true);
+		}
+
+		if (UCapsuleComponent* Capsule = Character->GetCapsuleComponent())
+		{
+			State.Capsule = Capsule;
+			State.CapsuleCamera = Capsule->GetCollisionResponseToChannel(ECC_Camera);
+			Capsule->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+		}
+	}
+}
+
+void AAirshipPawn::RestoreCrewBody(const FCrewBodyState& State) const
+{
+	if (UPrimitiveComponent* Mesh = State.Mesh.Get())
+	{
+		Mesh->SetCollisionResponseToChannel(ECC_Camera, State.MeshCamera);
+		Mesh->SetCollisionResponseToChannel(ECC_Visibility, State.MeshVisibility);
+		Mesh->SetGenerateOverlapEvents(State.bMeshOverlapEvents);
+	}
+
+	if (UPrimitiveComponent* Capsule = State.Capsule.Get())
+	{
+		Capsule->SetCollisionResponseToChannel(ECC_Camera, State.CapsuleCamera);
+	}
 }
 
 void AAirshipPawn::SpawnTurrets()

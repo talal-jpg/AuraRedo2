@@ -976,9 +976,16 @@ class MpRun(object):
         cli = {'possessed': same(self.cpc.get_controlled_pawn(), self.ship_c), 'has_pilot': bool(self.ship_c.has_pilot()),
                'role': en(self.ship_c.get_local_role()), 'char_att': self.cchar_c.get_attach_parent_actor().get_name() if self.cchar_c.get_attach_parent_actor() else None,
                'char_actor_coll': bool(self.cchar_c.get_actor_enable_collision())}
+        # Crew hits (UAirshipSettings.bCrewHitOnBodyOnly, 2026-12-13): the pilot keeps its collision at the helm like the
+        # gunners (its capsule QueryOnly); before that (or with it off) it is off while it flies
+        try:
+            keep_coll = bool(unreal.get_default_object(unreal.load_class(None, '/Script/Aura.AirshipSettings')).get_editor_property('bCrewHitOnBodyOnly'))
+        except Exception:  # noqa: BLE001
+            keep_coll = False
+        cli['want_actor_coll'] = keep_coll
         ok = (srv['pilot_is_client'] and srv['ctrl_is_remote_pc'] and srv['char_att'] == self.ship_s.get_name() and cli['possessed']
               and cli['has_pilot'] and cli['role'] == 'ROLE_AUTONOMOUS_PROXY' and cli['char_att'] == self.ship_c.get_name()
-              and not cli['char_actor_coll'] and not self.D.get('fb'))
+              and cli['char_actor_coll'] == keep_coll and not self.D.get('fb'))
         self.check('a1_client_board', 'PASS' if ok else 'FAIL', 'client F (IA_AirshipBoard -> UAirshipPilotComponent::ServerRequestBoard)%s: '
                    'server: %s, boarded %.2f s after F; client: %s, possessed %.2f s after F'
                    % (' (FALLBACK RequestBoard used)' if self.D.get('fb') else '', srv, (self.D.get('srv_t') or -1) - 0.2, cli,

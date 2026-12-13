@@ -36,6 +36,8 @@ class USkeletalMeshComponent;
 class USpringArmComponent;
 class UStaticMeshComponent;
 class UUserWidget;
+class UPrimitiveComponent;
+enum class EMechSentinelPawnHit : uint8;
 struct FGameplayEffectSpecHandle;
 struct FInputActionValue;
 
@@ -413,6 +415,33 @@ public:
 	 * HitBox (picked at random) instead of the ship's root. False (aim unchanged) for anything else.
 	 */
 	static bool RedirectBulletAimToTurret(const AActor* Target, const FVector& From, FVector& InOutAimPoint);
+
+	// ---- Crew hits (UAirshipSettings::bCrewHitOnBodyOnly, Talal 2026-12-13): the pilot at the helm and the gunners at
+	// ---- their guns are hurt only by hits on their own skeletal mesh's physics asset bodies, never through the ship
+
+	/** Every machine: the ship whose pilot (at the helm) or gunner (at a gun) Actor is, else null. */
+	static AAirshipPawn* GetCrewShip(const AActor* Actor);
+
+	/**
+	 * Every machine: a hit or overlap of Component on Actor may damage it. False only for a crew member aboard
+	 * (GetCrewShip, bCrewHitOnBodyOnly) when Component isn't its skeletal mesh (its capsule, a weapon...). Called by
+	 * AMyProjectile, AAirshipCannonball and UMySplashDamageLibrary.
+	 */
+	static bool PassesCrewBodyFilter(const AActor* Actor, const UPrimitiveComponent* Component);
+
+	/**
+	 * Bound to UMechSentinelSwarmSubsystem::BulletPawnHit by UAirshipSubsystem: a bullet whose sweep found a crew
+	 * member's capsule hits it only if it meets its mesh's physics bodies on the same stretch (OutImpact: there); the
+	 * pilot at the helm counts although the ship has its controller. Default for every other pawn.
+	 */
+	static EMechSentinelPawnHit FilterBulletPawnHit(const FHitResult& Hit, const FVector& From, const FVector& To, float Radius, FVector& OutImpact);
+
+	/**
+	 * Server, from UMyAttributeSet on a killing hit: Character is the pilot at a ship's helm (not possessed: its controller
+	 * drives the ship, so its death would find none to respawn). The ship ejects it next tick and it dies on foot then
+	 * (KillPilotOnFoot); true = queued, the caller doesn't call Die. False for anyone else (or with bCrewHitOnBodyOnly off).
+	 */
+	static bool DeferPilotDeath(AActor* Character);
 
 	/**
 	 * The pilot's machine: Fire drives the unmanned turrets now (the camera within DriverTurretArcDeg of the bow and at
@@ -1682,6 +1711,34 @@ private:
 
 	/** NotifyIncomingReel: each reeler and the server time its entry expires. */
 	TMap<TWeakObjectPtr<const AActor>, double> IncomingReels;
+
+	// Crew hits (bCrewHitOnBodyOnly): what UpdateCrewBodies changed on each crew member's mesh and capsule, to restore
+	struct FCrewBodyState
+	{
+		TWeakObjectPtr<UPrimitiveComponent> Mesh;
+		TWeakObjectPtr<UPrimitiveComponent> Capsule;
+		ECollisionResponse MeshCamera = ECR_Block;
+		ECollisionResponse MeshVisibility = ECR_Block;
+		ECollisionResponse CapsuleCamera = ECR_Block;
+		bool bMeshOverlapEvents = false;
+	};
+
+	TMap<TWeakObjectPtr<ACharacter>, FCrewBodyState> CrewBodies;
+
+	/**
+	 * Every machine, every tick: the pilot's and the gunners' meshes block Visibility (guns, turrets and sentinel traces
+	 * find the body) and generate overlaps (fireballs, cannonballs), and neither their mesh nor their capsule pulls the
+	 * ship's camera in; restored when they leave (or the setting goes off).
+	 */
+	void UpdateCrewBodies();
+	void RestoreCrewBody(const FCrewBodyState& State) const;
+
+	/** The pilot keeps its actor collision at the helm (like the gunners): bPassengersQueryOnly and bCrewHitOnBodyOnly. */
+	bool IsPilotCollisionKept() const;
+
+	/** Server, the tick after DeferPilotDeath: eject the pilot (thrown clear), then the death on foot. */
+	void KillPilotOnFoot();
+	TWeakObjectPtr<ACharacter> PendingPilotDeath;
 
 	float PendingCrewDamage = 0.f;
 	float PendingCrewLoss = 0.f;

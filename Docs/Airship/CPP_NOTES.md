@@ -1515,7 +1515,7 @@ exit, hold, a lane) behaves as before at every pace. (3) `Aura.Airship.Scheme 0`
 ## 19. Off-lane fuel (2026-12-13)
 
 Talal: "ship fuel while not in lane (so that it restricts players from using the ship out of the lane for a certain
-amount), add fuel gauge to hud etc."; on running dry he picked "the lane flies it back".
+amount), add fuel gauge to hud etc."; on running dry, Talal picked "the lane flies it back".
 
 **The rule.** A team ship carries off-lane fuel (`UAirshipLaneComponent`, server; every machine reads the replicated
 byte `OffLaneFuelQ`, rounded up so 0 means really empty):
@@ -1576,3 +1576,74 @@ With a drive key held outward the whole time, each later trip out carries only w
 4. As a gunner on the same ship: the FUEL row and `OUT OF FUEL - RETURNING TO LANE`.
 5. `Aura.Match.Set bOffLaneFuel false`: no row after the next HUD layout (re-board), no fuel return.
 6. The harness (`as_70` lane tests with debug input) runs as before; `MB_LANE` knows `FuelReturn`.
+
+## 20. Crew hurt only by hits on their bodies (2026-12-13)
+
+Talal: "right now, the player mounting the gun or cannon or the player driving takes a part of damage when the ship gets
+hit, I want the damage to happen only when the player skel mesh PA is the one to hit while driving or while mounting
+gun". So a hit on the ship damages only the ship, and the pilot at the helm and the gunners at their guns lose Health
+only when a shot, ball or blast reaches their own skeletal mesh (its physics asset bodies).
+
+**Settings** (Project Settings > Game > Airship > Crew; `Aura.Airship.Set Settings.<Name> <Value>` live):
+
+| Setting | Default | |
+|---|---|---|
+| `CrewDamageShare` | **0** (was 0.25) | round 2's share of each ship loss dealt to the crew (D4). 0 = off. The code path stays |
+| `bCrewHitOnBodyOnly` | true | the rules below. Off: as before (capsule and mesh alike; the pilot at the helm can't be hit) |
+
+**The pilot keeps collision at the helm.** Before, `BoardPilot` turned the pilot's actor collision off (clients too,
+`OnRep_PilotCharacter` / `UpdatePassengerCollision`), so nothing could hit the pilot. With `bCrewHitOnBodyOnly` (and the
+passenger path, `bPassengersQueryOnly`) the pilot now keeps it, like the gunners: `RefreshPassengers` makes the
+capsule and mesh QueryOnly (no push on the hull's physics), so traces and overlaps find them. `IsPilotCollisionKept()`
+decides in all three places.
+
+**The crew's bodies** (`AAirshipPawn::UpdateCrewBodies`, every machine, every tick). For the pilot attached at the helm
+and each gunner attached at a gun (not on a dead ship): the mesh blocks `Visibility` (gun, turret and sentinel traces
+find the body, which the mech's capsule ignores anyway), generates overlap events (fireballs, cannonballs), and both mesh
+and capsule ignore `Camera` (the ship's camera boom isn't pulled in by the pilot). Only responses and the overlap flag
+change, so the collision state, the CMC and the physics bodies are untouched. Everything goes back when the character
+leaves the crew (exit, eject, unman, ship destroyed: `EndPlay`).
+
+**What counts as a hit on the body** (`AAirshipPawn::PassesCrewBodyFilter(Actor, Component)`: for crew aboard only
+`Component == GetMesh()`; everyone else passes):
+
+* Fireball (`AMyProjectile` overlap): a capsule overlap is ignored, the fireball flies on until it overlaps the mesh.
+* Ship cannonball (`AAirshipCannonball`): an overlap with the capsule is ignored; stopped by the capsule (`OnProjectileStop`)
+  it still bursts there, but without the direct hit; the splash counts the crew only through the mesh's overlap entry.
+* Splash library (`UMySplashDamageLibrary::GatherCharacters`): same, the mesh entry only.
+* Sentinel bullets (`UMechSentinelSwarmSubsystem`): a new delegate `BulletPawnHit`, bound by `UAirshipSubsystem` to
+  `AAirshipPawn::FilterBulletPawnHit`. The bullet's Pawn sweep finds the crew member's capsule; it is a hit only if the
+  same stretch meets the mesh's physics bodies (`SweepComponent` on the mesh, the bullet's radius) and the impact is put
+  there; otherwise the bullet flies past. The pilot at the helm counts although the ship has the controller (the old rule
+  was "player-controlled pawns only").
+* Hitscan guns (`GA_GunShoot`) and turret traces: `Visibility` traces already stop at the mesh, not the capsule.
+
+**Killed at the helm.** The pilot at the helm isn't possessed (the ship has the controller), so a normal death would find
+no controller and no respawn would follow. `UMyAttributeSet` now asks `AAirshipPawn::DeferPilotDeath` before `Die()`:
+for the pilot at the helm (server) the ship ejects the pilot on the next tick (`UnboardPilot(bEject)`, controller back on
+the character, Health stays 0) and then calls `Die()` on foot (`KillPilotOnFoot`), so the game mode's death and respawn
+run as usual. Healed in between: no death. Gunners are possessed: their death at the gun is unchanged
+(`OnStationGunnerDied`).
+
+**Known limits.**
+* Riders walking on the deck now bump into the pilot (the capsule is QueryOnly, so it still blocks their movement sweeps).
+* The hull and `PA_Airship` can shield the crew: a shot or blast that meets the ship first damages only the ship.
+* A sentinel bullet's `Visibility` trace for tagged targets may stop at a crew mesh in front of the hull for that tick
+  (untagged: nothing happens, the bullet flies on).
+* Whether a fireball's overlap reaches the mech's mesh (`WorldDynamic`, `BlockAllDynamic` in BP_MyCharMech) depends on
+  the fireball sphere's profile: check it in PIE (step 3).
+
+**Harness.** `as_45` a1 expects the client pilot's actor collision on at the helm when `bCrewHitOnBodyOnly` is true.
+`as_59`, `as_60` and `as_62` test round 2's crew share: they set `CrewDamageShare` 0.25 and `bCrewHitOnBodyOnly` false for
+the run (round 2's rules) and put the project values back at the end. `as_75` M3.1 expects the crew loss of
+`100 x CrewDamageShare` (0 now).
+
+**To check in PIE** (listen server and a client; not compiled in the cloud):
+1. Fly a ship with a gunner aboard, let a sentinel swarm or the other ship shoot the hull: only the ship's Health drops.
+2. Shoot the pilot's and a gunner's body with the gun (LMB): they lose Health; shots past the body (capsule edge) don't.
+3. Hit the pilot's body with a fireball and a cannonball: they hurt; a ball bursting on the hull next to the pilot
+   damages the pilot only if the blast overlaps the mesh.
+4. The ship's camera isn't pulled in when the pilot's body is between the camera and the ship.
+5. Kill the pilot at the helm: the pilot is thrown clear, dies on foot and respawns as usual.
+6. Riders can still walk the deck (they bump into the pilot now).
+7. `Aura.Airship.Set Settings.bCrewHitOnBodyOnly false`: as before (the pilot without collision after re-boarding).

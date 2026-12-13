@@ -388,14 +388,28 @@ public:
 	// Crew damage (server)
 	// -------------------------------------------------------------------------
 
-	/** Share of each loss of ship Health dealt to the pilot and to every mounted gunner (their own Health). 0 = off. */
+	/**
+	 * Share of each loss of ship Health dealt to the pilot and to every mounted gunner (their own Health). 0 = off, the
+	 * default since 2026-12-13 (Talal: a hit on the ship damages only the ship; the crew is hurt only by hits on their
+	 * own bodies, bCrewHitOnBodyOnly). Round 2 shipped 0.25.
+	 */
 	UPROPERTY(Config, EditAnywhere, Category = "Crew", meta = (ClampMin = "0.0"))
-	float CrewDamageShare = 0.25f;
+	float CrewDamageShare = 0.f;
+
+	/**
+	 * The pilot at the helm and the gunners at their guns are hurt only by hits on their own skeletal mesh (its physics
+	 * asset bodies): gun and turret traces, sentinel bullets, fireballs, cannonballs and their splash. Hits on their
+	 * capsule (or on the ship) don't reach them. The pilot keeps its collision at the helm (as the gunners do) so its body
+	 * can be hit, and a killing hit puts it on foot first (thrown clear) so the normal death and respawn run. Off: crew
+	 * hits are as before (capsule and mesh alike; the pilot at the helm can't be hit at all).
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Crew")
+	bool bCrewHitOnBodyOnly = true;
 
 	/**
 	 * Mech Sentinel swarm: the chance that a bullet fired at a driven ship is aimed at one of its living turrets instead
 	 * of the ship's root (which the swarm orbits; the turrets sit 21 m forward of it and would never be hit). A bullet
-	 * that meets the hull on its way damages the hull as usual. 0 = off: only the hull, and through it the crew.
+	 * that meets the hull on its way damages the hull as usual. 0 = off: only the hull.
 	 */
 	UPROPERTY(Config, EditAnywhere, Category = "Crew", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float SwarmTurretAimChance = 0.25f;

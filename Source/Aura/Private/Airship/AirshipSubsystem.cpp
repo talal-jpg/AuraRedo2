@@ -85,6 +85,8 @@ void UAirshipSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 			Swarm->BulletTargetRedirect.BindStatic(&AAirshipPawn::RedirectBulletHitToTurret);
 			// The swarm aims at a ship's root; part of its bullets go for the turrets (SwarmTurretAimChance)
 			Swarm->BulletAimRedirect.BindStatic(&AAirshipPawn::RedirectBulletAimToTurret);
+			// A pilot or gunner aboard is hit only on its body (bCrewHitOnBodyOnly), the pilot at the helm too
+			Swarm->BulletPawnHit.BindStatic(&AAirshipPawn::FilterBulletPawnHit);
 		}
 	}
 }

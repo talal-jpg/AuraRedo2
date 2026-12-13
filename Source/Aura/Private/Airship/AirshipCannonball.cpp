@@ -247,7 +247,15 @@ void AAirshipCannonball::OnProjectileStop(const FHitResult& ImpactResult)
 		return;
 	}
 
-	Explode(ImpactResult.ImpactPoint, ImpactResult.ImpactNormal, ImpactResult.GetActor());
+	// Stopped by a crew member's capsule (not its body): the blast still goes off there, without the direct hit
+	AActor* DirectHit = ImpactResult.GetActor();
+
+	if (!AAirshipPawn::PassesCrewBodyFilter(DirectHit, ImpactResult.GetComponent()))
+	{
+		DirectHit = nullptr;
+	}
+
+	Explode(ImpactResult.ImpactPoint, ImpactResult.ImpactNormal, DirectHit);
 }
 
 void AAirshipCannonball::OnSphereOverlap(UPrimitiveComponent* OverlappedComponent, AActor* OtherActor, UPrimitiveComponent* OtherComp, int32 OtherBodyIndex, bool bFromSweep, const FHitResult& SweepResult)
@@ -259,6 +267,12 @@ void AAirshipCannonball::OnSphereOverlap(UPrimitiveComponent* OverlappedComponen
 
 	// Only GAS actors stop the ball this way (characters, the Burrower); the rest blocks it
 	if (!UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(OtherActor))
+	{
+		return;
+	}
+
+	// A pilot or gunner aboard another ship stops it only with its body (the mesh's physics asset), not its capsule
+	if (!AAirshipPawn::PassesCrewBodyFilter(OtherActor, OtherComp))
 	{
 		return;
 	}
@@ -310,6 +324,12 @@ void AAirshipCannonball::Explode(const FVector& Location, const FVector& Normal,
 			AActor* Actor = Overlap.GetActor();
 
 			if (!Actor || Done.Contains(Actor) || ShouldIgnore(Actor) || !UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Actor))
+			{
+				continue;
+			}
+
+			// A pilot or gunner aboard: only the blast reaching its body counts (another entry may be its mesh)
+			if (!AAirshipPawn::PassesCrewBodyFilter(Actor, Overlap.GetComponent()))
 			{
 				continue;
 			}

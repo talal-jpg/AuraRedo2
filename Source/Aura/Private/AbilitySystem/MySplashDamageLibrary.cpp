@@ -6,6 +6,7 @@
 #include "AbilitySystemGlobals.h"
 #include "AbilitySystem/MyAttributeSet.h"
 #include "AbilitySystem/Data/MyGameplayTags.h"
+#include "Airship/AirshipPawn.h"
 #include "Components/PrimitiveComponent.h"
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
@@ -171,6 +172,12 @@ void UMySplashDamageLibrary::GatherCharacters(const UWorld& World, const AActor*
 	{
 		AActor* Actor = FindDamageableActor(Overlap.GetActor());
 		if (!Actor || MySplashDamagePrivate::IsIgnored(Actor, IgnoreActors) || !IsDamageableEnemy(Actor, Instigator, bIncludePlayers))
+		{
+			continue;
+		}
+		// An airship's pilot or gunner aboard: only the splash reaching its body (the mesh's physics asset) counts, not its
+		// capsule or what it carries (UAirshipSettings::bCrewHitOnBodyOnly); its mesh may be another entry
+		if (!AAirshipPawn::PassesCrewBodyFilter(Actor, Overlap.GetComponent()))
 		{
 			continue;
 		}
