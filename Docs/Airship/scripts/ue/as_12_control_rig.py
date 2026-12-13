@@ -72,6 +72,21 @@
 #      (pods, nacelles, rods, rudder, searchlight posts; not the jointed cannons, not the kinematic Hull).
 #  V3 (tried, reverted): searchlight posts' linear kick x0.5 more (KICK_PART_LIN_SCALE) because they landed 40-60 m from
 #      a wreck that fell 279 m; then they stay on their gantry slabs when the ship dies at rest (as_13: 4 FAIL). Left empty.
+#
+# PHYSICS ASSET (2026-12-13, Talal: "make the bodies as the physics asset and then import in control rig"; his pick:
+# everything in PA_Airship). BODIES_FROM_PA True (default): the bodies come from PA_Airship (as_15_pa_rig_bodies.py writes
+# them there from the shared table as_rig_bodies.py; Docs/Airship/RIG_PHYSICS_ASSET.md) through Instantiate From Physics
+# Asset, once per solver, Wreck first so its bodies keep the plain name PhysicsBody:
+#  Wreck: Instantiate (BonesToUse = the 22 rig bones, no joints, no drives) -> Set Physics Body Movement Mode per body
+#    (PA_Airship is the mesh's physics asset, so its bodies are Kinematic there) -> Disable Collision Between Hull and
+#    the parts that start inside the deck (pa_rig_bodies.json ignore_hull) -> the 10 limp joints as before (Spawn
+#    Physics Joint, keys by name). Mass, damping, CCD and collision (PhysicsOnly) come from the asset. The Hull body is
+#    now the real deck (119 boxes): the cannon pads and deck_slabs.json are not used in this mode.
+#  Fx: Instantiate (the same 22 bones, WITH the asset's 21 joints and their limits, no drives) -> per body movement,
+#    NoCollision, the Fx mass / damping (Set Physics Body Dynamics Properties when the node exists, else Set Physics
+#    Body Damping and the asset's masses) -> Set Physics Joint Drive Properties per joint from the same drive makers
+#    (Instantiate would turn "use skeletal animation" off with imported drives; these drives follow the control pose).
+# BODIES_FROM_PA False builds the old graph (Spawn Physics Body / Joint nodes, cannon pads + deck slabs).
 import importlib
 import json
 import math
@@ -85,6 +100,8 @@ if AS12_DIR not in sys.path:
     sys.path.insert(0, AS12_DIR)
 import as_cr_helpers as H  # noqa: E402
 importlib.reload(H)
+import as_rig_bodies as RB  # noqa: E402  (the shared body / joint table, also used by as_15 for PA_Airship)
+importlib.reload(RB)
 
 MODE = 'reuse'          # 'reuse' (default): create if missing, else remove every node and rebuild in place (variables
                         # kept). 'recreate' force-deletes first: only in a FRESH editor session - after rig test
@@ -94,7 +111,10 @@ RECREATE_EVEN_IF_REFERENCED = False
 DEATH_KICK = True
 ABORT_ON_PIN_PROBE_FAIL = True
 SAVE_ON_FAIL = False
-for _k in ('MODE', 'RECREATE_EVEN_IF_REFERENCED', 'DEATH_KICK', 'ABORT_ON_PIN_PROBE_FAIL', 'SAVE_ON_FAIL'):
+BODIES_FROM_PA = True   # False: the old Spawn Physics Body / Joint graph (see the PHYSICS ASSET note above)
+FX_JOINT_COMPONENT_NAMES = {}   # {child bone: component name} if the PC check finds other names than as_rig_bodies'
+for _k in ('MODE', 'RECREATE_EVEN_IF_REFERENCED', 'DEATH_KICK', 'ABORT_ON_PIN_PROBE_FAIL', 'SAVE_ON_FAIL',
+           'BODIES_FROM_PA', 'FX_JOINT_COMPONENT_NAMES'):
     if 'AS12_' + _k in globals():
         globals()[_k] = globals().pop('AS12_' + _k)
 
@@ -114,10 +134,7 @@ CRS = '/Script/ControlRig.'
 VM = '/Script/RigVM.RigVMFunction_'
 
 # ------------------------------------------------------------------------------------------------- names
-PODS = ['FL', 'FR', 'RL', 'RR']
-FANS = ['L', 'R']
-CANNONS = ['L1', 'L2', 'R1', 'R2']
-LIGHTS = ['AftL', 'MidL', 'MidR', 'FwdC']
+PODS, FANS, CANNONS, LIGHTS = RB.PODS, RB.FANS, RB.CANNONS, RB.LIGHTS
 LIGHT_PAN_SIGN = {'AftL': 1.0, 'MidL': 1.0, 'MidR': -1.0, 'FwdC': -1.0}
 WRECK = comp('Hull', 'PhysicsSolver')
 FX = comp('root', 'PhysicsSolver')
@@ -198,36 +215,30 @@ BODY_COMMON_WRECK = {'Solver.PhysicsSolverComponentKey': WRECK, 'Solver.bUseAuto
                      'BodyData.CollisionType': 'PhysicsOnly', 'BodyData.GravityMultiplier': 1.0}
 BODY_COMMON_FX = {'Solver.PhysicsSolverComponentKey': FX, 'Solver.bUseAutomaticSolver': False,
                   'BodyData.CollisionType': 'NoCollision', 'BodyData.GravityMultiplier': 1.0}
-# kind -> (movement, mass, lin damp, ang damp)
-WRECK_KIND = {'hull': ('Kinematic', 1.0, 0.0, 0.0), 'thruster': ('Simulated', 4.0, 0.05, 0.3),
-              'turbine': ('Simulated', 6.0, 0.05, 0.3), 'rudder': ('Simulated', 3.0, 0.05, 0.3),
-              'rod': ('Simulated', 1.0, 0.05, 0.3),
-              'carriage': ('Simulated', 3.0, 0.1, 0.5), 'barrel': ('Simulated', 2.0, 0.1, 0.5),
-              'light': ('Simulated', 1.0, 0.05, 0.3)}
-FX_KIND = {'hull': ('Kinematic', 1.0, 0.0, 0.0), 'thruster': ('Simulated', 4.0, 0.0, 0.5),
-           'turbine': ('Simulated', 6.0, 0.0, 0.5), 'rod': ('Simulated', 1.0, 0.0, 0.3),
-           'rudder': ('Simulated', 3.0, 0.0, 0.5), 'carriage': ('Simulated', 5.0, 0.0, 0.5),
-           'barrel': ('Simulated', 3.0, 0.0, 0.3), 'light': ('Simulated', 1.0, 0.1, 0.3)}
+# kind -> (movement, mass, lin damp, ang damp): as_rig_bodies (PA_Airship holds the Wreck values)
+WRECK_KIND = RB.WRECK_KIND
+FX_KIND = RB.FX_KIND
 # pure makers: name -> (struct, pins)
 ART_JOINT = P + 'RigUnit_MakeArticulationJointData'
 ART_DRIVE = P + 'RigUnit_MakeArticulationDriveData'
 MAKE_DRIVE = P + 'RigUnit_MakeDriveData'
+
+
+def _art_joint(name):
+    lim, soft, ratio = RB.JOINT_MAKERS[name]          # values in as_rig_bodies (R1, R7 there)
+    return (ART_JOINT, {'AngularLimit': vec(*lim), 'SoftStrength': vec(*soft), 'SoftDampingRatio': vec(*ratio)})
+
+
 MAKERS_WRECK = {
-    'C_WLimpCarriage': (ART_JOINT, {'AngularLimit': vec(30, 20, 20), 'SoftStrength': vec(3, 3, 3),
-                                    'SoftDampingRatio': vec(0.8, 0.8, 0.8)}),
-    'C_WLimpBarrel': (ART_JOINT, {'AngularLimit': vec(30, 30, 30), 'SoftStrength': vec(3, 3, 3),
-                                  'SoftDampingRatio': vec(0.8, 0.8, 0.8)}),
+    'C_WLimpCarriage': _art_joint('C_WLimpCarriage'),
+    'C_WLimpBarrel': _art_joint('C_WLimpBarrel'),
     'C_WNoDrive': (ART_DRIVE, {'bEnableAngularDrive': False}),
 }
 MAKERS_FX = {
-    'C_FJThruster': (ART_JOINT, {'AngularLimit': vec(1, 1, 1), 'SoftStrength': vec(6, 6, 6),       # R7 (was 3)
-                                 'SoftDampingRatio': vec(1, 1, 1)}),
-    'C_FJTurbine': (ART_JOINT, {'AngularLimit': vec(3, 12, 3), 'SoftStrength': vec(10, 10, 10),     # R1: Y = swing1 = yaw
-                                'SoftDampingRatio': vec(1, 1, 1)}),
-    'C_FJPost': (ART_JOINT, {'AngularLimit': vec(4, 4, 4), 'SoftStrength': vec(6, 6, 6),
-                             'SoftDampingRatio': vec(1, 1, 1)}),
-    'C_FJRod': (ART_JOINT, {'AngularLimit': vec(10, 10, 10), 'SoftStrength': vec(4, 4, 4),
-                            'SoftDampingRatio': vec(0.7, 0.7, 0.7)}),
+    'C_FJThruster': _art_joint('C_FJThruster'),
+    'C_FJTurbine': _art_joint('C_FJTurbine'),
+    'C_FJPost': _art_joint('C_FJPost'),
+    'C_FJRod': _art_joint('C_FJRod'),
     'C_FDrvThruster': (ART_DRIVE, {'bEnableAngularDrive': True, 'AngularDriveMode': 'SLERP', 'AngularStrength': 3.0,
                                    'AngularDampingRatio': 0.35, 'AngularExtraDamping': 0.0,
                                    'SkeletalAnimationVelocityMultiplier': 0.5}),
@@ -252,7 +263,8 @@ MAKERS_FX = {
                                     'SkeletalAnimationVelocityMultiplier': 1.0}),
 }
 CARRIAGE_JOINT_PINS = {'JointData.LinearConstraint.XMotion': 'LCM_Limited', 'JointData.LinearConstraint.YMotion': 'LCM_Limited',
-                       'JointData.LinearConstraint.ZMotion': 'LCM_Limited', 'JointData.LinearConstraint.Limit': 80.0}
+                       'JointData.LinearConstraint.ZMotion': 'LCM_Limited',
+                       'JointData.LinearConstraint.Limit': RB.CARRIAGE_LINEAR_LIMIT_CM}
 STEP_FX_PINS = {'PhysicsSolverComponentKey': FX, 'bTrackVelocitiesDuringPassThrough': False, 'DeltaTimeOverride': 0.0,
                 'SimulationSpaceDeltaTimeOverride': 0.0}
 STEP_WRECK_PINS = {'PhysicsSolverComponentKey': WRECK, 'bTrackVelocitiesDuringPassThrough': True,
@@ -277,7 +289,7 @@ KICK_PART_LIN_SCALE = {}
 KICK = dict((k, (tuple(round(x * KICK_LIN_SCALE * KICK_PART_LIN_SCALE.get(k, 1.0), 3) for x in lin),
                  tuple(round(x * KICK_ANG_SCALE, 3) for x in ang)))
             for k, (lin, ang) in KICK_BASE.items())
-WRECK_CCD_KINDS = ('thruster', 'turbine', 'rod', 'rudder', 'light')   # V2
+WRECK_CCD_KINDS = RB.WRECK_CCD_KINDS   # V2
 
 K_DT = VM + 'GetDeltaTime'
 K_NOT = VM + 'MathBoolNot'
@@ -317,6 +329,183 @@ NEEDED = sorted(set(list(PINS_USED) + [S['PrepareForExecution'], S['BeginExecuti
                                        S['SetRotation'], S['MathFloatRad'], S['MathFloatSub'], S['MathBoolToFloat'],
                                        S['MathQuaternionFromAxisAndAngle'], S['MathQuaternionMul'],
                                        S['ControlFlowBranch']]))
+
+
+# ------------------------------------------------------------------------------------------------- BODIES_FROM_PA nodes
+K_INST = P + 'RigUnit_HierarchyInstantiateFromPhysicsAsset'          # verified (Burrower ragdoll, bw_04)
+K_MOVE = P + 'RigUnit_HierarchySetPhysicsBodyMovementType'           # verified (Burrower ragdoll)
+K_DAMP = P + 'RigUnit_HierarchySetPhysicsBodyDamping'                # verified (Burrower ragdoll)
+# Setters NOT verified offline (names from research_control_rig.md 7a, spelling and pins unchecked in the cloud). As the
+# Burrower's bw_04 (deviation 30): the first candidate struct that loads is used (none: the ControlRigPhysics structs
+# with the role's words in their name are listed and the build stops); then, on a throw-away node, every guessed pin
+# that does not exist is replaced by the pin of the right C++ type, printed as a WARN. role -> candidates, name words,
+# {pin role: (guessed name, C++ type text, name hint)}
+SETTERS = {
+    'coll': (['RigUnit_HierarchySetPhysicsBodyCollisionType', 'RigUnit_HierarchySetPhysicsBodyCollisionEnabled'],
+             ('Body', 'Collision'),
+             {'key': ('PhysicsBodyComponentKey', 'RigComponentKey', 'Body'), 'type': ('CollisionType', 'Collision', '')}),
+    'dyn': (['RigUnit_HierarchySetDynamics', 'RigUnit_HierarchySetPhysicsBodyDynamics'], ('Dynamics',),
+            {'key': ('PhysicsBodyComponentKey', 'RigComponentKey', 'Body'), 'data': ('Dynamics', 'Dynamics', '')}),
+    'jdrive': (['RigUnit_HierarchySetJointDriveData', 'RigUnit_HierarchySetPhysicsJointDriveData',
+                'RigUnit_HierarchySetJointDrive', 'RigUnit_SetPhysicsJointDriveData'], ('Joint', 'Drive'),
+               {'key': ('PhysicsJointComponentKey', 'RigComponentKey', 'Joint'), 'data': ('DriveData', 'DriveData', '')}),
+    'nocoll': (['RigUnit_HierarchyDisableCollisionBetween', 'RigUnit_HierarchyDisablePhysicsCollisionBetween'],
+               ('Collision',),
+               {'key1': ('PhysicsBodyComponentKey1', 'RigComponentKey', '1'),
+                'key2': ('PhysicsBodyComponentKey2', 'RigComponentKey', '2')}),
+}
+K_SET = {r: P + c[0][0] for r, c in SETTERS.items()}                   # role -> struct path in use
+PN = {r: {k: v[0] for k, v in c[2].items()} for r, c in SETTERS.items()}  # role -> pin role -> pin name in use
+SETTER_OK = {}             # role -> False when its struct or a pin was not found (set by the resolvers)
+SETTER_SUBPINS = {'dyn': ('MassOverride', 'LinearDamping', 'AngularDamping')}   # under PN['dyn']['data']
+PA_RIG_JSON = 'pa_rig_bodies.json'
+PA_RIG = {}                 # as_15's Saved/Airship/pa_rig_bodies.json (read in _prereqs)
+INST_PINS = {'PhysicsSolverComponentKey', 'bUseAutomaticSolver', 'PhysicsAsset', 'BonesToUse', 'bEnableJoints',
+             'bEnableDrives', 'bAddSimSpaceControl', 'bAddParentSpaceControl', 'bMakeHelperBodies'}
+# pins the PA mode sets on verified nodes (the setters' come from _setter_pins)
+PINS_PA = {
+    P + 'RigUnit_SpawnPhysicsSolver': set(WRECK_SOLVER_PINS) | set(FX_SOLVER_PINS) | {'SolverSettings.bAllowCCD'},
+    K_INST: INST_PINS,
+    K_MOVE: {'PhysicsBodyComponentKey', 'MovementType'},
+    K_DAMP: {'PhysicsBodyComponentKey', 'LinearDamping', 'AngularDamping'},
+    P + 'RigUnit_AddPhysicsJoint': {'Owner', 'ParentBodyComponentKey', 'ChildBodyComponentKey', 'JointData', 'DriveData',
+                                    'JointData.ConeConstraint', 'JointData.TwistConstraint', 'JointData.bDisableCollision'},
+    ART_JOINT: PINS_USED[ART_JOINT], ART_DRIVE: PINS_USED[ART_DRIVE], MAKE_DRIVE: PINS_USED[MAKE_DRIVE],
+    P + 'RigUnit_InstantiatePhysics': {'PhysicsSolverComponentKey'},
+    P + 'RigUnit_StepPhysicsSolver1': PINS_USED[P + 'RigUnit_StepPhysicsSolver1'],
+    K_FORCE: PINS_USED[K_FORCE],
+    K_DT: {'Result'}, K_NOT: {'Value', 'Result'}, K_AND: {'A', 'B', 'Result'}, K_GREATER: {'A', 'B', 'Result'},
+    K_LESS: {'A', 'B', 'Result'}, K_VSCALE: {'Value', 'Factor', 'Result'}, K_OFFSET: PINS_USED[K_OFFSET],
+    S['MathFloatClamp']: PINS_USED[S['MathFloatClamp']], S['MathFloatMul']: PINS_USED[S['MathFloatMul']],
+}
+FX_DYNAMICS_ROUTE = None    # 'dynamics' (mass + damping) or 'damping' (damping only, the asset's masses): set by _probe
+
+
+def _setter_pins(role):
+    d = PN[role]
+    if role == 'dyn':
+        return {d['key']} | {d['data'] + '.' + x for x in SETTER_SUBPINS['dyn']}
+    return set(d.values())
+
+
+def _setter_roles():
+    """the unverified setters this mode needs (Disable Collision Between only when pa_rig_bodies.json flags a part);
+    'dyn' is optional (its miss is a WARN: the Fx cannons then keep the asset's masses)"""
+    if not BODIES_FROM_PA:
+        return []
+    roles = ['coll', 'jdrive', 'dyn']
+    if any(v.get('ignore_hull') for v in (PA_RIG.get('bodies') or {}).values()):
+        roles.append('nocoll')
+    return roles
+
+
+def _pins_needed():
+    """probe table for this mode (the optional Set Dynamics is probed on its own)"""
+    if not BODIES_FROM_PA:
+        return PINS_USED
+    d = dict(PINS_PA)
+    for r in _setter_roles():
+        if r != 'dyn':
+            d[K_SET[r]] = _setter_pins(r)
+    return d
+
+
+def _needed():
+    return sorted(set(list(_pins_needed()) + [S['PrepareForExecution'], S['BeginExecution'], S['GetTransform'],
+                                              S['SetRotation'], S['MathFloatRad'], S['MathFloatSub'],
+                                              S['MathBoolToFloat'], S['MathQuaternionFromAxisAndAngle'],
+                                              S['MathQuaternionMul'], S['ControlFlowBranch']]))
+
+
+def _load_struct(path):
+    try:
+        return unreal.load_object(None, path)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _resolve_setter_structs():
+    """K_SET[role] = the first candidate that loads; a miss lists the engine's structs that could be meant. Returns
+    False if a needed (non-optional) setter has no struct."""
+    ok = True
+    for role in _setter_roles():
+        cands, words, _ = SETTERS[role]
+        hit = next((P + c for c in cands if _load_struct(P + c) is not None), None)
+        if hit:
+            K_SET[role] = hit
+            info('setter %s: %s' % (role, hit.rsplit('.', 1)[1]))
+            continue
+        found = []
+        try:
+            for st in unreal.ObjectIterator(unreal.ScriptStruct):
+                path = st.get_path_name()
+                if path.startswith(P) and all(w in path.rsplit('.', 1)[-1] for w in words):
+                    found.append(path.rsplit('.', 1)[-1])
+        except Exception as e:  # noqa: BLE001
+            warn('cannot list the ControlRigPhysics structs (%s)' % e)
+        SETTER_OK[role] = False
+        (warn if role == 'dyn' else fail)(
+            'no %s setter among %s. ControlRigPhysics structs with %s in the name: %s. Put the right one first in '
+            'as_12 SETTERS[%r]' % (role, ', '.join(cands), ' + '.join(words), ', '.join(sorted(found)) or 'none', role))
+        if role != 'dyn':
+            ok = False
+    return ok
+
+
+def _resolve_setter_pins(b):
+    """on a throw-away node per setter: keep each guessed pin that exists, else take the top-level pin whose C++ type
+    has the role's type text (name hint breaks ties; two key pins keep their declaration order). Prints every pin."""
+    ok = True
+    for role in _setter_roles():
+        if SETTER_OK.get(role) is False:
+            continue
+        short = K_SET[role].rsplit('.', 1)[1]
+        b.g.remove('AS12_ProbeSetter')
+        try:
+            n = b.g.node(K_SET[role], 'AS12_ProbeSetter', unreal.Vector2D(-6000.0, -6600.0))
+        except H.BwError as e:
+            (warn if role == 'dyn' else fail)('probe %s: %s' % (short, e))
+            SETTER_OK[role] = False
+            ok = ok and role == 'dyn'
+            continue
+        try:
+            pins = []
+            for pin in b.g.node_obj(n).get_pins():
+                try:
+                    cpp = str(pin.get_cpp_type())
+                except Exception:  # noqa: BLE001
+                    cpp = '?'
+                pins.append((str(pin.get_name()), cpp))
+            info('probe %s pins: %s' % (short, ', '.join('%s (%s)' % p for p in pins)))
+            names = [p[0] for p in pins]
+            used, got = set(), {}
+            for pr, (guess, typ, hint) in SETTERS[role][2].items():
+                if guess in names:
+                    got[pr] = guess
+                    used.add(guess)
+            for pr, (guess, typ, hint) in SETTERS[role][2].items():
+                if pr in got:
+                    continue
+                cands = [nm for nm, cpp in pins if typ in cpp and nm not in used]
+                if typ == 'RigComponentKey' and hint in ('1', '2'):
+                    pick = cands[0] if cands else None          # declaration order: first free key, then the second
+                else:
+                    cands.sort(key=lambda nm: (0 if hint and hint in nm else 1))
+                    pick = cands[0] if cands else None
+                if pick is None:
+                    (warn if role == 'dyn' else fail)('probe %s: no pin for %s (guessed %s, C++ type with %r)'
+                                                      % (short, pr, guess, typ))
+                    SETTER_OK[role] = False
+                    ok = ok and role == 'dyn'
+                    continue
+                warn('probe %s: pin %s instead of the guessed %s (update SETTERS[%r] in as_12)' % (short, pick, guess, role))
+                got[pr] = pick
+                used.add(pick)
+            PN[role].update(got)
+        finally:
+            b.g.remove(n)
+    return ok
+
 
 # ------------------------------------------------------------------------------------------------- layout
 BLOCK_GAP = 380.0
@@ -522,6 +711,25 @@ def _prereqs():
     except Exception as e:  # noqa: BLE001
         fail('Saved/Airship/%s missing (run as_09_part_bounds_blender.py): %s' % (BOUNDS_JSON, e))
         ok = False
+    if BODIES_FROM_PA:
+        # the bodies come from PA_Airship: as_15 must have put the rig's bodies and joints there
+        try:
+            PA_RIG.clear()
+            PA_RIG.update(H.read_json(PA_RIG_JSON))
+            bodies = PA_RIG.get('bodies') or {}
+            want = [b for b, _ in RB.rig_parts()]
+            miss = [b for b in want if b not in bodies]
+            cnt = tuple(PA_RIG.get('pa_counts') or ())
+            good = not miss and cnt == RB.PA_RIG
+            (passed if good else fail)('Saved/Airship/%s (as_15, %s): %d rig parts, PA_Airship %s (want %s)%s' % (
+                PA_RIG_JSON, PA_RIG.get('written'), len(bodies), cnt, RB.PA_RIG, '' if not miss else '; missing %s' % miss))
+            ok = ok and good
+            ign = sorted(b for b, v in bodies.items() if v.get('ignore_hull'))
+            info('Wreck ignores Hull collision for: %s' % (ign or 'no part'))
+        except Exception as e:  # noqa: BLE001
+            fail('Saved/Airship/%s missing (run as_15_pa_rig_bodies.py first): %s' % (PA_RIG_JSON, e))
+            ok = False
+        return ok
     try:
         n = len(H.read_json(SLABS_JSON)['boxes'])
         passed('Saved/Airship/%s readable: %d slabs' % (SLABS_JSON, n))
@@ -533,7 +741,7 @@ def _prereqs():
 
 def _paths_ok():
     miss = []
-    for p in NEEDED:
+    for p in _needed():
         try:
             o = unreal.load_object(None, p)
         except Exception:  # noqa: BLE001
@@ -544,32 +752,46 @@ def _paths_ok():
     if miss:
         fail('missing structs: %s' % miss)
         return False
-    passed('all %d needed node structs exist' % len(NEEDED))
+    passed('all %d needed node structs exist' % len(_needed()))
     return True
 
 
-def _probe(b):
+def _probe(b, table=None, optional=False):
+    """adds each node once off-screen and checks every pin path it will set; optional: a miss is a WARN"""
+    global FX_DYNAMICS_ROUTE
     ok = True
-    for path in sorted(PINS_USED):
+    if table is None and BODIES_FROM_PA:
+        ok = _resolve_setter_pins(b)               # before the table: it may rename the setters' pins
+    table = _pins_needed() if table is None else table
+    bad = fail if not optional else warn
+    for path in sorted(table):
         short = path.rsplit('.', 1)[1]
         b.g.remove('AS12_Probe')
         try:
             n = b.g.node(path, 'AS12_Probe', unreal.Vector2D(-6000.0, -6000.0))
         except H.BwError as e:
-            fail('probe %s: %s' % (short, e))
+            bad('probe %s: %s' % (short, e))
             ok = False
             continue
         try:
             got = b.g.struct_of(n)
-            miss = [p for p in sorted(PINS_USED[path]) if b.g.g.find_pin(n + '.' + p) is None]
+            miss = [p for p in sorted(table[path]) if b.g.g.find_pin(n + '.' + p) is None]
             if miss:
-                fail('probe %s (%s): missing pins %s (top: %s)' % (short, got, miss,
-                                                                  [x.get_name() for x in b.g.node_obj(n).get_pins()]))
+                bad('probe %s (%s): missing pins %s (top: %s)' % (short, got, miss,
+                                                                 [x.get_name() for x in b.g.node_obj(n).get_pins()]))
                 ok = False
             else:
-                passed('probe %s (%s): %d pin paths exist' % (short, got, len(PINS_USED[path])))
+                passed('probe %s (%s): %d pin paths exist' % (short, got, len(table[path])))
         finally:
             b.g.remove(n)
+    if BODIES_FROM_PA and not optional:
+        dyn_ok = SETTER_OK.get('dyn', True) and _probe(b, {K_SET['dyn']: _setter_pins('dyn')}, True)
+        FX_DYNAMICS_ROUTE = 'dynamics' if dyn_ok else 'damping'
+        (info if FX_DYNAMICS_ROUTE == 'dynamics' else warn)(
+            'Fx mass / damping route: %s' % ('Set Physics Body Dynamics Properties (the old Fx masses and damping)'
+                                            if FX_DYNAMICS_ROUTE == 'dynamics' else
+                                            'Set Physics Body Damping only: the Fx cannons get PA_Airship\'s masses '
+                                            '(carriage 3 / barrel 2 kg instead of 5 / 3)'))
     return ok
 
 
@@ -780,6 +1002,107 @@ def _c_instantiate(b):
     for i, (nm, key) in enumerate((('C_InstWreck', WRECK), ('C_InstFx', FX))):
         n = b.c.add(b.unit('construction', P + 'RigUnit_InstantiatePhysics', nm, blk.at(i, 0)))
         b.g.setp(n + '.PhysicsSolverComponentKey', key)
+    b.close(blk)
+
+
+# ---------------------------------------------------------------------------------- Construction from PA_Airship
+def _inst_pins(solver_key, joints):
+    return {'PhysicsSolverComponentKey': solver_key, 'bUseAutomaticSolver': False, 'PhysicsAsset': H.PA_OBJECT_PATH,
+            'BonesToUse': arr([bone(bn) for bn, _ in RB.rig_bodies()]), 'bEnableJoints': joints, 'bEnableDrives': False,
+            'bAddSimSpaceControl': False, 'bAddParentSpaceControl': False, 'bMakeHelperBodies': False}
+
+
+def _c_wreck_pa(b, geo):
+    blk = b.block('wreck', 'Construction 1: WreckSolver on Hull (Component space, world collision All x1.6). Bodies FROM '
+                  'PA_Airship (Instantiate From Physics Asset, no joints): Hull = the real deck, kinematic; break-off parts '
+                  '(pods, nacelles, rudder, searchlights) without joints; cannons and turbine rods jointed limp here (soft '
+                  '20-30 deg, no drive). Mass, damping, CCD, collision from the asset; Simulated set here (the asset is the '
+                  'mesh\'s, Kinematic). Spawned FIRST: these bodies are K(bone, PhysicsBody)', dx=380.0, dy=300.0)
+    s = b.c.add(b.unit('wreck', P + 'RigUnit_SpawnPhysicsSolver', 'C_WreckSolver', blk.at(0, 0)))
+    b.setmany(s, WRECK_SOLVER_PINS)
+    mk = {}
+    for i, (name, (path, pins)) in enumerate(sorted(MAKERS_WRECK.items())):
+        mk[name] = b.unit('wreck', path, name, blk.at(1 + i, 0))
+        b.setmany(mk[name], pins)
+    n = b.c.add(b.unit('wreck', K_INST, 'C_WFromPA', blk.at(5, 0)))
+    b.setmany(n, _inst_pins(WRECK, False))
+    for i, (bn, kind) in enumerate(RB.rig_bodies()):
+        m = b.c.add(b.unit('wreck', K_MOVE, 'C_WMove_' + bn, blk.at(i % 8, 1 + i // 8)))
+        b.setmany(m, {'PhysicsBodyComponentKey': comp(bn, 'PhysicsBody'), 'MovementType': WRECK_KIND[kind][0]})
+    ign = sorted(bn for bn, v in (PA_RIG.get('bodies') or {}).items() if v.get('ignore_hull'))
+    for k, bn in enumerate(ign):
+        x = b.c.add(b.unit('wreck', K_SET['nocoll'], 'C_WNoHull_' + bn, blk.at(k % 8, 4 + k // 8)))
+        b.setmany(x, {PN['nocoll']['key1']: comp('Hull', 'PhysicsBody'), PN['nocoll']['key2']: comp(bn, 'PhysicsBody')})
+    joints = []
+    for k, (child, parent, jd) in enumerate(RB.wreck_joints()):
+        n = b.c.add(b.unit('wreck', P + 'RigUnit_AddPhysicsJoint', 'C_WJoint_' + child, blk.at(k % 8, 6 + k // 8)))
+        b.g.setp(n + '.Owner', bone(child))
+        b.g.setp(n + '.ParentBodyComponentKey', comp(parent, 'PhysicsBody'))
+        b.g.setp(n + '.ChildBodyComponentKey', comp(child, 'PhysicsBody'))
+        if parent == 'Hull':
+            # carriage: the maker's cone/twist limits by sub-pin link, collision with the deck kept (deviation 11)
+            b.g.link(mk[jd] + '.JointData.ConeConstraint', n + '.JointData.ConeConstraint')
+            b.g.link(mk[jd] + '.JointData.TwistConstraint', n + '.JointData.TwistConstraint')
+            b.g.setp(n + '.JointData.bDisableCollision', False)
+        else:
+            b.g.link(mk[jd] + '.JointData', n + '.JointData')
+        b.g.link(mk['C_WNoDrive'] + '.DriveData', n + '.DriveData')
+        joints.append(child)
+    b.data['wreck_bodies'] = [bn for bn, _ in RB.rig_bodies()]
+    b.data['wreck_bodies_from'] = H.PA_OBJECT_PATH
+    b.data['wreck_ignore_hull'] = ign
+    b.data['wreck_joints'] = joints
+    b.close(blk)
+
+
+def _c_fx_pa(b, geo):
+    blk = b.block('fx', 'Construction 2: FxSolver on root (Component space, no world collision, gravity 0). Bodies AND '
+                  'the 21 joints (limits) FROM PA_Airship; here: Simulated parts, NoCollision, the Fx mass / damping, and '
+                  'the SLERP drives to the control pose (Set Physics Joint Drive Properties from the drive makers). These '
+                  'bodies are PhysicsBody_2; joints on bones with a Wreck joint are PhysicsJoint_2', dx=380.0, dy=300.0)
+    s = b.c.add(b.unit('fx', P + 'RigUnit_SpawnPhysicsSolver', 'C_FxSolver', blk.at(0, 0)))
+    b.setmany(s, FX_SOLVER_PINS)
+    b.setmany(s, {'SolverSettings.bAllowCCD': False})   # the asset's CCD flags are the Wreck's
+    mk = {}
+    drives = sorted(set(j[3] for j in RB.fx_joints()))
+    for i, name in enumerate(drives):
+        path, pins = MAKERS_FX[name]
+        mk[name] = b.unit('fx', path, name, blk.at(1 + i, 0))
+        b.setmany(mk[name], pins)
+    n = b.c.add(b.unit('fx', K_INST, 'C_FFromPA', blk.at(1 + len(drives), 0)))
+    b.setmany(n, _inst_pins(FX, True))
+    row = 1
+    for i, (bn, kind) in enumerate(RB.rig_bodies()):
+        mv, mass, ld, ad = FX_KIND[kind]
+        key = comp(bn, 'PhysicsBody_2')
+        col, r0 = i % 6, row + 3 * (i // 6)
+        m = b.c.add(b.unit('fx', K_MOVE, 'C_FMove_' + bn, blk.at(col, r0)))
+        b.setmany(m, {'PhysicsBodyComponentKey': key, 'MovementType': mv})
+        c = b.c.add(b.unit('fx', K_SET['coll'], 'C_FNoColl_' + bn, blk.at(col, r0 + 1)))
+        b.setmany(c, {PN['coll']['key']: key, PN['coll']['type']: 'NoCollision'})
+        if kind == 'hull':
+            continue
+        if FX_DYNAMICS_ROUTE == 'dynamics':
+            d = b.c.add(b.unit('fx', K_SET['dyn'], 'C_FDyn_' + bn, blk.at(col, r0 + 2)))
+            dp = PN['dyn']['data'] + '.'
+            b.setmany(d, {PN['dyn']['key']: key, dp + 'MassOverride': mass, dp + 'LinearDamping': ld,
+                          dp + 'AngularDamping': ad})
+        else:
+            d = b.c.add(b.unit('fx', K_DAMP, 'C_FDamp_' + bn, blk.at(col, r0 + 2)))
+            b.setmany(d, {'PhysicsBodyComponentKey': key, 'LinearDamping': ld, 'AngularDamping': ad})
+    row0 = row + 3 * ((len(RB.rig_bodies()) + 5) // 6)
+    jn = {}
+    for i, (child, parent, jd, dd, lin) in enumerate(RB.fx_joints()):
+        name = RB.fx_joint_component_name(child, FX_JOINT_COMPONENT_NAMES)
+        jn[child] = name
+        n = b.c.add(b.unit('fx', K_SET['jdrive'], 'C_FDrive_' + child, blk.at(i % 8, row0 + i // 8)))
+        b.g.setp(n + '.' + PN['jdrive']['key'], comp(child, name))
+        b.g.link(mk[dd] + '.DriveData', n + '.' + PN['jdrive']['data'])
+    b.data['fx_bodies'] = [bn for bn, _ in RB.rig_bodies()]
+    b.data['fx_bodies_from'] = H.PA_OBJECT_PATH
+    b.data['fx_joints'] = [j[0] for j in RB.fx_joints()]
+    b.data['fx_joint_components'] = jn
+    b.data['fx_dynamics_route'] = FX_DYNAMICS_ROUTE
     b.close(blk)
 
 
@@ -1020,7 +1343,7 @@ def _main():
     if H.pie_running():
         fail('PIE running: nothing changed')
         return summary
-    if not _prereqs() or not _paths_ok():
+    if not _prereqs() or not _resolve_setter_structs() or not _paths_ok():
         return summary
     try:
         rig, mode = _get_rig()
@@ -1048,7 +1371,11 @@ def _main():
     ev_c = b.g.ensure_event(H.EV_CONSTRUCTION, 'ConstructionEvent', unreal.Vector2D(-700.0, 0.0))
     b._add('construction', ev_c)
     b.c = b.g.chain(ev_c)
-    steps = [('Construction wreck', _c_wreck), ('Construction fx', _c_fx), ('Construction instantiate', _c_instantiate),
+    c_wreck, c_fx = (_c_wreck_pa, _c_fx_pa) if BODIES_FROM_PA else (_c_wreck, _c_fx)
+    summary['bodies_from_pa'] = BODIES_FROM_PA
+    if BODIES_FROM_PA:
+        summary['setters'] = dict((r, {'struct': K_SET[r].rsplit('.', 1)[1], 'pins': dict(PN[r])}) for r in _setter_roles())
+    steps = [('Construction wreck', c_wreck), ('Construction fx', c_fx), ('Construction instantiate', _c_instantiate),
              ('Forwards event', None), ('Forwards thrusters', _f_thrusters), ('Forwards turbines', _f_turbines),
              ('Forwards steer', _f_steer), ('Forwards cannons', _f_cannons), ('Forwards lights', _f_lights),
              ('Forwards death', _f_death)]
