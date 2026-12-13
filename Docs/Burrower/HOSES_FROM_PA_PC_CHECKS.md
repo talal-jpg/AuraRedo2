@@ -100,9 +100,20 @@ Steps:
    * If the middle bones do not trail J1 at all, the drive or the movement type is not applied.
    * "No component beyond the expected ones" should PASS. Stray `pipe_upperhose_*` components mean step 0.2 is
      false: mask the joints, or keep the hoses in a separate asset.
-6. **Optional: component dump.** The airship thread is writing a component dump
-   (`Docs/Airship/scripts/ue/as_15a_rig_physics_dump.py`, branch `claude/project-thread-rp0g31`). Run it on
-   CR_Burrower before step 4 and after step 5, and diff the two.
+6. **Component dump** (the airship thread's probe, draft PR #27, branch `claude/project-thread-rp0g31`).
+   * Until #27 is merged, copy `as_15a_rig_physics_dump.py`, `as_rig_bodies.py` and `as_cr_helpers.py` from that
+     branch into `_BurrowerWork/Docs/Airship/scripts/ue/` and don't commit them. Use
+     `git show origin/claude/project-thread-rp0g31:<path> > <path>`.
+   * Run it through the inbox with a wrapper that sets `AS15A_RIG = '/Game/Assets/Enemies/Burrower/CR_Burrower'`,
+     `AS15A_PREFIX = 'burrower_'`, `AS15A_EXPECTED = []` and `AS15A_TAG = 'before'`, then exec()s the script. Run it
+     together with step 1, on the old rig.
+   * The probe dirties the rig in memory, and its header says not to save the rig in the same editor session.
+     Restart the editor (`quit_and_release.sh`, then `launch.sh`) before step 2.
+   * After step 5, run it again with `AS15A_TAG = 'after'`. It writes `Saved/Airship/burrower_*.json` and diffs them.
+     Expected differences: none on bodies, shapes, mass, damping, movement and collision type, or joint limits.
+     Possible small ones: projection settings and the order the bodies were created in.
+   * Send the ControlRigPhysics struct and pin names bw_04 printed to the airship thread. It resolves the same
+     setters.
 7. **PIE** (listen server + 1 client, hex platform map):
    * The upper hoses swing as before and both ends stay attached.
    * Gunfire still damages the body.
