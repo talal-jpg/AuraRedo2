@@ -65,7 +65,8 @@ public:
 	/**
 	 * Every machine (SPEC_B 0.3): Pawn is "ship-borne": a ship (its player is at the helm), a character attached to a ship
 	 * (the seated pilot, a gunner), or a character riding one (AAirshipPawn::IsRiding: on its deck, or jumping on it;
-	 * team-blind, so an enemy on your deck counts). The lead pawn, path growth, the Burrower and the fall death skip it.
+	 * team-blind, so an enemy on your deck counts). The lead pawn, the Burrower and the fall death skip it; path growth
+	 * measures its ship instead (AMyHexPathSpawner::ShipPathGrowth).
 	 */
 	static bool IsShipBorne(const APawn* Pawn);
 

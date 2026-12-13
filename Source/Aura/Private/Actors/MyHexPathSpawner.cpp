@@ -6,6 +6,7 @@
 #include "Actors/MyHexAtmosphereFX.h"
 #include "Actors/MyHexBridgeSubsystem.h"
 #include "Actors/MyHexPathSegment.h"
+#include "Airship/AirshipPawn.h"
 #include "Airship/AirshipSubsystem.h"
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Components/SplineComponent.h"
@@ -16,6 +17,7 @@
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
+#include "Match/MyLaneSubsystem.h"
 #include "Match/MyTeamLibrary.h"
 #include "TimerManager.h"
 
@@ -284,25 +286,92 @@ void AMyHexPathSpawner::CheckPlayers()
 	}
 
 	const FVector PathEnd = PathSpline->GetLocationAtSplinePoint(LastIndex, ESplineCoordinateSpace::World);
+	const float ExtendDistanceWorld = GetExtendDistanceWorld();
 
-	// In a team match only players on foot grow the path: a pilot racing ahead (his pawn is the ship), a gunner or a
-	// rider on a deck would add segments, and a sentinel wave with each, that nobody on the platforms needs yet. The
-	// lane ships then wait at the cruise end until a runner catches up. Match off: every pawn, as before.
+	// In a team match only players on foot grow the path as players. A ship-borne one (a pilot, whose pawn is the ship or
+	// who sits at the helm, a gunner, a rider on a deck) is measured as the ship below, along the lane, when
+	// ShipPathGrowth allows it. Match off: every pawn, as before.
 	const bool bOnFootOnly = UMyTeamLibrary::IsMatchActive(this);
+
+	// Ships with a player aboard (ShipPathGrowth Crewed)
+	TArray<const AAirshipPawn*, TInlineAllocator<4>> CrewedShips;
 
 	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
 	{
 		const APlayerController* PlayerController = It->Get();
 		const APawn* Pawn = PlayerController ? PlayerController->GetPawn() : nullptr;
 
-		if (Pawn && bOnFootOnly && UAirshipSubsystem::IsShipBorne(Pawn))
+		if (!Pawn)
 		{
 			continue;
 		}
 
-		if (Pawn && FVector::DistSquared2D(Pawn->GetActorLocation(), PathEnd) <= FMath::Square(ExtendDistance * GetLayoutScale()))
+		if (const AAirshipPawn* CarryingShip = UAirshipSubsystem::FindShipCarrying(Pawn))
+		{
+			CrewedShips.AddUnique(CarryingShip);
+
+			if (bOnFootOnly)
+			{
+				continue;
+			}
+		}
+
+		if (FVector::DistSquared2D(Pawn->GetActorLocation(), PathEnd) <= FMath::Square(ExtendDistanceWorld))
 		{
 			// One segment per check; if the player is still close, the next check adds another
+			ExtendPath();
+			return;
+		}
+	}
+
+	// Ships: one ahead of the lead runner (a pilot racing ahead, a ship whose team is all aboard, or one with nobody on
+	// foot to pace it) would otherwise wait at the lane's cruise end, short of the path end, for a runner to catch up.
+	if (ShipPathGrowth == EMyHexPathShipGrowth::None)
+	{
+		return;
+	}
+
+	const UAirshipSubsystem* AirshipSubsystem = UAirshipSubsystem::Get(this);
+
+	if (!AirshipSubsystem)
+	{
+		return;
+	}
+
+	// The lanes run beside the platform field (at S = 2, 225 m from the path), too far to the side for the players' 2D
+	// test: a ship waiting at the cruise end (100 m short of the end along u) is 246 m from the end point. Along the
+	// start heading (u, the lanes' own progress, which their cruise end uses too) only the distance to go counts, and a
+	// ship already past the end keeps growing the path until the end is ahead of it again.
+	const UMyLaneSubsystem* Lanes = UMyLaneSubsystem::Get(this);
+	const bool bAlongLanes = Lanes && Lanes->HasLanes();
+	const float PathEndU = bAlongLanes ? Lanes->ProjectU(PathEnd) : 0.f;
+
+	for (const AAirshipPawn* Ship : AirshipSubsystem->GetAirships())
+	{
+		if (!IsValid(Ship) || Ship->IsAirshipDead())
+		{
+			continue;
+		}
+
+		if (ShipPathGrowth == EMyHexPathShipGrowth::Crewed && !CrewedShips.Contains(Ship))
+		{
+			continue;
+		}
+
+		const FVector ShipLocation = Ship->GetActorLocation();
+
+		// cm still to go to the end (negative past it along the lanes)
+		const float ToEnd = bAlongLanes
+			? PathEndU - Lanes->ProjectU(ShipLocation)
+			: static_cast<float>(FVector::Dist2D(ShipLocation, PathEnd));
+
+		if (ToEnd <= ExtendDistanceWorld)
+		{
+			UE_LOG(LogHexPath, Log, TEXT("%s: ship %s grows the path (%s, %.1f m %s)"), *GetName(), *Ship->GetName(),
+				CrewedShips.Contains(Ship) ? TEXT("player aboard") : TEXT("empty"), ToEnd / 100.f,
+				bAlongLanes ? TEXT("short of the end along the lanes") : TEXT("from the end"));
+
+			// One segment per check, as for the players
 			ExtendPath();
 			return;
 		}
