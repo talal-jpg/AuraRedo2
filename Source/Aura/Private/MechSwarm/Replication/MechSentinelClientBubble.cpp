@@ -3,7 +3,9 @@
 #include "MechSwarm/Replication/MechSentinelClientBubble.h"
 
 #include "Algo/AllOf.h"
+#include "Engine/NetConnection.h"
 #include "Engine/World.h"
+#include "HAL/IConsoleManager.h"
 #include "MassEntityManager.h"
 #include "MassExecutionContext.h"
 #include "MassReplicationSubsystem.h"
@@ -17,6 +19,29 @@
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MechSentinelClientBubble)
 
 DEFINE_LOG_CATEGORY_STATIC(LogMechSentinelReplication, Log, All);
+
+namespace MechSwarm::NetBudgetPrivate
+{
+	TAutoConsoleVariable<float> CVarNetBudgetFraction(
+		TEXT("mech.Swarm.NetBudgetFraction"),
+		0.5f,
+		TEXT("Server: share of each client's net speed (bytes/s) the sentinel swarm may use for movement updates. When the ")
+		TEXT("sentinels want more, their update intervals stretch for that client. 0 = no limit (the old behavior)."),
+		ECVF_Default);
+
+	TAutoConsoleVariable<int32> CVarNetBytesPerUpdate(
+		TEXT("mech.Swarm.NetBytesPerUpdate"),
+		64,
+		TEXT("Server: estimated bytes one sentinel movement update costs on the wire. A fast array item is sent whole: its ")
+		TEXT("ID, NetID and entity template ID (about 32 bytes) and the snapshot (about 26)."),
+		ECVF_Default);
+
+	TAutoConsoleVariable<int32> CVarNetBudgetLog(
+		TEXT("mech.Swarm.NetBudgetLog"),
+		0,
+		TEXT("Server: 1 = log each client's sentinel bandwidth demand, budget and interval scale once a second."),
+		ECVF_Default);
+}
 
 //----------------------------------------------------------------------//
 // FMechSentinelClientBubbleHandler - server
@@ -257,6 +282,55 @@ void AMechSentinelClientBubbleInfo::Tick(float DeltaTime)
 	}
 
 	Super::Tick(DeltaTime);
+}
+
+float AMechSentinelClientBubbleInfo::GetMovementIntervalScale(const uint64 FrameNumber)
+{
+	using namespace MechSwarm::NetBudgetPrivate;
+
+	if (FrameNumber == MovementFrame)
+	{
+		return MovementIntervalScale;
+	}
+
+	// A new frame: the demand summed over the previous frame sets this frame's scale. The demand uses the trait's
+	// intervals, not the stretched ones, so the scale does not feed back into itself.
+	MovementFrame = FrameNumber;
+	const float Demand = MovementDemand;
+	MovementDemand = 0.f;
+	MovementIntervalScale = 1.f;
+
+	// The bubble is owned by the client's PlayerController: its connection's net speed is what this client can receive.
+	const UNetConnection* Connection = GetNetConnection();
+	const float Fraction = CVarNetBudgetFraction.GetValueOnAnyThread();
+	if (!Connection || Connection->CurrentNetSpeed <= 0 || Fraction <= 0.f)
+	{
+		return MovementIntervalScale;
+	}
+
+	const float BudgetBytesPerSecond = Fraction * float(Connection->CurrentNetSpeed);
+	const float WantedBytesPerSecond = Demand * float(FMath::Max(1, CVarNetBytesPerUpdate.GetValueOnAnyThread()));
+	MovementIntervalScale = FMath::Max(1.f, WantedBytesPerSecond / BudgetBytesPerSecond);
+
+	if (CVarNetBudgetLog.GetValueOnAnyThread() > 0)
+	{
+		const UWorld* World = GetWorld();
+		const double Now = World ? World->GetRealTimeSeconds() : 0.0;
+		if (LastBudgetLogTime < 0.0 || Now - LastBudgetLogTime >= 1.0)
+		{
+			LastBudgetLogTime = Now;
+			UE_LOG(LogMechSentinelReplication, Log,
+				TEXT("%s: sentinels want %.1f KB/s, budget %.1f KB/s (%.0f%% of net speed %d B/s): movement intervals x%.2f"),
+				*GetName(), WantedBytesPerSecond / 1000.f, BudgetBytesPerSecond / 1000.f, Fraction * 100.f,
+				Connection->CurrentNetSpeed, MovementIntervalScale);
+		}
+	}
+	return MovementIntervalScale;
+}
+
+void AMechSentinelClientBubbleInfo::AddMovementDemand(const float UpdateInterval)
+{
+	MovementDemand += 1.f / FMath::Max(UpdateInterval, 0.01f);
 }
 
 void AMechSentinelClientBubbleInfo::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const

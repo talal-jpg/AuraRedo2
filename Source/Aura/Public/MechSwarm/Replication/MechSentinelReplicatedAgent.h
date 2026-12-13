@@ -13,7 +13,8 @@ struct FMechSentinelAttributesFragment;
 struct FMechSentinelStateFragment;
 
 /**
- * Compact per-sentinel snapshot (~23 bytes before delta compression).
+ * Compact per-sentinel snapshot (~26 bytes). A changed fast array item is sent whole (with its ID, NetID and template ID,
+ * ~60 bytes in all): there is no per-field delta. See mech.Swarm.NetBytesPerUpdate.
  * Clients do not simulate: they ease toward Position extrapolated with Velocity, and flash when a serial changes.
  */
 USTRUCT()

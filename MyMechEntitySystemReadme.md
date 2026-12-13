@@ -645,7 +645,8 @@ definition per buff (`Effect`, `Magnitude`, `Duration`, `Cooldown`, `Weight`, `M
      v
  UMechSentinelReplicator::ProcessClientReplication
    AddEntity    : FMechSentinelReplicatedData::FromEntity -> bubble.AddAgent
-   ModifyEntity : movement throttled by UpdateInterval[LOD];
+   ModifyEntity : movement throttled by UpdateInterval[LOD] x the
+                  client's bandwidth scale (see below);
                   state / health / hit / attack / buff changes at once    FMechSentinelClientBubbleHandler
    RemoveEntity : bubble.RemoveAgentChecked                                PostReplicatedAdd   : make sure the template
  UMechSentinelReplicationDestroyObserver                                                 exists, spawn entities,
@@ -656,13 +657,28 @@ definition per buff (`Effect`, `Magnitude`, `Duration`, `Cooldown`, `Weight`, `M
    FMechSentinelClientBubbleSerializer : fast array of           ----->   PreReplicatedRemove : destroy entities
    FMechSentinelFastArrayItem { NetID, TemplateID, Data }
                                                                           UMechSentinelNetSmoothingProcessor
- Data (~23 bytes): Position (0.1 cm), Velocity (1 cm/s),                    -> transform eases toward the samples
+ Data (~26 bytes): Position (0.1 cm), Velocity (1 cm/s),                    -> transform eases toward the samples
    Yaw/Pitch/Roll (16 bit), State, HealthByte, HitSerial, AttackSerial,    UMechSentinelVisualDataProcessor
    BuffMask                                                                 -> flashes on serial changes, buff fades
  AMechSentinelWaveSpawner: CurrentWaveNumber (RepNotify), WaveState, AliveCount, RemainingToSpawn (always relevant)
 ```
 
 `BuffMask` is a level, not an event: the client sets it on every update and the visuals fade toward it.
+
+**Bandwidth.** A fast array item is sent whole each time it changes: its ID, NetID and entity template ID (about 32
+bytes, the same every time) plus the ~26 byte snapshot, so about 60 bytes per sentinel update. With the suggested
+intervals 300 sentinels near a player want about 2250 updates a second, about 135 KB/s, and the engine caps a client
+connection at 100 KB/s by default. A saturated connection skips every actor until it has room again; the bubble then
+goes out as one burst with every sentinel in it, which saturates the connection for longer, and clients saw the swarm
+move about once a second (the host was fine). Two things keep that from happening:
+* `Config/DefaultEngine.ini` raises the per-client rate to 300 KB/s (`[/Script/Engine.Player]`, `IpNetDriver`,
+  `SteamSocketsNetDriver`), and `Config/DefaultGame.ini` the listen server's `GameNetworkManager` split.
+* Each client's bubble has a budget: `mech.Swarm.NetBudgetFraction` (0.5) of the connection's net speed, at
+  `mech.Swarm.NetBytesPerUpdate` (64) bytes an update. When the sentinels in a bubble want more, every movement
+  interval of that client stretches by the same factor (`AMechSentinelClientBubbleInfo::GetMovementIntervalScale`), so
+  the bubble keeps going out at every net update with what fits. State, health, hit, attack and buff changes are not
+  held back. `mech.Swarm.NetBudgetLog 1` logs each client's demand, budget and scale once a second; `stat net` on the
+  host shows the out rate. `mech.Swarm.NetBudgetFraction 0` turns the budget off.
 
 Why it works on clients:
 * **The engine's replication processor is replaced (UE 5.8.2 bug).** `UMassReplicationProcessor` runs each replicator

@@ -87,9 +87,32 @@ public:
 	/** Skips a stale client copy kept through a seamless travel (its serializer's world is gone). */
 	virtual void Tick(float DeltaTime) override;
 
+	/**
+	 * Server: how much UMechSentinelReplicator stretches this client's movement update intervals this frame (1 = the
+	 * Replication trait's UpdateInterval). Above 1 when the sentinels in this bubble want more bytes per second than their
+	 * share of the client's net speed (mech.Swarm.NetBudgetFraction). The first call of a frame turns the previous frame's
+	 * demand into the scale; later calls of the same frame return it.
+	 *
+	 * Without it a big swarm saturated the client connection (100 KB/s by default): the bubble then waited until the
+	 * connection had room again and went out as one burst of every sentinel, so clients saw them move about once a second.
+	 */
+	float GetMovementIntervalScale(uint64 FrameNumber);
+
+	/** Server: one sentinel of this bubble wants a movement update every UpdateInterval seconds (this frame). */
+	void AddMovementDemand(float UpdateInterval);
+
 protected:
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 	UPROPERTY(Replicated, Transient)
 	FMechSentinelClientBubbleSerializer SentinelSerializer;
+
+private:
+	/** Server: the frame the movement budget is on, its summed demand (updates per second) and the scale it uses. */
+	uint64 MovementFrame = 0;
+	float MovementDemand = 0.f;
+	float MovementIntervalScale = 1.f;
+
+	/** Server: last mech.Swarm.NetBudgetLog line (real time). */
+	double LastBudgetLogTime = -1.0;
 };

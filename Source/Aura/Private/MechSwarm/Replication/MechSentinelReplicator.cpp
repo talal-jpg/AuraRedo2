@@ -41,9 +41,14 @@ void UMechSentinelReplicator::ProcessClientReplication(FMassExecutionContext& Co
 			StateList[EntityIdx], AttributeList[EntityIdx], AttackList[EntityIdx]);
 	};
 
-	auto GetBubble = [&RepSharedFragment](const FMassClientHandle ClientHandle) -> FMechSentinelClientBubbleHandler&
+	auto GetBubbleInfo = [&RepSharedFragment](const FMassClientHandle ClientHandle) -> AMechSentinelClientBubbleInfo&
 	{
-		return RepSharedFragment->GetTypedClientBubbleInfoChecked<AMechSentinelClientBubbleInfo>(ClientHandle).GetSentinelSerializer().Bubble;
+		return RepSharedFragment->GetTypedClientBubbleInfoChecked<AMechSentinelClientBubbleInfo>(ClientHandle);
+	};
+
+	auto GetBubble = [&GetBubbleInfo](const FMassClientHandle ClientHandle) -> FMechSentinelClientBubbleHandler&
+	{
+		return GetBubbleInfo(ClientHandle).GetSentinelSerializer().Bubble;
 	};
 
 	auto CacheViewsCallback = [&](FMassExecutionContext& InContext)
@@ -66,15 +71,23 @@ void UMechSentinelReplicator::ProcessClientReplication(FMassExecutionContext& Co
 
 	auto ModifyEntityCallback = [&](FMassExecutionContext& InContext, const int32 EntityIdx, const EMassLOD::Type LOD, const double Time, const FMassReplicatedAgentHandle Handle, const FMassClientHandle ClientHandle)
 	{
-		FMechSentinelClientBubbleHandler& Bubble = GetBubble(ClientHandle);
+		AMechSentinelClientBubbleInfo& BubbleInfo = GetBubbleInfo(ClientHandle);
+		FMechSentinelClientBubbleHandler& Bubble = BubbleInfo.GetSentinelSerializer().Bubble;
 		const FMechSentinelReplicatedData NewData = MakeData(EntityIdx);
 
 		// The agent data in the fragment is per client (UMassReplicationProcessor swaps it in / out per client).
 		FMassReplicatedAgentData& AgentData = ReplicatedAgentList[EntityIdx].AgentData;
 		const int32 LODIndex = FMath::Clamp(int32(LOD), 0, int32(EMassLOD::Max) - 1);
-		const bool bIntervalElapsed = (Time - AgentData.LastUpdateTime) >= RepParams->UpdateInterval[LODIndex];
+		const float UpdateInterval = RepParams->UpdateInterval[LODIndex];
 
-		// Hits, attacks, state and health changes go out at once; continuous movement is throttled by LOD.
+		// The client's bandwidth budget: when this client's sentinels want more than their share of its net speed, every
+		// interval stretches by the same factor (near sentinels keep updating more often than far ones). Each update
+		// then goes out with the next bubble net update instead of piling up behind a saturated connection.
+		const float IntervalScale = BubbleInfo.GetMovementIntervalScale(GFrameCounter);
+		BubbleInfo.AddMovementDemand(UpdateInterval);
+		const bool bIntervalElapsed = (Time - AgentData.LastUpdateTime) >= UpdateInterval * IntervalScale;
+
+		// Hits, attacks, state and health changes go out at once; continuous movement is throttled by LOD and budget.
 		if (!bIntervalElapsed && !Bubble.GetAgentChecked(Handle).Data.HasDiscreteChange(NewData))
 		{
 			return;
