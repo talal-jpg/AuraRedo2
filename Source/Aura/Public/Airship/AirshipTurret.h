@@ -116,8 +116,14 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Airship|Turret")
 	float GetAimPitchDeg() const { return CurrentPitchDeg; }
 
-	/** True if WorldPoint is inside the yaw / pitch limits (+ ToleranceDeg), seen from the gun pivot. */
+	/** True if WorldPoint is inside the yaw / pitch limits (+ ToleranceDeg), seen from the gun pivot (a manned full-circle turret: pitch only). */
 	bool IsAimInArc(const FVector& WorldPoint, float ToleranceDeg = 0.f) const;
+
+	/**
+	 * True while a gunner mans it and UAirshipSettings::bMannedTurretFullCircle is on: the yaw has no limit (every
+	 * machine, from the ship's replicated station list). Unmanned (the pilot's): the mount's limits.
+	 */
+	bool HasFullYaw() const;
 
 	FVector GetMuzzleLocation() const;
 

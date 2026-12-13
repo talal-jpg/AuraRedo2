@@ -131,6 +131,7 @@ void UAirshipAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	for (int32 Cannon = 0; Cannon < Airship::NumCannons; ++Cannon)
 	{
 		Inputs.CannonAimYawDeg[Cannon] = Ship->GetCannonAimYawDeg(Cannon);
+		Inputs.CannonYawLimitDeg[Cannon] = Ship->GetCannonYawLimitDeg(Cannon);
 		Inputs.CannonAimElevDeg[Cannon] = Ship->GetCannonAimElevDeg(Cannon);
 		Inputs.CannonFireCount[Cannon] = Ship->GetCannonFireCount(Cannon);
 	}
@@ -229,9 +230,21 @@ void UAirshipAnimInstance::NativeThreadSafeUpdateAnimation(float DeltaSeconds)
 	{
 		if (bAlive)
 		{
-			const float YawTarget = FMath::Clamp(Inputs.CannonAimYawDeg[Cannon], -CannonYawLimitDeg, CannonYawLimitDeg);
+			// A manned cannon may turn past the pilot's limit (the pawn's per-cannon limit); all the way round (180) it
+			// turns the short way and stays within +-180
+			const float YawLimit = FMath::Max(CannonYawLimitDeg, Inputs.CannonYawLimitDeg[Cannon]);
+			const float YawTarget = FMath::Clamp(Inputs.CannonAimYawDeg[Cannon], -YawLimit, YawLimit);
 			const float ElevTarget = FMath::Clamp(Inputs.CannonAimElevDeg[Cannon], CannonElevMinDeg, CannonElevMaxDeg);
-			CannonYaw[Cannon] = FMath::FInterpConstantTo(CannonYaw[Cannon], YawTarget, Dt, CannonAimSlewDegPerSec);
+
+			if (YawLimit >= 179.9f)
+			{
+				const float Step = CannonAimSlewDegPerSec * Dt;
+				CannonYaw[Cannon] = FMath::UnwindDegrees(CannonYaw[Cannon] + FMath::Clamp(FMath::UnwindDegrees(YawTarget - CannonYaw[Cannon]), -Step, Step));
+			}
+			else
+			{
+				CannonYaw[Cannon] = FMath::FInterpConstantTo(CannonYaw[Cannon], YawTarget, Dt, CannonAimSlewDegPerSec);
+			}
 			const float ElevSlew = CannonElevSettleRate > 0.f
 				? FMath::Min(CannonAimSlewDegPerSec, FMath::Abs(ElevTarget - CannonElev[Cannon]) * CannonElevSettleRate)
 				: CannonAimSlewDegPerSec;

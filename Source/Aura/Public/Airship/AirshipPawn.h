@@ -444,9 +444,16 @@ public:
 	/** Server: fires the unmanned, loaded cannons of Side at AimPoint (world). Each cannon has its own reload. */
 	void FireCannons(EAirshipSide Side, const FVector& AimPoint);
 
-	/** Hull-local muzzle position and rest firing direction (outboard) of a cannon. */
+	/**
+	 * Hull-local muzzle position and rest firing direction (outboard) of a cannon. The muzzle of a MANNED cannon turns
+	 * with its aim's yaw about the carriage bone (it may turn up to UAirshipSettings::MannedCannonYawLimitDeg); an
+	 * unmanned one (the pilot's broadside) keeps the rest muzzle as before.
+	 */
 	FVector GetCannonMuzzleLocal(int32 Cannon) const;
 	FVector GetCannonRestDirLocal(int32 Cannon) const;
+
+	/** Hull-local muzzle of Cannon turned YawDeg about its carriage bone (where the rig turns the carriage). */
+	FVector GetCannonMuzzleLocal(int32 Cannon, float YawDeg) const;
 
 	/** Yaw / elevation (deg, clamped to the cannon's limits) that point Cannon at the world point Target. */
 	void ComputeCannonAim(int32 Cannon, const FVector& Target, float& OutYawDeg, float& OutElevDeg) const;
@@ -583,8 +590,14 @@ public:
 	/** The pilot's machine: the lane flies the ship and the pilot only looks and fires (the replicated lane state is Assist). */
 	bool IsLaneAssistLook() const;
 
-	/** The cannons' yaw limit (deg either side of their rest direction): the HUD's arc marks. */
+	/** The cannons' yaw limit (deg either side of their rest direction): the pilot's broadside and the HUD's arc marks. */
 	float GetCannonYawLimitDeg() const { return CannonYawLimitDeg; }
+
+	/**
+	 * One cannon's yaw limit now (every machine): CannonYawLimitDeg, or while it is manned
+	 * max(CannonYawLimitDeg, UAirshipSettings::MannedCannonYawLimitDeg) (Talal 2026-12-13: gunners look all around).
+	 */
+	float GetCannonYawLimitDeg(int32 Cannon) const;
 
 
 	// -------------------------------------------------------------------------
@@ -1518,6 +1531,13 @@ private:
 
 	// Every machine
 	void UpdateCannonAim();
+
+	/**
+	 * Every machine, after UpdateCannonAim: a manned turret's gunner stands behind the gun as it turns
+	 * (UAirshipSettings::bTurretGunnerTurnsWithGun, GetStationSeatRelativeTransform). The server's placement also
+	 * replicates with the gunner's attachment; every machine places it from its own turret copy so it never trails.
+	 */
+	void UpdateTurretGunnerSeats();
 	void UpdateFX();
 	void UpdateCamera(float DeltaSeconds);
 	void UpdateRepMode();
@@ -1810,6 +1830,8 @@ private:
 
 	// Cannons
 	FVector CannonMuzzleLocal[Airship::NumCannons];
+	/** The carriage bones at rest (hull space): the rig turns each cannon about +Z there. */
+	FVector CannonPivotLocal[Airship::NumCannons];
 	FVector CannonRestDirLocal[Airship::NumCannons];
 	float CannonAimYawDeg[Airship::NumCannons] = {};
 	float CannonAimElevDeg[Airship::NumCannons] = {};

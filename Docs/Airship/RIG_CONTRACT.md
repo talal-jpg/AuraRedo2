@@ -96,7 +96,7 @@ All `float` unless stated; created as public rig variables.
 | RotorAngleDeg_L, _R | deg, [0, 360) | rotor spin angle |
 | RudderDeg | deg, +-30 | about the hinge, hull +Z (UE), standard rotation like TurbineYawDeg: + swings the trailing edge toward UE -Y (port), so a right turn (D) is negative (sign pinned 2026-11-22) |
 | WheelAngleDeg | deg, unbounded | helm wheel angle about the axle, hull +X (UE), standard rotation: a right turn (D, clockwise as the pilot sees it) is negative (sign pinned 2026-11-22) |
-| CannonYawDeg_L1, _L2, _R1, _R2 | deg, +-20 | about hull +Z |
+| CannonYawDeg_L1, _L2, _R1, _R2 | deg, +-20 (manned: up to +-UAirshipSettings::MannedCannonYawLimitDeg, 90 by default, 2026-12-13) | about hull +Z |
 | CannonElevDeg_L1.._R2 | deg, -10..+8.75 | + raises the muzzle (8.75: the barrel meets its carriage; the C++ sends at most 8.5, eased in, since fix round 2 on 2026-11-22; 9 before session 3) |
 | CannonRecoilCm_L1.._R2 | cm, 0..60 | slide back along -aim |
 | SearchLightPanDeg | deg | shared slow pan of the 4 heads (each head may add its own offset) |

@@ -405,6 +405,7 @@ AAirshipPawn::AAirshipPawn()
 	for (int32 Cannon = 0; Cannon < Airship::NumCannons; ++Cannon)
 	{
 		CannonMuzzleLocal[Cannon] = CannonMuzzleFallback.IsValidIndex(Cannon) ? CannonMuzzleFallback[Cannon] : FVector::ZeroVector;
+		CannonPivotLocal[Cannon] = CannonCarriageFallback.IsValidIndex(Cannon) ? CannonCarriageFallback[Cannon] : CannonMuzzleLocal[Cannon];
 		CannonRestDirLocal[Cannon] = Airship::IsPortCannon(Cannon) ? FVector(0.0, -1.0, 0.0) : FVector(0.0, 1.0, 0.0);
 	}
 
@@ -655,6 +656,7 @@ void AAirshipPawn::Tick(float DeltaSeconds)
 	}
 
 	UpdateCannonAim();
+	UpdateTurretGunnerSeats();
 
 	// Server: gunners that died / left / were wrecked off their station, then the turrets' commands for this frame
 	if (HasAuthority())
@@ -2476,8 +2478,54 @@ FTransform AAirshipPawn::GetStationSeatRelativeTransform(int32 Station, const AC
 	// their gun, turret gunners the bow.
 	const int32 Slot = StationSlot(Station);
 	const float HalfHeight = (Gunner && Gunner->GetCapsuleComponent()) ? Gunner->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 90.f;
+	const FVector Lift(0.0, 0.0, HalfHeight + PilotSeatClearance);
+	const UAirshipSettings* Settings = UAirshipSettings::Get();
+
+	// A turret gunner turns with the gun (Talal 2026-12-13): the seat goes round the mount with this machine's turret
+	// yaw and faces along it, so the gunner stays behind the gun all the way round
+	if (Airship::IsTurretStation(Slot) && Settings->bTurretGunnerTurnsWithGun)
+	{
+		const AAirshipTurret* Turret = GetTurret(Airship::StationToTurret(Slot));
+
+		if (Turret && !Turret->IsTurretDestroyed())
+		{
+			const FRotator Facing(0.0, Turret->GetAimYawDeg(), 0.0);
+			const FVector Pivot = StationSeatLocal[Slot] - Settings->TurretSeatOffset;
+			return FTransform(Facing, Pivot + Facing.RotateVector(Settings->TurretSeatOffset) + Lift);
+		}
+	}
+
 	const double FacingYaw = Airship::IsCannonStation(Slot) ? (Airship::IsPortCannon(Slot) ? -90.0 : 90.0) : 0.0;
-	return FTransform(FRotator(0.0, FacingYaw, 0.0), StationSeatLocal[Slot] + FVector(0.0, 0.0, HalfHeight + PilotSeatClearance));
+	return FTransform(FRotator(0.0, FacingYaw, 0.0), StationSeatLocal[Slot] + Lift);
+}
+
+void AAirshipPawn::UpdateTurretGunnerSeats()
+{
+	if (!HullCollision || !UAirshipSettings::Get()->bTurretGunnerTurnsWithGun)
+	{
+		return;
+	}
+
+	for (int32 TurretIndex = 0; TurretIndex < Airship::NumTurrets; ++TurretIndex)
+	{
+		const int32 Station = Airship::TurretToStation(TurretIndex);
+		ACharacter* Gunner = GetStationGunner(Station);
+		USceneComponent* Root = Gunner ? Gunner->GetRootComponent() : nullptr;
+
+		// Only a gunner on its seat (attached to the hull); a moved seat or a turn of more than a hair
+		if (!Root || Root->GetAttachParent() != HullCollision)
+		{
+			continue;
+		}
+
+		const FTransform Seat = GetStationSeatRelativeTransform(Station, Gunner);
+
+		if (FVector::DistSquared(Root->GetRelativeLocation(), Seat.GetLocation()) > FMath::Square(0.5)
+			|| !Root->GetRelativeRotation().Quaternion().Equals(Seat.GetRotation(), 1.e-4))
+		{
+			Gunner->SetActorRelativeTransform(Seat);
+		}
+	}
 }
 
 FVector AAirshipPawn::GetStationRestDirLocal(int32 Station) const
@@ -3398,6 +3446,8 @@ void AAirshipPawn::RefreshCannonGeometry()
 			Carriage = CannonCarriageFallback.IsValidIndex(Cannon) ? CannonCarriageFallback[Cannon] : CannonMuzzleLocal[Cannon];
 		}
 
+		CannonPivotLocal[Cannon] = Carriage;
+
 		// Port is -Y: inboard is +Y there
 		const double Inboard = Airship::IsPortCannon(Cannon) ? 1.0 : -1.0;
 		const FVector& Offset = Settings->CannonSeatOffset;
@@ -3414,7 +3464,22 @@ void AAirshipPawn::RefreshCannonGeometry()
 
 FVector AAirshipPawn::GetCannonMuzzleLocal(int32 Cannon) const
 {
-	return CannonMuzzleLocal[FMath::Clamp(Cannon, 0, Airship::NumCannons - 1)];
+	// A manned cannon may turn far past the pilot's limit: its muzzle goes round the carriage bone with the aim. The
+	// pilot's broadside keeps the rest muzzle (unchanged: within its limit the start moves well under a metre).
+	const int32 Index = FMath::Clamp(Cannon, 0, Airship::NumCannons - 1);
+	return IsCannonManned(Index) ? GetCannonMuzzleLocal(Index, CannonAimYawDeg[Index]) : CannonMuzzleLocal[Index];
+}
+
+FVector AAirshipPawn::GetCannonMuzzleLocal(int32 Cannon, float YawDeg) const
+{
+	const int32 Index = FMath::Clamp(Cannon, 0, Airship::NumCannons - 1);
+	const FVector& Pivot = CannonPivotLocal[Index];
+	return Pivot + FQuat(FVector::UpVector, FMath::DegreesToRadians(YawDeg)).RotateVector(CannonMuzzleLocal[Index] - Pivot);
+}
+
+float AAirshipPawn::GetCannonYawLimitDeg(int32 Cannon) const
+{
+	return IsCannonManned(Cannon) ? FMath::Max(CannonYawLimitDeg, UAirshipSettings::Get()->MannedCannonYawLimitDeg) : CannonYawLimitDeg;
 }
 
 FVector AAirshipPawn::GetCannonRestDirLocal(int32 Cannon) const
@@ -3461,12 +3526,16 @@ bool AAirshipPawn::IsCannonLoadedServer(int32 Cannon, double Now) const
 void AAirshipPawn::ComputeCannonAim(int32 Cannon, const FVector& Target, float& OutYawDeg, float& OutElevDeg) const
 {
 	ComputeCannonAimRaw(Cannon, Target, OutYawDeg, OutElevDeg);
-	OutYawDeg = FMath::Clamp(OutYawDeg, -CannonYawLimitDeg, CannonYawLimitDeg);
+	const float YawLimit = GetCannonYawLimitDeg(Cannon);
+	OutYawDeg = FMath::Clamp(OutYawDeg, -YawLimit, YawLimit);
 	OutElevDeg = FMath::Clamp(OutElevDeg, CannonElevMinDeg, CannonElevMaxDeg);
 }
 
 void AAirshipPawn::ComputeCannonAimRaw(int32 Cannon, const FVector& Target, float& OutYawDeg, float& OutElevDeg) const
 {
+	// The muzzle first: OutYawDeg may be this cannon's own CannonAimYawDeg, which a manned cannon's muzzle turns with
+	// (last frame's yaw: the aim settles on it frame by frame)
+	const FVector MuzzleLocal = GetCannonMuzzleLocal(Cannon);
 	OutYawDeg = 0.f;
 	OutElevDeg = 0.f;
 
@@ -3477,7 +3546,7 @@ void AAirshipPawn::ComputeCannonAimRaw(int32 Cannon, const FVector& Target, floa
 
 	// The launch direction of the ballistic low arc (world), then yaw / elevation in the hull frame as before
 	const FTransform HullTM = HullCollision->GetComponentTransform();
-	const FVector Muzzle = HullTM.TransformPosition(GetCannonMuzzleLocal(Cannon));
+	const FVector Muzzle = HullTM.TransformPosition(MuzzleLocal);
 	FVector ToTarget = HullTM.InverseTransformVectorNoScale(ComputeCannonLaunchDir(Muzzle, Target));
 
 	if (!ToTarget.Normalize())
@@ -3626,7 +3695,7 @@ bool AAirshipPawn::IsCannonAimInArc(int32 Cannon, const FVector& AimPoint) const
 	float YawDeg = 0.f;
 	float ElevDeg = 0.f;
 	ComputeCannonAimRaw(Cannon, AimPoint, YawDeg, ElevDeg);
-	return FMath::Abs(YawDeg) <= CannonYawLimitDeg && ElevDeg >= CannonElevMinDeg && ElevDeg <= CannonElevMaxDeg;
+	return FMath::Abs(YawDeg) <= GetCannonYawLimitDeg(Cannon) && ElevDeg >= CannonElevMinDeg && ElevDeg <= CannonElevMaxDeg;
 }
 
 FVector AAirshipPawn::GetCannonDirLocal(int32 Cannon, float YawDeg, float ElevDeg) const
@@ -3821,8 +3890,9 @@ AAirshipCannonball* AAirshipPawn::SpawnCannonball(int32 Cannon, const FVector& A
 		Dir = FMath::VRandCone(Dir, FMath::DegreesToRadians(CannonSpreadDeg));
 	}
 
-	// The ball keeps the muzzle's own velocity (the ship moving and turning); a big ball never starts inside the barrel
-	const FVector Muzzle = HullTM.TransformPosition(GetCannonMuzzleLocal(Cannon));
+	// The ball keeps the muzzle's own velocity (the ship moving and turning); a big ball never starts inside the barrel.
+	// A manned cannon's muzzle at this shot's yaw.
+	const FVector Muzzle = HullTM.TransformPosition(IsCannonManned(Cannon) ? GetCannonMuzzleLocal(Cannon, YawDeg) : GetCannonMuzzleLocal(Cannon));
 	const FVector Velocity = Dir * CannonballSpeed + GetInheritedMuzzleVelocity(Muzzle);
 	const float SpawnOffset = FMath::Max(CannonSpawnForwardOffset, (BallDefaults ? BallDefaults->GetRadius() : 0.f) + 30.f);
 	const FTransform SpawnTM(Velocity.Rotation(), Muzzle + Dir * SpawnOffset);

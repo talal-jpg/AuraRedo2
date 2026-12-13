@@ -1397,3 +1397,46 @@ airship classes (built, not yet run):
 * **With the match off** two outside callers are PR A's again: the Burrower hunts a piloted free ship
   (`ABurrowerCharacter::IsLivingTarget` skips ship-borne pawns only while a match runs), and GA_GrappleSwing2 never
   anchors on a ship (`IsShipHookOn`; `UMyMatchSettings::bShipHookOutsideMatch` turns the hook on for free ships).
+
+## 17. Mounted guns turn with the gunner's view (2026-12-13)
+
+Talal: "the turrets, when being mounted, only can look around a certain distance ... I want the player to be able to
+look all around, while mounting turrets and cannons have the same issue as well, and also keeping the airship driving
+and shooting the same as it is now."
+
+**Why it stopped.** The gunner's camera was never limited (UAirshipPilotComponent::OnGunnerLook adds yaw / pitch to the
+controller with no clamp). The guns were: a manned cannon used the same CannonYawLimitDeg (20 deg either side of
+straight outboard) as the pilot's broadside, and a manned turret the mount's limits (TurretMounts: 110 deg outboard,
+30 deg inboard). Past those the gun waited at its limit and the HUD said OUT OF ARC.
+
+**What changed (manned guns only; the pilot's broadside and unmanned turrets are as before):**
+
+| | Setting (Project Settings > Game > Airship, Stations) | Default |
+|---|---|---|
+| Manned turret yaw | `bMannedTurretFullCircle` | true: all the way round (pitch limits unchanged) |
+| Turret gunner turns with the gun | `bTurretGunnerTurnsWithGun` | true: the seat (TurretSeatOffset) goes round the mount with the turret's yaw and faces along it |
+| Manned cannon yaw | `MannedCannonYawLimitDeg` | 90: its whole side, bow to stern; 180 = all the way round |
+
+* `AAirshipTurret::HasFullYaw()` (manned + the setting, every machine from the replicated station list): UpdateAim
+  doesn't clamp the yaw and turns the short way round within +-180 (also used to come back inside the limits when the
+  gunner leaves); IsAimInArc checks pitch only. AimYawQ (hundredths of a degree, int16) holds +-180.
+* `AAirshipPawn::GetCannonYawLimitDeg(Cannon)`: max(CannonYawLimitDeg, MannedCannonYawLimitDeg) while manned. Used by
+  ComputeCannonAim (the barrel and the ball) and IsCannonAimInArc (the gunner HUD); the anim instance gets it per
+  cannon (FInputs::CannonYawLimitDeg) and turns the short way round at 180. The rig has no yaw clamp.
+* A manned cannon's muzzle turns about its carriage bone with the yaw (`GetCannonMuzzleLocal(Cannon, YawDeg)`,
+  CannonPivotLocal from the carriage bones), so the ball starts at the barrel's real muzzle; the aim settles on it
+  frame by frame. Unmanned cannons keep the rest muzzle: the broadside is unchanged.
+* `UpdateTurretGunnerSeats` (every machine, after UpdateCannonAim): a turret gunner attached to the hull is placed at
+  GetStationSeatRelativeTransform, which now follows the turret's yaw. The server's placement replicates with the
+  gunner's attachment; each machine also places it from its own turret copy (the gunner's own machine: its predicted
+  aim), so the gunner doesn't trail the gun.
+
+**To check in PIE.** (1) A turret gunner looking aft, inboard and outboard: the gun follows, the gunner stays behind
+it. Aimed inboard past about 30 deg, the seat is over the side rail (the mount is 5 cm from the rail and the seat 1 m
+behind the gun); if that looks wrong, turn `bTurretGunnerTurnsWithGun` off (the barrel then swings over the gunner when
+aiming back). (2) A cannon gunner aiming bow and stern: the carriage turns 90 deg, the ball leaves the muzzle, the
+barrel doesn't clip the bulwark (the rig's 20 deg came from the Blender clearance sweep; 90 was never swept). The
+barrel slews at 45 deg/s, so a 90 deg swing takes 2 s while the ball already leaves along the aim. (3) The pilot's
+broadside, bow-arc turret fire and Point & Fly gun lock: unchanged. (4) Listen and client: the gunner's own view, other
+players see the gunner and gun turn together. Rounds and balls fired across the own ship pass through it (they
+already ignore their own ship and crew).

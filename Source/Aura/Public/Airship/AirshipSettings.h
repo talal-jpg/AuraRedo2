@@ -255,6 +255,30 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Stations")
 	FVector TurretSeatOffset = FVector(-100.0, 0.0, 0.0);
 
+	/**
+	 * A MANNED turret turns all the way round with its gunner's view (Talal 2026-12-13: "look all around"); false = the
+	 * mount's yaw limits (TurretMounts) as before. An unmanned turret (the pilot's, DriverTurretArcDeg) keeps the mount's
+	 * limits either way. Its rounds already pass through its own ship and crew.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Stations")
+	bool bMannedTurretFullCircle = true;
+
+	/**
+	 * A manned turret's gunner turns with the gun: the seat (TurretSeatOffset) goes round the mount with the turret's yaw
+	 * and faces along it, so the gunner always stands behind the gun. Off: the seat stays where it is (the barrel then
+	 * swings over the gunner when it aims back). Note: aimed inboard past about 30 deg, the seat is over the deck's side rail.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Stations")
+	bool bTurretGunnerTurnsWithGun = true;
+
+	/**
+	 * A MANNED cannon's yaw limit (deg either side of its rest direction, straight outboard). 90 = its whole side, bow to
+	 * stern; 180 = all the way round (then it can fire across its own deck). Never below AAirshipPawn::CannonYawLimitDeg,
+	 * which the pilot's broadside keeps.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Stations", meta = (ClampMin = "0.0", ClampMax = "180.0"))
+	float MannedCannonYawLimitDeg = 90.f;
+
 	/** Where a cannon gunner gets off, from the seat (cm, Y inboard and mirrored like the seat), then dropped onto the hull top. */
 	UPROPERTY(Config, EditAnywhere, Category = "Stations")
 	FVector CannonExitOffset = FVector(0.0, 120.0, 0.0);
