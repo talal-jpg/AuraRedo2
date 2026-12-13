@@ -112,9 +112,17 @@ every frame. This depends on the anim node's **Transfer Input Pose** (Step 6).
    `CR_Burrower` (this rig), `ABP_Burrower`, `BP_Burrower`.
 3. **Physics asset requirements for the rig ragdoll** (the same asset gives the C++ hit collision and the C++ fallback
    ragdoll):
-   * Bodies **only on J0_Head..J4_Tail**. Delete any auto-generated bodies on `root`, `Rotor` and the pipe bones.
-     The rig handles the pipes, and the Rotor is re-attached by the rig. A Rotor body would be parented to `root` and
-     would fall off on its own in the C++ fallback ragdoll.
+   * Colliding bodies **only on J0_Head..J4_Tail**. Delete any auto-generated bodies on `root`, `Rotor` and the pipe
+     bones. The rig handles the pipes, and the Rotor is re-attached by the rig. A Rotor body would be parented to `root`
+     and would fall off on its own in the C++ fallback ragdoll.
+   * **Since 2026-12-13 the asset also holds the two upper armoured hoses** (4.2): 14 bodies on
+     `pipe_upperhose_l_01.._07, _end` and `pipe_upperhose_r_01.._05, _end` and 12 constraints between neighbours
+     inside each hose (none to J1). Physics Type **Kinematic** (the mesh never simulates them; the rig turns the
+     middle ones Simulated), Collision Response **Disabled** (NoCollision in the rig, no hits on the mesh, skipped by
+     the C++ bridge check), not in the bounds, mass override 20 kg, damping 0.5 / 2.0; capsule from the bone to its
+     child (radius L/8, core 0.75 L), `_end` a 6 cm ball (0.5 cm core); constraints linear locked, 12° soft limits
+     (stiffness 157.9, damping 25.1), no drive. `bw_03_physics_asset.py` builds all of it (`ADD_HOSE_BODIES`). The
+     cables and side hoses (4.3) stay Dynamics particles in the rig: a physics asset cannot hold them.
    * Simple capsules along the body (component X). Suggested sizes, from the skinned-vertex bounds per joint
      (centre, radius, core length along X; they meet without overlapping):
 
@@ -369,6 +377,19 @@ plus `Spawn Physics Joint` per J1..J4 with `Make Articulation Joint Data` `Angul
 as in 4.2.
 
 ### 4.2 Upper armoured hoses: rigid-body solver (part c)
+
+> **2026-12-13: the bodies and joints now come from PA_Burrower** (Talal: make them in the physics asset and import
+> them in the rig). `bw_04_control_rig.py` (deviation 30, default `HOSE_BODIES_FROM = 'asset'`) builds C4 as below,
+> then **`HoseFromPA`** = Instantiate From Physics Asset (`PhysicsSolverComponentKey` = HOSE_SOLVER,
+> `bUseAutomaticSolver` False, `PhysicsAsset` PA_Burrower, `BonesToUse` = the 14 hose bones, `bEnableJoints` True,
+> **`bEnableDrives` False**, `bMakeHelperBodies` False), **`HoseSim_<b>`** = Set Physics Body Movement Mode Simulated on
+> `_02.._NN` (the asset's Kinematic maps to Kinematic, so `_01` and `_end` stay pinned), and **`HoseDrive_<b>`** = Set
+> Physics Joint Drive Properties on `comp(b, 'PhysicsJoint')` for every joint, its drive linked from `HoseDriveData`
+> (C5, unchanged). The rig keeps the drive because an imported drive gets `bUseSkeletalAnimation` false
+> (RigPhysicsExecution.cpp:542-548) and the hose drive must follow the animated pose. Component keys are the same as
+> before, so 4.4, 5.5 and 5.6 do not change. `HoseJointData` and the C6 Spawn nodes below are the old route
+> (`HOSE_BODIES_FROM = 'rig'`), kept for the before/after comparison in `bw_04b_cr_check.py`; their values are what
+> bw_03 now writes into the asset. PC steps: `HOSES_FROM_PA_PC_CHECKS.md`.
 
 **C4 `Spawn Physics Solver`**, name `HoseSolver`, `Owner = J1_Forequarters`, so the key is (J1_Forequarters,
 PhysicsSolver):

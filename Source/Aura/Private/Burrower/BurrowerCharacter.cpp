@@ -1441,7 +1441,9 @@ void ABurrowerCharacter::BuildBridgeTouchShapes()
 		BridgeBodyLength = Body.IsValid ? Body.GetSize().Size() : BurrowerCharacterPrivate::BridgeBodyLengthFallback;
 	};
 
-	// Every capsule of every body of the physics asset, in its bone's space (as the hit bodies sit)
+	// Every capsule of every colliding body of the physics asset, in its bone's space (as the hit bodies sit).
+	// Bodies with Collision Response Disabled never touch anything: PA_Burrower's 14 hose bodies, which only the
+	// Control Rig simulates (bw_03_physics_asset.py, 2026-12-13); they lie inside the five body capsules anyway.
 	const UPhysicsAsset* PhysicsAsset = MeshComp ? MeshComp->GetPhysicsAsset() : nullptr;
 
 	if (PhysicsAsset && RefSkeleton)
@@ -1450,7 +1452,7 @@ void ABurrowerCharacter::BuildBridgeTouchShapes()
 		{
 			const int32 BoneIndex = Setup ? RefSkeleton->FindBoneIndex(Setup->BoneName) : INDEX_NONE;
 
-			if (BoneIndex == INDEX_NONE)
+			if (BoneIndex == INDEX_NONE || Setup->CollisionReponse == EBodyCollisionResponse::BodyCollision_Disabled)
 			{
 				continue;
 			}

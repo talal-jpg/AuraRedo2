@@ -36,6 +36,13 @@
 #      SolverSettings.WorldCollisionType == All (the hex tiles are WorldDynamic, Static gathers WorldStatic only) and
 #      WorldCollisionBoundsExpansion >= 2.0 (the gathered world objects lag one frame); IncludePhysics True,
 #      IncludeQuery False. Graph read-back only: there is no world here, the landing itself is PIE check (n).
+#  10. Hose bodies from PA_Burrower (2026-12-13, bw_04 deviation 30): the graph has HoseFromPA (PA_Burrower, Bone Mask =
+#      the 14 hose bones, joints on, drives off, no helper bodies), HoseSim_<b> Simulated on the 10 middle bodies and
+#      HoseDrive_<b> on every joint, its drive linked from HoseDriveData; no stray components (a ragdoll that also
+#      imported the hose joints would add duplicates). RUN_PHYSICS_CHECKS: the hoses swing under a moving J1 (wave +
+#      FollowYawDeg1), sampled after 30/60/90/120 frames, written to Saved/Burrower/bw04b_hose_motion_<route>.json
+#      (route = asset or rig) and compared with the other route's file when it exists (before/after: build with
+#      BW04_HOSE_BODIES_FROM = 'rig', run this, build again with 'asset', run this).
 #   Recipe Step 8.3-8.6 (visualization in the rig editor, PIE, stat anim) stay manual.
 #
 # Options (send a wrapper that sets them, then exec()s this file): BW04B_RUN_NUMERIC, BW04B_RUN_PHYSICS_CHECKS.
@@ -365,6 +372,44 @@ def _check_world_collision(gr):
             warn)
 
 
+def _check_hoses_from_pa(gr, present):
+    """bw_04 deviation 30: hose bodies and joints imported from PA_Burrower, drive set by the rig."""
+    pa = _pin_default(gr, 'HoseFromPA.PhysicsAsset') or ''
+    _ok('PA_Burrower' in pa, 'HoseFromPA.PhysicsAsset = %s (PA_Burrower)' % pa)
+    _ok('J1_Forequarters' in (_pin_default(gr, 'HoseFromPA.PhysicsSolverComponentKey') or ''),
+        'HoseFromPA imports into the hose solver (J1_Forequarters, PhysicsSolver)')
+    for flag, want in (('bUseAutomaticSolver', 'false'), ('bEnableJoints', 'true'), ('bEnableDrives', 'false'),
+                       ('bMakeHelperBodies', 'false')):
+        v = _pin_default(gr, 'HoseFromPA.' + flag)
+        _ok(v is not None and v.lower() == want, 'HoseFromPA.%s = %s (want %s)' % (flag, v, want))
+    mask = _pin_default(gr, 'HoseFromPA.BonesToUse') or ''
+    hb = [b for ch, _ in HOSE_CHAINS for b in chain_bones(ch)]
+    miss = [b for b in hb if ('"%s"' % b) not in mask and ('=%s)' % b) not in mask]
+    _ok(not miss and not any(b in mask for b in BODY), 'HoseFromPA Bone Mask = the %d hose bones only%s'
+        % (len(hb), (' (missing: %s)' % ', '.join(miss[:4])) if miss else ''))
+    bad = []
+    for ch, _ in HOSE_CHAINS:
+        bs = chain_bones(ch)
+        for b in bs[1:-1]:
+            mt = _pin_default(gr, 'HoseSim_%s.MovementType' % b)
+            key = _pin_default(gr, 'HoseSim_%s.PhysicsBodyComponentKey' % b) or ''
+            if not (_enum_is(mt, 'Simulated') and b in key):
+                bad.append('HoseSim_%s (%s, %s)' % (b, mt, key))
+        for b in bs[1:]:
+            n = 'HoseDrive_' + b
+            if n not in present:
+                bad.append(n + ' missing')
+                continue
+            src = []
+            for p in gr.pins(n):
+                if not p['exec']:
+                    src += _pin_linked_from(gr, n + '.' + str(p['name'])) or []
+            if not any(x.startswith('HoseDriveData.') for x in src):
+                bad.append(n + ' drive not linked from HoseDriveData')
+    _ok(not bad, 'HoseSim_* Simulated on the 10 middle bodies, HoseDrive_* on all 12 joints with HoseDriveData%s'
+        % ((' - ' + '; '.join(bad[:6])) if bad else ''))
+
+
 def _check_order(order, expected, label):
     present = [n for n in expected if n in order]
     idx = [order.index(n) for n in present]
@@ -433,11 +478,18 @@ def _check_graph(rig, summary):
     _ok(not off, 'every mutable node is on an execution chain%s' % ((' (not: %s)' % ', '.join(off)) if off else ''))
 
     hose_c = []
+    hose_from_pa = 'HoseFromPA' in set(n.get_name() for n in nodes)     # bw_04 deviation 30
     for ch, _ in HOSE_CHAINS:
-        for k, b in enumerate(chain_bones(ch)):
+        bs = chain_bones(ch)
+        if hose_from_pa:
+            hose_c += ['HoseSim_' + b for b in bs[1:-1]] + ['HoseDrive_' + b for b in bs[1:]]
+            continue
+        for k, b in enumerate(bs):
             hose_c.append('HoseBody_' + b)
             if k:
                 hose_c.append('HoseJoint_' + b)
+    if hose_from_pa:
+        hose_c.insert(0, 'HoseFromPA')
     wire_names = [c for c, _ in WIRE_CHAINS]
     side_first = [c for c in wire_names if c.startswith('pipe_side')] + [c for c in wire_names if not c.startswith('pipe_side')]
     exp_c = (['ConstructionEvent', 'RagdollSolver', 'RagdollFromPA'] +
@@ -464,6 +516,8 @@ def _check_graph(rig, summary):
         _check_kick_graph(gr, present, branches)
     if 'RagdollSolver' in present:
         _check_world_collision(gr)
+    if 'HoseFromPA' in present:
+        _check_hoses_from_pa(gr, present)
     summary['graph'] = {'nodes': len(nodes), 'links': len(links), 'events': events, 'by_struct': by_struct,
                         'by_stage': by_stage, 'chains': chains, 'branches': branches}
     return present
@@ -730,6 +784,11 @@ def _physics_tests(rig, summary, present):
         extra = sorted(set(k[1] for k in keys) - set(k[1] for k in exp))
         if extra:
             info('other component names present: %s' % ', '.join(extra))
+        stray = sorted(k for k in keys if k not in set(exp))
+        _ok(not stray, 'no component beyond the expected ones%s' % (
+            (' - %d more: %s (hose bones here mean an import that should be masked picked up the hose bodies or '
+             'joints of PA_Burrower, bw_04 deviation 30)' % (len(stray), ', '.join('%s/%s' % k for k in stray[:10])))
+            if stray else ''), warn)
         res['components'] = len(keys)
     if r is not None and 'Kick_Branch' in present:
         done = _var_text(inst, 'bDeathKickDone')
@@ -786,6 +845,66 @@ def _physics_tests(rig, summary, present):
             _ok(e < 0.5, 'dead: %s_end follows J1_Forequarters (%.3f cm off)' % (ch, e))
         res['dead_drop_cm'] = drop
     summary['physics'] = res
+
+
+# ---------------------------------------------------------------------------- hose motion (2026-12-13)
+HOSE_TRACE_FRAMES = (30, 60, 90, 120)   # dt 1/60: samples after 0.5 / 1 / 1.5 / 2 s
+HOSE_PARITY_CM = 1.5                    # asset vs rig route, per bone and sample
+
+
+def _hose_motion_tests(rig, summary, present):
+    """bw_04 deviation 30: the hoses swinging under a moving J1 (wave + a FollowYawDeg1 sway). Written per route
+    (asset = HoseFromPA, rig = Spawn nodes) and compared with the other route's file if there is one."""
+    if 'HoseSolver' not in present or 'StepHoses' not in present:
+        warn('no hose solver (stage hoses off?): hose motion test skipped')
+        return
+    route = 'asset' if 'HoseFromPA' in present else 'rig'
+    hose = [b for ch, _ in HOSE_CHAINS for b in chain_bones(ch)]
+    mid = [b for ch, _ in HOSE_CHAINS for b in chain_bones(ch)[1:-1]]
+
+    def inputs(f):
+        t = f / 60.0
+        return _quiet({'WaveAmplitudeDeg': 10.0, 'WavePitchAmplitudeDeg': 5.0, 'WavePhasePerJointDeg': 65.0,
+                       'WaveTime': 0.8 * t, 'RotorAngleDeg': 0.0, 'bIsDead': False,
+                       'FollowYawDeg1': 8.0 * math.sin(math.pi * t)})
+
+    samples, lag, bad = {}, 0.0, []
+    for n in HOSE_TRACE_FRAMES:
+        r = _run(rig, 'bw04b_hose_%s_%d' % (route, n), ['J1_Forequarters'] + hose, inputs, frames=n)
+        if r is None:
+            return
+        B = r['bones']
+        bad += [b for b in hose if not finite(B[b]['global_pos'] + B[b]['global_quat'])]
+        samples[str(n)] = dict((b, B[b]['global_pos']) for b in hose)
+        for b in mid:   # how far the simulated bones are from where a rigid hose on J1 would put them
+            lag = max(lag, H.dist(B[b]['global_pos'], follow_pos(B['J1_Forequarters'], B[b]['rest_pos'])))
+    _ok(not bad, 'hose motion (%s route): all hose bones finite%s' % (route, (' (NaN/inf: %s)' % ', '.join(sorted(set(bad))[:6]))
+                                                                      if bad else ''))
+    _ok(0.05 < lag < 60.0, 'hose motion (%s route): the middle bones trail a rigid J1 by up to %.2f cm (moving, not '
+        'exploding)' % (route, lag), warn)
+    data = {'route': route, 'frames': list(HOSE_TRACE_FRAMES), 'samples': samples, 'max_lag_cm': lag}
+    H.write_json('bw04b_hose_motion_' + route, data)
+    other = 'rig' if route == 'asset' else 'asset'
+    try:
+        o = H.read_json('bw04b_hose_motion_' + other)
+    except (OSError, ValueError):
+        info('hose motion: no bw04b_hose_motion_%s.json yet; build the %s route and run bw_04b again to compare'
+             % (other, other))
+        summary['hose_motion'] = data
+        return
+    worst, where = 0.0, ''
+    for n, bones in samples.items():
+        for b, pos in bones.items():
+            q = (o.get('samples', {}).get(n) or {}).get(b)
+            if q is None:
+                continue
+            d = H.dist(pos, q)
+            if d > worst:
+                worst, where = d, '%s after %s frames' % (b, n)
+    _ok(worst <= HOSE_PARITY_CM, 'hose motion asset vs rig route: largest difference %.2f cm (%s; allowed %.1f cm; '
+        'lag %.2f vs %.2f cm)' % (worst, where or '-', HOSE_PARITY_CM, lag, float(o.get('max_lag_cm', -1))), warn)
+    data['compare'] = {'other': other, 'max_diff_cm': worst, 'where': where}
+    summary['hose_motion'] = data
 
 
 # ---------------------------------------------------------------------------- death kick (2026-11-22)
@@ -923,7 +1042,7 @@ def _bw04b_main():
                 for line in traceback.format_exc().rstrip().split('\n'):
                     print('INFO:   ' + line)
     if RUN_PHYSICS_CHECKS:
-        for fn in (_physics_tests, _kick_tests):
+        for fn in (_physics_tests, _hose_motion_tests, _kick_tests):
             try:
                 fn(rig, summary, present)
             except Exception as e:  # noqa: BLE001

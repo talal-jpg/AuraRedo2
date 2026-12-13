@@ -129,6 +129,24 @@
 #     The mesh fallback needs a matching C++ line (BurrowerCharacter.cpp HandleBurrowerDeath: block WorldDynamic).
 # Kept on purpose (research mentions it as an option, not as required): RagDamp AngularDamping 1.0 (removes ~63 % of
 # the death spin per second; 0.2-0.3 keeps the corpse curving longer).
+#
+# 2026-12-13 (Talal: the hose bodies are made in the physics asset and the rig imports them):
+# 30. Hose bodies from PA_Burrower (HOSE_BODIES_FROM 'asset', the default). bw_03 now puts the 14 hose bodies and 12
+#     hose joints into PA_Burrower (Kinematic, Collision Response Disabled, 20 kg, damping 0.5 / 2.0, 12 deg soft
+#     limits, linear locked: the values of the old HOSE_BODY_PINS / HoseJointData). Block 4.2 becomes HoseSolver
+#     (unchanged) -> HoseFromPA (Instantiate From Physics Asset into HOSE_SOLVER, Bone Mask = the 14 hose bones, joints
+#     on, drives OFF, no helper bodies) -> HoseSim_<b> (Set Physics Body Movement Mode Simulated on the 10 middle
+#     bodies: Instantiate maps every Physics Type except Simulated to Kinematic, so _01 and _end stay Kinematic) ->
+#     HoseDrive_<b> (Set Physics Joint Drive Properties on K(b, PhysicsJoint), DriveData <- HoseDriveData, the same
+#     drive as before). The rig sets the drive because Instantiate turns bUseSkeletalAnimation off when it imports
+#     drives (notes_cr_plugins, RigPhysicsExecution.cpp:542-548) and the hose drive must follow the animated pose; the
+#     airship's CR uses the same pattern. Component keys do not change (Instantiate names bodies PhysicsBody and joints
+#     PhysicsJoint on the child bone, like the Spawn nodes did), so StepHoses, InstHoses and the re-pin are unchanged.
+#     HOSE_BODIES_FROM 'rig' builds the 2026-11-21 block (Spawn Physics Body / Joint + HoseJointData) for a
+#     before/after comparison: bw_04b writes Saved/Burrower/bw04b_hose_motion_<route>.json and compares the two.
+#     NOT VERIFIED offline (no engine source in the cloud): the setter's struct and pin names. The script uses the
+#     first struct of JOINT_DRIVE_STRUCTS that loads (else it lists the ControlRigPhysics structs with Joint and Drive
+#     in the name), finds the key and drive pins by type on a probe node and prints what it used.
 # =====================================================================================================================
 
 import importlib
@@ -149,6 +167,7 @@ ROTOR_MODE = 'subpin'                # 'subpin' (Spin quat -> Rotor_M1.A.Rotatio
 INSTANTIATE_IN_CONSTRUCTION = True   # recipe 4.4
 PIN_ROOT_PARTICLES = True            # recipe C9 pins _01 too (redundant in 5.8, harmless)
 DEATH_KICK = True                    # deviation 25: death velocity kick before StepRagdoll (part of stage 'ragdoll')
+HOSE_BODIES_FROM = 'asset'           # deviation 30: 'asset' (import from PA_Burrower) or 'rig' (2026-11-21 Spawn nodes)
 ABORT_ON_PIN_PROBE_FAIL = True
 SAVE_ON_FAIL = False
 
@@ -156,7 +175,7 @@ _bw04_g = globals()
 if 'BW04_STAGES' in _bw04_g:
     STAGES.update(dict(_bw04_g.pop('BW04_STAGES')))
 for _bw04_k in ('MODE', 'RECREATE_EVEN_IF_REFERENCED', 'ROTOR_MODE', 'INSTANTIATE_IN_CONSTRUCTION',
-                'PIN_ROOT_PARTICLES', 'DEATH_KICK', 'ABORT_ON_PIN_PROBE_FAIL', 'SAVE_ON_FAIL'):
+                'PIN_ROOT_PARTICLES', 'DEATH_KICK', 'HOSE_BODIES_FROM', 'ABORT_ON_PIN_PROBE_FAIL', 'SAVE_ON_FAIL'):
     if 'BW04_' + _bw04_k in _bw04_g:
         _bw04_g[_bw04_k] = _bw04_g.pop('BW04_' + _bw04_k)
 
@@ -314,6 +333,29 @@ HOSE_DRIVE_DATA_PINS = {'bEnableAngularDrive': True, 'AngularDriveMode': 'SLERP'
 HOSE_BODY_PINS = {'Solver.bUseAutomaticSolver': False, 'Dynamics.MassOverride': 20.0, 'Dynamics.LinearDamping': 0.5,
                   'Dynamics.AngularDamping': 2.0, 'BodyData.CollisionType': 'NoCollision'}
 HOSE_END_SPHERES = '((Radius=6.0))'                      # Collision.Spheres on the leaf _end body
+# deviation 30: the same bodies and joints imported from PA_Burrower (bw_03 ADD_HOSE_BODIES)
+HOSE_BONES = [b for c, _ in HOSE_CHAINS for b in chain_bones(c)]
+HOSE_SIM_BONES = [b for c, _ in HOSE_CHAINS for b in chain_bones(c)[1:-1]]     # _02 .. _NN: Simulated
+HOSE_JOINT_BONES = [b for c, _ in HOSE_CHAINS for b in chain_bones(c)[1:]]     # each joint is keyed on its child bone
+HOSE_FROM_PA_PINS = {                                    # pins as C2 (RigPhysicsExecution.h:172-260)
+    'PhysicsSolverComponentKey': HOSE_SOLVER,
+    'bUseAutomaticSolver': False,
+    'PhysicsAsset': H.PA_OBJECT_PATH,
+    'BonesToUse': arr([bone(b) for b in HOSE_BONES]),
+    'bEnableJoints': True,
+    'bEnableDrives': False,       # an imported drive gets bUseSkeletalAnimation false; HoseDrive_* set the rig's drive
+    'bAddSimSpaceControl': False,
+    'bAddParentSpaceControl': False,
+    'bMakeHelperBodies': False,
+}
+HOSE_MOVE_PINS = {'MovementType': 'Simulated'}           # HoseSim_<b>, + PhysicsBodyComponentKey
+# "Set Physics Joint Drive Properties" (any event; research_control_rig.md 7a: RigPhysicsJointExecution.cpp:69-199).
+# NOT verified offline: the first struct that loads is used, its key and drive pins are found by type in the probe.
+JOINT_DRIVE_STRUCTS = [P + 'RigUnit_HierarchySetJointDriveData', P + 'RigUnit_HierarchySetPhysicsJointDriveData',
+                       P + 'RigUnit_HierarchySetJointDrive', P + 'RigUnit_SetPhysicsJointDriveData']
+K_JOINT_DRIVE = JOINT_DRIVE_STRUCTS[0]
+JOINT_DRIVE_KEY_PIN = 'PhysicsJointComponentKey'         # guesses, replaced by what the probe finds
+JOINT_DRIVE_DATA_PIN = 'DriveData'
 WIRE_SOLVER_PINS = {                                     # C7 (RigDynamicsData.h:136-404)
     'Owner': bone('root'),
     'SolverComponentName': 'DynamicsSolver',
@@ -385,8 +427,9 @@ KICK_FORCE_PINS = {                                      # PhysicsControlData.h:
 # struct path -> every pin path (relative to the node) the build sets or links on it
 PINS_USED = {
     P + 'RigUnit_SpawnPhysicsSolver': set(RAGDOLL_SOLVER_PINS) | set(HOSE_SOLVER_PINS) | {'PhysicsSolverComponentKey'},
-    P + 'RigUnit_HierarchyInstantiateFromPhysicsAsset': set(RAGDOLL_FROM_PA_PINS),
-    P + 'RigUnit_HierarchySetPhysicsBodyMovementType': {'PhysicsBodyComponentKey'} | set(RAG_MOVE_PINS),
+    P + 'RigUnit_HierarchyInstantiateFromPhysicsAsset': set(RAGDOLL_FROM_PA_PINS) | set(HOSE_FROM_PA_PINS),
+    P + 'RigUnit_HierarchySetPhysicsBodyMovementType': {'PhysicsBodyComponentKey'} | set(RAG_MOVE_PINS) | set(HOSE_MOVE_PINS),
+    K_JOINT_DRIVE: {JOINT_DRIVE_KEY_PIN, JOINT_DRIVE_DATA_PIN},   # deviation 30 (re-keyed by _bw04_set_joint_drive)
     P + 'RigUnit_HierarchySetPhysicsBodyDamping': {'PhysicsBodyComponentKey'} | set(RAG_DAMP_PINS),
     P + 'RigUnit_MakeArticulationJointData': set(HOSE_JOINT_DATA_PINS) | {'JointData'},
     P + 'RigUnit_MakeArticulationDriveData': set(HOSE_DRIVE_DATA_PINS) | {'DriveData'},
@@ -551,9 +594,12 @@ def _bw04_needed_paths():
                  S['MathQuaternionRotateVector'], S['MathFloatRad'], S['MathQuaternionFromAxisAndAngle'],
                  S['MathTransformMul'], S['SetRotation'], S['MathQuaternionMul']]   # last two: 'two_set' fallback
     if STAGES['hoses']:
-        need += [P + 'RigUnit_SpawnPhysicsSolver', P + 'RigUnit_MakeArticulationJointData',
-                 P + 'RigUnit_MakeArticulationDriveData', P + 'RigUnit_AddPhysicsBody', P + 'RigUnit_AddPhysicsJoint',
-                 P + 'RigUnit_StepPhysicsSolver1']
+        need += [P + 'RigUnit_SpawnPhysicsSolver', P + 'RigUnit_MakeArticulationDriveData', P + 'RigUnit_StepPhysicsSolver1']
+        if HOSE_BODIES_FROM == 'asset':                  # deviation 30
+            need += [P + 'RigUnit_HierarchyInstantiateFromPhysicsAsset', P + 'RigUnit_HierarchySetPhysicsBodyMovementType',
+                     K_JOINT_DRIVE]
+        else:
+            need += [P + 'RigUnit_MakeArticulationJointData', P + 'RigUnit_AddPhysicsBody', P + 'RigUnit_AddPhysicsJoint']
     if STAGES['wires']:
         need += [D + 'RigUnit_SpawnDynamicsSolver1', D + 'RigUnit_SpawnDynamicsChains',
                  D + 'RigUnit_HierarchySetDynamicsParticleMovementType', D + 'RigUnit_SpawnDynamicsCollider',
@@ -588,8 +634,105 @@ def _bw04_load_struct(p):
         return None
 
 
+def _bw04_hoses_from_pa():
+    return STAGES['hoses'] and HOSE_BODIES_FROM == 'asset'
+
+
+def _bw04_set_joint_drive(struct_path, key_pin, data_pin):
+    """Deviation 30: switch the joint drive setter to what the engine has (struct, key pin, drive pin)."""
+    global K_JOINT_DRIVE, JOINT_DRIVE_KEY_PIN, JOINT_DRIVE_DATA_PIN
+    PINS_USED.pop(K_JOINT_DRIVE, None)
+    K_JOINT_DRIVE, JOINT_DRIVE_KEY_PIN, JOINT_DRIVE_DATA_PIN = struct_path, key_pin, data_pin
+    PINS_USED[K_JOINT_DRIVE] = {JOINT_DRIVE_KEY_PIN, JOINT_DRIVE_DATA_PIN}
+
+
+def _bw04_resolve_joint_drive_struct():
+    """Deviation 30: the first JOINT_DRIVE_STRUCTS entry that loads. If none does, list the ControlRigPhysics structs
+    whose name has Joint and Drive in it (the step 3 check then fails on the first candidate and nothing is built)."""
+    if not _bw04_hoses_from_pa():
+        return
+    for p in JOINT_DRIVE_STRUCTS:
+        if _bw04_load_struct(p) is not None:
+            if p != K_JOINT_DRIVE:
+                _bw04_set_joint_drive(p, JOINT_DRIVE_KEY_PIN, JOINT_DRIVE_DATA_PIN)
+            info('joint drive setter (deviation 30): %s' % p)
+            return
+    found = []
+    try:
+        for st in unreal.ObjectIterator(unreal.ScriptStruct):
+            path = st.get_path_name()
+            short = path.rsplit('.', 1)[-1]
+            if path.startswith(P) and 'Joint' in short and 'Drive' in short:
+                found.append(path)
+    except Exception as e:  # noqa: BLE001
+        warn('cannot list the ControlRigPhysics structs (%s)' % e)
+    fail('no joint drive setter among %s. ControlRigPhysics structs with Joint and Drive in the name: %s. Put the '
+         'right one first in JOINT_DRIVE_STRUCTS (or BW04_HOSE_BODIES_FROM = \'rig\').'
+         % (', '.join(x.rsplit('.', 1)[1] for x in JOINT_DRIVE_STRUCTS), ', '.join(sorted(found)) or 'none found'))
+
+
+def _bw04_resolve_joint_drive_pins(b):
+    """Deviation 30: on a throw-away setter node, the joint key pin (FRigComponentKey) and the drive pin
+    (FRigPhysicsDriveData) by type; the guessed names win when they exist. Prints every top-level pin."""
+    if not _bw04_hoses_from_pa():
+        return True
+    short = K_JOINT_DRIVE.rsplit('.', 1)[1]
+    tmp = 'BW04_ProbeJointDrive'
+    b.g.remove(tmp)
+    try:
+        name = b.g.node(K_JOINT_DRIVE, tmp, unreal.Vector2D(-6000.0, -6600.0))
+    except H.BwError as e:
+        fail('probe %s: %s' % (short, e))
+        return False
+    try:
+        desc, keys, datas = [], [], []
+        for pin in b.g.node_obj(name).get_pins():
+            nm = str(pin.get_name())
+            try:
+                cpp = str(pin.get_cpp_type())             # URigVMPin::GetCPPType (UFUNCTION)
+            except Exception:  # noqa: BLE001
+                cpp = '?'
+            desc.append('%s (%s)' % (nm, cpp))
+            if 'RigComponentKey' in cpp:
+                keys.append(nm)
+            if 'DriveData' in cpp:
+                datas.append(nm)
+        info('probe %s pins: %s' % (short, ', '.join(desc)))
+        key = JOINT_DRIVE_KEY_PIN if JOINT_DRIVE_KEY_PIN in keys else \
+            (sorted(keys, key=lambda n: (0 if 'Joint' in n else 1, n))[0] if keys else None)
+        data = JOINT_DRIVE_DATA_PIN if JOINT_DRIVE_DATA_PIN in datas else (datas[0] if datas else None)
+        if not key or not data:
+            fail('probe %s: no %s pin found (joint key pins %s, drive pins %s)'
+                 % (short, 'joint key' if not key else 'drive data', keys, datas))
+            return False
+        if (key, data) != (JOINT_DRIVE_KEY_PIN, JOINT_DRIVE_DATA_PIN):
+            warn('probe %s: using pins %s / %s instead of the guessed %s / %s (update the guess in bw_04)'
+                 % (short, key, data, JOINT_DRIVE_KEY_PIN, JOINT_DRIVE_DATA_PIN))
+        _bw04_set_joint_drive(K_JOINT_DRIVE, key, data)
+        passed('joint drive setter %s: key pin %s, drive pin %s' % (short, key, data))
+        return True
+    finally:
+        b.g.remove(name)
+
+
+def _bw04_pa_body_names():
+    """PA_Burrower's body names through the PhysicsAssetToolset (as bw_03), or None if it cannot be asked."""
+    try:
+        res = unreal.ToolsetRegistry.execute_tool('PhysicsToolsets.PhysicsAssetToolset', 'GetBodyNames',
+                                                  json.dumps({'PhysicsAsset': H.PA_OBJECT_PATH}))
+        if str(res.get_editor_property('error') or ''):
+            return None
+        d = json.loads(str(res.get_editor_property('value') or 'null'))
+        if isinstance(d, dict):
+            d = dict((str(k).lower(), v) for k, v in d.items()).get('returnvalue')
+        return [str(n) for n in (d or [])]
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _bw04_step3_path_check():
     """Recipe Step 3 (as written) + the structs this build needs. Returns False if a needed struct is missing."""
+    _bw04_resolve_joint_drive_struct()
     info('recipe Step 3 node-path check, paths exactly as written in control_rig_recipe.md:')
     for p in RECIPE_VERIFIED + RECIPE_FROM_MEMORY:
         found = _bw04_load_struct(p) is not None
@@ -651,6 +794,17 @@ def _bw04_prereqs():
                  'hit collision and fallback ragdoll use the mesh\'s)' % (pa.get_path_name() if pa else None))
     except Exception as e:  # noqa: BLE001
         warn('cannot read SK_Burrower.physics_asset: %s' % e)
+    if _bw04_hoses_from_pa():                   # deviation 30: bw_03 must have added the hose bodies
+        names = _bw04_pa_body_names()
+        if names is None:
+            warn('cannot list PA_Burrower\'s bodies (PhysicsToolsets off?); bw_04b checks the imported hose bodies')
+        else:
+            missing = [x for x in HOSE_BONES if x not in names]
+            if missing:
+                fail('PA_Burrower has no body on %d hose bone(s) (%s ...): run bw_03_physics_asset.py (ADD_HOSE_BODIES) '
+                     'first, or build the old block with BW04_HOSE_BODIES_FROM = \'rig\'' % (len(missing), missing[0]))
+                return False, objs
+            passed('PA_Burrower has bodies on all %d hose bones (%d bodies in all)' % (len(HOSE_BONES), len(names)))
     return True, objs
 
 
@@ -724,8 +878,8 @@ def _bw04_check_bones(rig):
 
 
 def _bw04_probe_plugin_pins(b):
+    ok = _bw04_resolve_joint_drive_pins(b)      # deviation 30: before the loop, it re-keys PINS_USED
     needed = set(_bw04_needed_paths())
-    ok = True
     for path in sorted(PINS_USED):
         if path not in needed:
             continue
@@ -795,7 +949,38 @@ def _bw04_c_ragdoll(b):
     b.close(blk)
 
 
+def _bw04_c_hoses_from_pa(b):
+    """Deviation 30: bodies and joints from PA_Burrower, middle bodies Simulated, the rig's drive on every joint."""
+    blk = b.block('hoses', '4.2 Upper armoured hoses: rigid-body solver on J1_Forequarters (Component space); bodies '
+                  '_01.._end and joints (12 deg soft limits) imported from PA_Burrower, middle bodies Simulated '
+                  '(ends stay Kinematic); SLERP drive per joint from HoseDriveData', dx=420.0, dy=330.0)
+    hs = b.c.add(b.unit('hoses', P + 'RigUnit_SpawnPhysicsSolver', 'HoseSolver', blk.at(0, 0)))
+    b.setmany(hs, HOSE_SOLVER_PINS)
+    i = b.c.add(b.unit('hoses', P + 'RigUnit_HierarchyInstantiateFromPhysicsAsset', 'HoseFromPA', blk.at(1, 0)))
+    b.setmany(i, HOSE_FROM_PA_PINS)
+    md = b.unit('hoses', P + 'RigUnit_MakeArticulationDriveData', 'HoseDriveData', blk.at(2, 0))
+    b.setmany(md, HOSE_DRIVE_DATA_PINS)
+    row = 1
+    for chain, _ in HOSE_CHAINS:
+        bones = chain_bones(chain)
+        for k, bn in enumerate(bones):
+            if 0 < k < len(bones) - 1:
+                m = b.c.add(b.unit('hoses', P + 'RigUnit_HierarchySetPhysicsBodyMovementType', 'HoseSim_' + bn,
+                                   blk.at(k, row)))
+                b.g.setp(m + '.PhysicsBodyComponentKey', comp(bn, 'PhysicsBody'))
+                b.setmany(m, HOSE_MOVE_PINS)
+        for k, bn in enumerate(bones):
+            if k > 0:
+                d = b.c.add(b.unit('hoses', K_JOINT_DRIVE, 'HoseDrive_' + bn, blk.at(k, row + 1)))
+                b.g.setp(d + '.' + JOINT_DRIVE_KEY_PIN, comp(bn, 'PhysicsJoint'))
+                b.g.link(md + '.DriveData', d + '.' + JOINT_DRIVE_DATA_PIN)
+        row += 2
+    b.close(blk)
+
+
 def _bw04_c_hoses(b):
+    if HOSE_BODIES_FROM == 'asset':
+        return _bw04_c_hoses_from_pa(b)
     blk = b.block('hoses', '4.2 Upper armoured hoses: rigid-body solver on J1_Forequarters (Component space), bodies '
                   '_01.._end (ends kinematic), joints 12 deg + SLERP drive', dx=420.0, dy=330.0)
     hs = b.c.add(b.unit('hoses', P + 'RigUnit_SpawnPhysicsSolver', 'HoseSolver', blk.at(0, 0)))
@@ -1299,11 +1484,15 @@ def _bw04_main():
     t0 = time.time()
     summary = {'time': time.strftime('%Y-%m-%d %H:%M:%S'), 'stages_requested': dict(STAGES), 'mode': MODE,
                'rotor_mode_requested': ROTOR_MODE, 'death_kick': DEATH_KICK, 'saved': False}
-    info('bw_04_control_rig: STAGES %s, MODE %s, ROTOR_MODE %s, INSTANTIATE %s, DEATH_KICK %s'
-         % (STAGES, MODE, ROTOR_MODE, INSTANTIATE_IN_CONSTRUCTION, DEATH_KICK))
+    info('bw_04_control_rig: STAGES %s, MODE %s, ROTOR_MODE %s, INSTANTIATE %s, DEATH_KICK %s, HOSE_BODIES_FROM %s'
+         % (STAGES, MODE, ROTOR_MODE, INSTANTIATE_IN_CONSTRUCTION, DEATH_KICK, HOSE_BODIES_FROM))
     unknown = [k for k in STAGES if k not in ('wave', 'ragdoll', 'rotor', 'hoses', 'wires', 'repin')]
     if unknown:
         fail('unknown STAGES keys %s' % unknown)
+        return summary
+    summary['hose_bodies_from'] = HOSE_BODIES_FROM
+    if HOSE_BODIES_FROM not in ('asset', 'rig'):
+        fail("HOSE_BODIES_FROM must be 'asset' or 'rig', not %r. Nothing was changed." % (HOSE_BODIES_FROM,))
         return summary
     if H.pie_running():
         fail('PIE is running: stop it first (assets cannot be saved during PIE). Nothing was changed.')
@@ -1395,6 +1584,9 @@ def _bw04_main():
             build_ok = False
             break
     summary['rotor_mode_built'] = b.rotor_mode
+    if _bw04_hoses_from_pa():
+        summary['joint_drive_setter'] = {'struct': K_JOINT_DRIVE, 'key_pin': JOINT_DRIVE_KEY_PIN,
+                                         'drive_pin': JOINT_DRIVE_DATA_PIN}
 
     for i, blk in enumerate(b.blocks):
         try:

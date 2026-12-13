@@ -592,8 +592,8 @@ private:
 	void CheckBridgeTouch();
 
 	/**
-	 * Server, once: BridgeTouchCapsules from the physics asset's capsules (fallback: PA_Burrower's numbers), and
-	 * BridgeBodyLength.
+	 * Server, once: BridgeTouchCapsules from the capsules of the physics asset's colliding bodies (Collision Response
+	 * Disabled ones, the Control Rig's hose bodies, are skipped; fallback: PA_Burrower's numbers), and BridgeBodyLength.
 	 */
 	void BuildBridgeTouchShapes();
 
