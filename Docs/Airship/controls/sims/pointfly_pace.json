@@ -1,0 +1,342 @@
+[
+ {
+  "scheme": "pointfly",
+  "move_slowdown": 1.0,
+  "turn_slowdown": 1.0,
+  "cruise_ms": 47.97,
+  "t80_s": 3.27,
+  "drive_pitch_min_deg": -3.95,
+  "boost_peak_ms": 87.03,
+  "reverse_ms": 16.27,
+  "brake_stop_s": 2.47,
+  "brake_stop_m": 56.9,
+  "brake_flare_deg": 5.78,
+  "s_key_stop_s": 4.8,
+  "coast_half_s": 11.33,
+  "climb_ms": 12.01,
+  "sink_ms": 14.97,
+  "climb_release_overshoot_m": 5.46,
+  "climb_release_settle_s": 0.8,
+  "strafe_ms": 14.3,
+  "strafe_t90_s": 0.73,
+  "steps": [
+   {
+    "where": "hover",
+    "step_deg": 10.0,
+    "settle_s": 0.87,
+    "overshoot_deg": 0.0,
+    "peak_rate_degs": 18.9,
+    "peak_bank_deg": 3.1
+   },
+   {
+    "where": "hover",
+    "step_deg": 90.0,
+    "settle_s": 3.6,
+    "overshoot_deg": 0.0,
+    "peak_rate_degs": 30.1,
+    "peak_bank_deg": 4.8
+   },
+   {
+    "where": "hover",
+    "step_deg": 179.0,
+    "settle_s": 6.53,
+    "overshoot_deg": 0.0,
+    "peak_rate_degs": 30.1,
+    "peak_bank_deg": 4.6
+   },
+   {
+    "where": "cruise",
+    "step_deg": 10.0,
+    "settle_s": 0.87,
+    "overshoot_deg": 0.02,
+    "peak_rate_degs": 18.9,
+    "peak_bank_deg": 6.8
+   },
+   {
+    "where": "cruise",
+    "step_deg": 90.0,
+    "settle_s": 3.43,
+    "overshoot_deg": 0.0,
+    "peak_rate_degs": 35.1,
+    "peak_bank_deg": 19.1
+   },
+   {
+    "where": "cruise",
+    "step_deg": 179.0,
+    "settle_s": 5.97,
+    "overshoot_deg": 0.0,
+    "peak_rate_degs": 35.1,
+    "peak_bank_deg": 19.4
+   }
+  ],
+  "uturn_s": 5.5,
+  "uturn_diameter_m": 176.2,
+  "uturn_speed_kept_pct": 105.5,
+  "turn_rate_cruise_degs": 35.1,
+  "sweep10_lag_deg": 3.3,
+  "sweep10_settle_after_s": 0.4,
+  "drift": {
+   "slip_1s_deg": 16.19,
+   "slip_3s_deg": 64.58,
+   "drift_frames_pct": 100.0,
+   "yaw_rate_degs": 50.08,
+   "speed_kept_pct": 100.0,
+   "exit_kick_ms": 4.84
+  }
+ },
+ {
+  "scheme": "pointfly_5",
+  "move_slowdown": 5.0,
+  "turn_slowdown": 2.2,
+  "cruise_ms": 9.67,
+  "t80_s": 3.23,
+  "drive_pitch_min_deg": -0.97,
+  "boost_peak_ms": 18.06,
+  "reverse_ms": 3.3,
+  "brake_stop_s": 2.47,
+  "brake_stop_m": 11.6,
+  "brake_flare_deg": 1.71,
+  "s_key_stop_s": 4.9,
+  "coast_half_s": 13.1,
+  "climb_ms": 2.41,
+  "sink_ms": 2.99,
+  "climb_release_overshoot_m": 0.65,
+  "climb_release_settle_s": 1.27,
+  "strafe_ms": 3.11,
+  "strafe_t90_s": 0.83,
+  "steps": [
+   {
+    "where": "hover",
+    "step_deg": 10.0,
+    "settle_s": 1.17,
+    "overshoot_deg": 0.01,
+    "peak_rate_degs": 12.5,
+    "peak_bank_deg": 3.6
+   },
+   {
+    "where": "hover",
+    "step_deg": 90.0,
+    "settle_s": 6.97,
+    "overshoot_deg": 0.0,
+    "peak_rate_degs": 13.8,
+    "peak_bank_deg": 4.6
+   },
+   {
+    "where": "hover",
+    "step_deg": 179.0,
+    "settle_s": 13.47,
+    "overshoot_deg": 0.0,
+    "peak_rate_degs": 13.8,
+    "peak_bank_deg": 4.6
+   },
+   {
+    "where": "cruise",
+    "step_deg": 10.0,
+    "settle_s": 1.17,
+    "overshoot_deg": 0.0,
+    "peak_rate_degs": 12.8,
+    "peak_bank_deg": 7.1
+   },
+   {
+    "where": "cruise",
+    "step_deg": 90.0,
+    "settle_s": 6.23,
+    "overshoot_deg": 0.0,
+    "peak_rate_degs": 15.9,
+    "peak_bank_deg": 9.6
+   },
+   {
+    "where": "cruise",
+    "step_deg": 179.0,
+    "settle_s": 11.87,
+    "overshoot_deg": 0.0,
+    "peak_rate_degs": 15.9,
+    "peak_bank_deg": 9.7
+   }
+  ],
+  "uturn_s": 11.77,
+  "uturn_diameter_m": 70.5,
+  "uturn_speed_kept_pct": 100.6,
+  "turn_rate_cruise_degs": 15.9,
+  "sweep10_lag_deg": 3.8,
+  "sweep10_settle_after_s": 0.47,
+  "drift": {
+   "slip_1s_deg": 4.2,
+   "slip_3s_deg": 7.97,
+   "drift_frames_pct": 100.0,
+   "yaw_rate_degs": 22.31,
+   "speed_kept_pct": 99.4,
+   "exit_kick_ms": 0.1
+  }
+ },
+ {
+  "scheme": "pointfly_7_5",
+  "move_slowdown": 7.5,
+  "turn_slowdown": 2.7,
+  "cruise_ms": 6.45,
+  "t80_s": 3.23,
+  "drive_pitch_min_deg": -0.63,
+  "boost_peak_ms": 12.15,
+  "reverse_ms": 2.21,
+  "brake_stop_s": 2.47,
+  "brake_stop_m": 7.7,
+  "brake_flare_deg": 1.14,
+  "s_key_stop_s": 4.93,
+  "coast_half_s": 13.3,
+  "climb_ms": 1.61,
+  "sink_ms": 2.0,
+  "climb_release_overshoot_m": 0.43,
+  "climb_release_settle_s": 0.17,
+  "strafe_ms": 2.17,
+  "strafe_t90_s": 0.9,
+  "steps": [
+   {
+    "where": "hover",
+    "step_deg": 10.0,
+    "settle_s": 1.3,
+    "overshoot_deg": 0.0,
+    "peak_rate_degs": 10.7,
+    "peak_bank_deg": 3.9
+   },
+   {
+    "where": "hover",
+    "step_deg": 90.0,
+    "settle_s": 8.4,
+    "overshoot_deg": 0.0,
+    "peak_rate_degs": 11.3,
+    "peak_bank_deg": 4.6
+   },
+   {
+    "where": "hover",
+    "step_deg": 179.0,
+    "settle_s": 16.33,
+    "overshoot_deg": 0.0,
+    "peak_rate_degs": 11.3,
+    "peak_bank_deg": 4.6
+   },
+   {
+    "where": "cruise",
+    "step_deg": 10.0,
+    "settle_s": 1.27,
+    "overshoot_deg": 0.0,
+    "peak_rate_degs": 11.5,
+    "peak_bank_deg": 5.5
+   },
+   {
+    "where": "cruise",
+    "step_deg": 90.0,
+    "settle_s": 7.5,
+    "overshoot_deg": 0.0,
+    "peak_rate_degs": 12.9,
+    "peak_bank_deg": 6.6
+   },
+   {
+    "where": "cruise",
+    "step_deg": 179.0,
+    "settle_s": 14.4,
+    "overshoot_deg": 0.0,
+    "peak_rate_degs": 12.9,
+    "peak_bank_deg": 6.6
+   }
+  ],
+  "uturn_s": 14.37,
+  "uturn_diameter_m": 57.6,
+  "uturn_speed_kept_pct": 100.4,
+  "turn_rate_cruise_degs": 12.9,
+  "sweep10_lag_deg": 4.3,
+  "sweep10_settle_after_s": 0.5,
+  "drift": {
+   "slip_1s_deg": 2.6,
+   "slip_3s_deg": 4.47,
+   "drift_frames_pct": 100.0,
+   "yaw_rate_degs": 18.14,
+   "speed_kept_pct": 99.8,
+   "exit_kick_ms": 0.01
+  }
+ },
+ {
+  "scheme": "pointfly_10",
+  "move_slowdown": 10.0,
+  "turn_slowdown": 3.2,
+  "cruise_ms": 4.84,
+  "t80_s": 3.23,
+  "drive_pitch_min_deg": -0.46,
+  "boost_peak_ms": 9.18,
+  "reverse_ms": 1.67,
+  "brake_stop_s": 2.47,
+  "brake_stop_m": 5.8,
+  "brake_flare_deg": 0.86,
+  "s_key_stop_s": 4.93,
+  "coast_half_s": 13.43,
+  "climb_ms": 1.21,
+  "sink_ms": 1.5,
+  "climb_release_overshoot_m": 0.32,
+  "climb_release_settle_s": 0.13,
+  "strafe_ms": 1.71,
+  "strafe_t90_s": 0.93,
+  "steps": [
+   {
+    "where": "hover",
+    "step_deg": 10.0,
+    "settle_s": 1.43,
+    "overshoot_deg": 0.01,
+    "peak_rate_degs": 9.2,
+    "peak_bank_deg": 4.0
+   },
+   {
+    "where": "hover",
+    "step_deg": 90.0,
+    "settle_s": 9.83,
+    "overshoot_deg": 0.0,
+    "peak_rate_degs": 9.6,
+    "peak_bank_deg": 4.6
+   },
+   {
+    "where": "hover",
+    "step_deg": 179.0,
+    "settle_s": 19.2,
+    "overshoot_deg": 0.0,
+    "peak_rate_degs": 9.6,
+    "peak_bank_deg": 4.6
+   },
+   {
+    "where": "cruise",
+    "step_deg": 10.0,
+    "settle_s": 1.4,
+    "overshoot_deg": 0.0,
+    "peak_rate_degs": 10.2,
+    "peak_bank_deg": 4.6
+   },
+   {
+    "where": "cruise",
+    "step_deg": 90.0,
+    "settle_s": 8.77,
+    "overshoot_deg": 0.0,
+    "peak_rate_degs": 10.9,
+    "peak_bank_deg": 5.2
+   },
+   {
+    "where": "cruise",
+    "step_deg": 179.0,
+    "settle_s": 16.97,
+    "overshoot_deg": 0.0,
+    "peak_rate_degs": 10.9,
+    "peak_bank_deg": 5.2
+   }
+  ],
+  "uturn_s": 16.97,
+  "uturn_diameter_m": 51.2,
+  "uturn_speed_kept_pct": 100.5,
+  "turn_rate_cruise_degs": 10.9,
+  "sweep10_lag_deg": 4.7,
+  "sweep10_settle_after_s": 0.57,
+  "drift": {
+   "slip_1s_deg": 1.41,
+   "slip_3s_deg": 1.71,
+   "drift_frames_pct": 100.0,
+   "yaw_rate_degs": 15.3,
+   "speed_kept_pct": 100.1,
+   "exit_kick_ms": 0.0
+  }
+ }
+]

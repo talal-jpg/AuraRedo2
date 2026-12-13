@@ -249,9 +249,13 @@ namespace AirshipPawnPrivate
 	X(PFHeadingKp) X(PFHeadingLead) X(PFHeadingDecelDeg) X(PFHeadingDeadbandDeg) X(PFDriftStartDeg) X(PFDriftEndDeg) X(PFDriftDecelScale) \
 	X(PFReverseBrakeAccel) X(PFTurnLiftComp)
 
+/** Existing tunables only Point & Fly's pace changes (ApplyPointFlyPace), and the pace's own record. */
+#define AIRSHIP_FC_PACE_PROPS(X) \
+	X(AFanRev) X(VTopRev) X(RedirectMinSpeed) X(GripEta) X(BoostEta) X(PFSpeedScale) X(PFTurnScale)
+
 #define AIRSHIP_FC_SCHEME_PROPS(X) \
 	AIRSHIP_FC_EXISTING_SCHEME_PROPS(X) AIRSHIP_FC_BASEFIX_PROPS(X) AIRSHIP_FC_SHARED_PROPS(X) AIRSHIP_FC_GALLEON_PROPS(X) \
-	AIRSHIP_FC_SKYRACER_PROPS(X) AIRSHIP_FC_POINTFLY_PROPS(X)
+	AIRSHIP_FC_SKYRACER_PROPS(X) AIRSHIP_FC_POINTFLY_PROPS(X) AIRSHIP_FC_PACE_PROPS(X)
 
 #define AIRSHIP_PAWN_EXISTING_SCHEME_PROPS(X) \
 	X(AimFOVOffset) X(BaseFOV) X(BoostFOVExtra) X(CameraArmLength) X(CameraArmMax) X(CameraArmMin) X(CameraBoostArmExtra) \
@@ -5369,6 +5373,15 @@ void AAirshipPawn::SetControlScheme(EAirshipControlScheme NewScheme)
 	ForceNetUpdate();
 }
 
+void AAirshipPawn::ReapplyControlScheme()
+{
+	// Before BeginPlay it is applied there
+	if (HasActorBegunPlay())
+	{
+		ApplyControlScheme(true);
+	}
+}
+
 void AAirshipPawn::OnRep_ControlScheme()
 {
 	// The actor's first bunch arrives before BeginPlay, which applies it then
@@ -5768,6 +5781,65 @@ void AAirshipPawn::ApplyPointFlyPreset()
 	FeedbackOwnBroadside = MakeFeedback(0.25f, -3.f, 0.5f, 0.15f);
 	FeedbackDriftKick = MakeFeedback(0.2f, 4.f, 0.6f, 0.2f);
 	FeedbackLockEngage = MakeFeedback(0.f, 0.f, 0.15f, 0.06f, false);
+
+	// Last: the pace (Project Settings > Game > Airship > Point & Fly pace) slows the values above
+	ApplyPointFlyPace();
+}
+
+void AAirshipPawn::ApplyPointFlyPace()
+{
+	float Move = 1.f;
+	float Turn = 1.f;
+	UAirshipSettings::Get()->GetPointFlyPaceScales(Move, Turn);
+
+	UAirshipFlightComponent& F = *Flight;
+	F.PFSpeedScale = Move;
+	F.PFTurnScale = Turn;
+
+	if (Move == 1.f && Turn == 1.f)
+	{
+		return;
+	}
+
+	// Moving: the pilot's speeds (cm/s) and pushes (cm/s^2) times Move, so the ship reaches its slower speeds as quickly
+	// as before (the time constants, gains and grip stay), the speeds the model switches at (turn-rate table, rudder,
+	// drift entry, redirect, station keeping, brake fade, the parked free look), and the share of the turn's side grip
+	// a carve gives back as forward speed (GripEta / DriftEta / BoostEta: unscaled, the give-back of the banked hull's
+	// side push alone outran the slower thrust, 210 % of cruise through a U-turn at 10x on the bench).
+	// What stays: BankFullSpeed (a slow ship banks less: at full bank the hull's own side push, about 0.3 g, made the
+	// ship slip into its turns), drag (DragC1 / C2) and HardSpeedCap (the thrust fade, ThrustFadeExponent 6, still settles
+	// the ship just under its slower VTop), the altitude hold's caps (HoldMaxSpeed, HoldBrakeAccel, VertBrakeAccel: lanes
+	// follow their own climb rates with them) and PitchPerG (the nose leans with the real, smaller push). The unpiloted
+	// drift / hold / lane laws don't change (UAirshipFlightComponent::ApplyForces divides the pace back out).
+	float* const MoveScaled[] =
+	{
+		&F.AFan, &F.AFanBoost, &F.AFanRev, &F.VTop, &F.VTopBoost, &F.VTopRev,
+		&F.ClimbRate, &F.DescendRate, &F.StrafeSpeed,
+		&F.BrakeMaxAccel, &F.PFReverseBrakeAccel, &F.BrakeFadeSpeed, &F.StationKeepSpeed, &F.StationKeepAccelMax,
+		&F.DriftMinSpeed, &F.DriftBoostDV, &F.DriftBoostCapSpeed, &F.BoostKickDV,
+		&F.RudderRefSpeed, &F.YawRateMidSpeed, &F.YawRateTopSpeed, &F.RedirectMinSpeed,
+		&F.GripEta, &F.DriftEta, &F.BoostEta,
+		&PFParkSpeed
+	};
+
+	for (float* Value : MoveScaled)
+	{
+		*Value *= Move;
+	}
+
+	// Turning: turn rates (deg/s) and how hard the hull may swing (rad/s^2, deg/s^2) times Turn, so a turn builds up and
+	// stops in the same time as before at its slower rate (PFHeadingKp, Kr and the lead stay). The gun lock's swing too.
+	float* const TurnScaled[] =
+	{
+		&F.YawRateAtRest, &F.YawRateAtMid, &F.YawRateAtTop, &F.YawRateDrift, &F.YawRateBoost,
+		&F.AlphaYawMax, &F.AlphaYawMaxSteady, &F.DriftAlphaYawMax, &F.PFHeadingDecelDeg,
+		&PFArcRateDeg
+	};
+
+	for (float* Value : TurnScaled)
+	{
+		*Value *= Turn;
+	}
 }
 
 int32 AAirshipPawn::GetSchemePropertyDifferences(TArray<FString>& OutDifferences) const
@@ -6368,6 +6440,7 @@ void AAirshipPawn::StopDriftRumble()
 #undef AIRSHIP_FC_GALLEON_PROPS
 #undef AIRSHIP_FC_SKYRACER_PROPS
 #undef AIRSHIP_FC_POINTFLY_PROPS
+#undef AIRSHIP_FC_PACE_PROPS
 #undef AIRSHIP_FC_SCHEME_PROPS
 #undef AIRSHIP_PAWN_EXISTING_SCHEME_PROPS
 #undef AIRSHIP_PAWN_SHARED_PROPS

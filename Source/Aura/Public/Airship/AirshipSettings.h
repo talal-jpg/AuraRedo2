@@ -14,6 +14,20 @@ class UInputAction;
 class UInputMappingContext;
 
 /**
+ * How much slower Point & Fly flies than its tuned preset (UAirshipSettings::PointFlyPace, Aura.Airship.PFPace).
+ * Talal 2026-12-13: "too fast ... 10 x slower, or 5 x slower"; turning slower too, "but may be not as much".
+ */
+UENUM(BlueprintType)
+enum class EAirshipPointFlyPace : uint8
+{
+	Normal UMETA(DisplayName = "Normal (the tuned preset)"),
+	Slow5 UMETA(DisplayName = "5x slower moving, 2.2x slower turning"),
+	Slow7_5 UMETA(DisplayName = "7.5x slower moving, 2.7x slower turning"),
+	Slow10 UMETA(DisplayName = "10x slower moving, 3.2x slower turning"),
+	Custom UMETA(DisplayName = "Custom (PointFlyCustomMoveSlowdown / PointFlyCustomTurnSlowdown)")
+};
+
+/**
  * Drivable airship settings: Project Settings > Game > Airship, saved to DefaultGame.ini
  * ([/Script/Aura.AirshipSettings]). The defaults below point at the asset names the editor step creates
  * (Docs/Airship/CPP_NOTES.md), so nothing has to be saved here unless an asset moves.
@@ -221,6 +235,57 @@ public:
 	/** Bool (hold): RMB. Aim mode (tighter camera). Mapping RMB also keeps the on-foot beam (RMB) from firing while flying. Clear it if unused. */
 	UPROPERTY(Config, EditAnywhere, Category = "Input|Flying")
 	TSoftObjectPtr<UInputAction> AimAction;
+
+
+	// -------------------------------------------------------------------------
+	// Point & Fly pace (every machine reads the same config; the ships apply it with their control scheme)
+	// -------------------------------------------------------------------------
+
+	/**
+	 * How much slower the Point & Fly ship flies than its tuned preset (AAirshipPawn::ApplyPointFlyPace). Moving (forward,
+	 * reverse, boost, sidestep, climb, sink, brakes, kicks, and the speeds the model switches at) is divided by the move
+	 * slow-down; turning (the turn rates and how hard the hull may swing into and out of a turn) by the turn slow-down,
+	 * about the square root of the move one. Response times stay the same (it reaches its slower speed or turn rate as
+	 * quickly as before); the bank and the nose lean get smaller with the smaller pushes. The other schemes, and ships
+	 * nobody flies (drift, hold, lanes), are never changed. Switch it live with Aura.Airship.PFPace (0 Normal, 1 5x,
+	 * 2 7.5x, 3 10x); Docs/Airship/CPP_NOTES.md section 18 has the bench numbers.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Point & Fly pace")
+	EAirshipPointFlyPace PointFlyPace = EAirshipPointFlyPace::Slow7_5;
+
+	/** Custom pace: moving and turning are this many times slower (1 = as tuned, below 1 = faster). */
+	UPROPERTY(Config, EditAnywhere, Category = "Point & Fly pace", meta = (ClampMin = "0.1", EditCondition = "PointFlyPace == EAirshipPointFlyPace::Custom"))
+	float PointFlyCustomMoveSlowdown = 7.5f;
+
+	UPROPERTY(Config, EditAnywhere, Category = "Point & Fly pace", meta = (ClampMin = "0.1", EditCondition = "PointFlyPace == EAirshipPointFlyPace::Custom"))
+	float PointFlyCustomTurnSlowdown = 2.7f;
+
+	/** A preset's slow-downs (x slower: move, turn). Custom: the two custom values. */
+	void GetPointFlySlowdowns(EAirshipPointFlyPace Pace, float& OutMove, float& OutTurn) const
+	{
+		switch (Pace)
+		{
+		case EAirshipPointFlyPace::Slow5: OutMove = 5.f; OutTurn = 2.2f; break;
+		case EAirshipPointFlyPace::Slow7_5: OutMove = 7.5f; OutTurn = 2.7f; break;
+		case EAirshipPointFlyPace::Slow10: OutMove = 10.f; OutTurn = 3.2f; break;
+		case EAirshipPointFlyPace::Custom: OutMove = PointFlyCustomMoveSlowdown; OutTurn = PointFlyCustomTurnSlowdown; break;
+		default: OutMove = 1.f; OutTurn = 1.f; break;
+		}
+
+		// Aura.Airship.Set skips the ClampMin metadata
+		OutMove = FMath::Max(OutMove, 0.1f);
+		OutTurn = FMath::Max(OutTurn, 0.1f);
+	}
+
+	/** PointFlyPace as multipliers: 1 = the tuned preset, 0.1 = ten times slower. */
+	void GetPointFlyPaceScales(float& OutMoveScale, float& OutTurnScale) const
+	{
+		float Move = 1.f;
+		float Turn = 1.f;
+		GetPointFlySlowdowns(PointFlyPace, Move, Turn);
+		OutMoveScale = 1.f / Move;
+		OutTurnScale = 1.f / Turn;
+	}
 
 
 	// -------------------------------------------------------------------------

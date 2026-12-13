@@ -1440,3 +1440,74 @@ barrel slews at 45 deg/s, so a 90 deg swing takes 2 s while the ball already lea
 broadside, bow-arc turret fire and Point & Fly gun lock: unchanged. (4) Listen and client: the gunner's own view, other
 players see the gunner and gun turn together. Rounds and balls fired across the own ship pass through it (they
 already ignore their own ship and crew).
+
+## 18. Point & Fly pace: slower moving and turning (2026-12-13)
+
+Talal: "the ship flying model, point and shoot the one that was default, is too fast have all of its move functions
+speed 10 x slower, or 5 x slower, can we try and test 3 versions"; then "even the turning should be slower, but may be
+not as much as move speed".
+
+**The setting.** Project Settings > Game > Airship > Point & Fly pace, `PointFlyPace` (default **7.5x**):
+
+| Version | Moving | Turning | Console |
+|---|---|---|---|
+| Normal | as tuned | as tuned | `Aura.Airship.PFPace 0` |
+| Slow5 | 5x slower | 2.2x slower | `Aura.Airship.PFPace 1` |
+| Slow7_5 | 7.5x slower | 2.7x slower | `Aura.Airship.PFPace 2` |
+| Slow10 | 10x slower | 3.2x slower | `Aura.Airship.PFPace 3` |
+| Custom | `PointFlyCustomMoveSlowdown` | `PointFlyCustomTurnSlowdown` | `Aura.Airship.PFPace <move> <turn>`, e.g. `6 2` |
+
+Turning is slowed by about the square root of moving. `Aura.Airship.PFPace` changes the setting in memory (not saved)
+and makes every airship in every world of the process apply its scheme again, so in PIE the server and the clients
+switch together; set the winner in Project Settings to keep it. No argument prints the current pace. Only Point & Fly
+changes; Classic, Galleon and Sky Racer never read it.
+
+**What scales** (`AAirshipPawn::ApplyPointFlyPace`, the last step of ApplyPointFlyPreset):
+
+* Times the move scale (0.2 / 0.133 / 0.1): AFan, AFanBoost, AFanRev, VTop, VTopBoost, VTopRev, ClimbRate, DescendRate,
+  StrafeSpeed, BrakeMaxAccel, PFReverseBrakeAccel, BrakeFadeSpeed, StationKeepSpeed, StationKeepAccelMax, DriftMinSpeed,
+  DriftBoostDV, DriftBoostCapSpeed, BoostKickDV, RudderRefSpeed, YawRateMidSpeed, YawRateTopSpeed, RedirectMinSpeed,
+  GripEta, DriftEta, BoostEta, the pawn's PFParkSpeed, and the S slow-down's 2 / 6 m/s written in ApplyForces
+  (`PFSpeedScale`). Speeds and pushes scale together, so the ship reaches its slower speeds in the same time.
+* Times the turn scale (0.45 / 0.37 / 0.31): YawRateAtRest / AtMid / AtTop / Drift / Boost, AlphaYawMax,
+  AlphaYawMaxSteady, DriftAlphaYawMax, PFHeadingDecelDeg, the pawn's PFArcRateDeg (the gun lock's swing).
+* Unchanged on purpose: time constants and gains (taus, Kr, PFHeadingKp, Klat), the grip caps, drag and HardSpeedCap,
+  the altitude hold's caps (HoldMaxSpeed, HoldBrakeAccel, VertBrakeAccel), PitchPerG and BankFullSpeed. A slow ship
+  banks less and leans less, because the hull's bank is a real side force: with the full 18 deg bank at 4.8 m/s the
+  ship slid into its turns and the carve's give-back pushed it to 210 % of its cruise through a U-turn on the bench.
+* Ships nobody flies keep their tuned behaviour: under the unpiloted drift, hold and lane laws (also the lane assist)
+  ApplyForces divides the pace back out of the yaw acceleration cap, the lane's sideways speed cap and the carve's
+  give-back (`PFTurnScale`, `PFSpeedScale`).
+
+**Bench** (`Docs/Airship/controls/sims/pointfly_pace.py`, host, no latency; `pointfly_pace.json`):
+
+| | Normal | 5x / 2.2x | 7.5x / 2.7x | 10x / 3.2x |
+|---|---|---|---|---|
+| Cruise / boost peak / reverse (m/s) | 48.0 / 87.0 / 16.3 | 9.7 / 18.1 / 3.3 | 6.5 / 12.2 / 2.2 | 4.8 / 9.2 / 1.7 |
+| Time to 80 % of cruise (s) | 3.3 | 3.2 | 3.2 | 3.2 |
+| Brake from cruise: stop (s / m) | 2.5 / 57 | 2.5 / 11.6 | 2.5 / 7.7 | 2.5 / 5.8 |
+| Coast to half speed (s) | 11.3 | 13.1 | 13.3 | 13.4 |
+| Climb / sink (m/s) | 12.0 / 15.0 | 2.4 / 3.0 | 1.6 / 2.0 | 1.2 / 1.5 |
+| Sidestep (m/s) | 14.3 | 3.1 | 2.2 | 1.7 |
+| Turn rate at cruise (deg/s) | 35 | 16 | 13 | 11 |
+| Camera 90 deg at cruise: settled (s) | 3.4 | 6.2 | 7.5 | 8.8 |
+| Camera 180 deg at cruise: settled (s) | 6.0 | 11.9 | 14.4 | 17.0 |
+| Camera 90 deg at hover (s) | 3.6 | 7.0 | 8.4 | 9.8 |
+| Camera 10 deg at cruise (s) | 0.9 | 1.2 | 1.3 | 1.4 |
+| U-turn diameter (m) | 176 | 71 | 58 | 51 |
+| Hull lag behind a 10 deg/s camera sweep (deg) | 3.3 | 3.8 | 4.3 | 4.7 |
+| Brake-drift slip after 3 s (deg) | 65 | 8 | 4.5 | 1.7 |
+
+No overshoot on any heading step; speed is kept through turns (100-101 %). The coast is a little longer than scaled
+because drag isn't scaled. At these speeds the brake-drift barely slides (the grip easily holds a 5-10 m/s ship) and
+its exit kick is gone (the kick only tops up to cruise): it plays as a faster brake-turn.
+
+**Side effects to judge in PIE.** Ramming damage starts at ImpactMinSpeed 4 m/s, so at 10x a head-on hit does almost
+nothing (7.5x: about 15 damage, 5x: about 34). The speed FOV widening starts at 20 m/s, so it never shows. Lane ships
+cruise at 6 m/s: at 10x the pilot (4.8 m/s) is slower than an unpiloted lane ship, at 7.5x about the same.
+
+**To check in PIE.** (1) Point & Fly, `Aura.Airship.PFPace 1`, `2`, `3` in turn: W, S, Space / Ctrl, A / D, Shift,
+X, and camera turns of 90 and 180 deg; the console logs each switch. (2) A ship left on its own (drift after a moving
+exit, hold, a lane) behaves as before at every pace. (3) `Aura.Airship.Scheme 0` then `check`: 0 differences
+(Classic exact); `Aura.Airship.PFPace 0` restores the old Point & Fly. (4) Listen and client: both see the same pace
+(the console switches every world in the process; a separate client process needs its own command or the setting).

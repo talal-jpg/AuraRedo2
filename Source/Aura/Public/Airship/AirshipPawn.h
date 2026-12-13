@@ -564,6 +564,13 @@ public:
 	EAirshipControlScheme GetControlScheme() const { return ControlScheme; }
 
 	/**
+	 * This machine: applies ControlScheme again, as a runtime switch (the scheme's tunables from the preset, the schemes'
+	 * runtime state reset). Aura.Airship.PFPace calls it on every ship so a new Point & Fly pace takes effect; it also
+	 * clears live tuning (Aura.Airship.Set) of the scheme's tunables.
+	 */
+	void ReapplyControlScheme();
+
+	/**
 	 * Console check (Aura.Airship.Scheme check): every scheme-owned property (flight component, pawn, camera boom) whose
 	 * value differs from the archetype's, as "Owner.Name = value (default)". Returns the count: 0 under Classic.
 	 */
@@ -1569,6 +1576,9 @@ private:
 	void ApplyGalleonPreset();
 	void ApplySkyRacerPreset();
 	void ApplyPointFlyPreset();
+
+	/** Point & Fly: every speed and push of moving times the pace's move scale, every turn rate and turn push times its turn scale (UAirshipSettings::PointFlyPace). */
+	void ApplyPointFlyPace();
 
 	/** The pawn's scheme-local pilot state: Galleon telegraph and camera (bFromSwitch: the notch from the speed, else STOP), Point & Fly heading target, feedback. */
 	void ResetSchemePilotState(bool bFromSwitch);

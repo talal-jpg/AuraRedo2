@@ -675,9 +675,11 @@ class PointFly(Classic):
         # constant-deceleration brake: the air brake is capped, the reversed fans add their share
         if cmd['ABrake'] != 0.0 and P['PFBrakeAccelMax'] > 0:
             cmd['ABrake'] = clamp(cmd['ABrake'], -P['PFBrakeAccelMax'], P['PFBrakeAccelMax'])
-        # S while moving forward: a firm 1 g slow-down (the fans reverse), then the normal gentle reverse
-        if fm.sh_throttle < 0 and not cmd['brake'] and Vf > 200.0 and P['PFReverseBrakeAccel'] > 0:
-            cmd['AFanCmd'] = min(cmd['AFanCmd'], P['PFReverseBrakeAccel'] * fm.sh_throttle * clamp(Vf / 600.0, 0.0, 1.0))
+        # S while moving forward: a firm 1 g slow-down (the fans reverse), then the normal gentle reverse; its 2 / 6 m/s
+        # follow the pace (PFSpeedScale, = the C++)
+        ps = max(P.get('PFSpeedScale', 1.0), 0.01)
+        if fm.sh_throttle < 0 and not cmd['brake'] and Vf > 200.0 * ps and P['PFReverseBrakeAccel'] > 0:
+            cmd['AFanCmd'] = min(cmd['AFanCmd'], P['PFReverseBrakeAccel'] * fm.sh_throttle * clamp(Vf / (600.0 * ps), 0.0, 1.0))
         # broadside mode: a steadier gun deck
         if fm.b_aiming:
             cmd['BankDeg'] = cmd['BankDeg'] * P['PFAimBankScale']
@@ -791,6 +793,62 @@ class PointFly(Classic):
         return r
 
     KEY_AXES = ('throttle', 'steer', 'lift', 'strafe')
+
+
+# =====================================================================================================================
+# The pace (UAirshipSettings::PointFlyPace, AAirshipPawn::ApplyPointFlyPace; Talal 2026-12-13 "too fast ... 10 x slower,
+# or 5 x slower", turning slower too "but may be not as much"). Moving divided by the move slow-down (with the carve's
+# speed give-back, GripEta / DriftEta / BoostEta), turning by the turn slow-down (about its square root); response
+# times, grip, drag, BankFullSpeed (a slow ship banks less), the altitude hold's caps and PitchPerG stay. Bench variants
+# (2026-12-13, 10x): BankFullSpeed scaled too = full bank at 4.8 m/s, whose side push (0.3 g) the grip's give-back
+# turned into speed: 210 % of cruise through a U-turn, the nose 14 deg outside the path in a drift; lateral caps scaled
+# by move x turn = sidestep twice as fast (the bank's push beat the cap); everything scaled = no visible bank (1 deg).
+# Registered as schemes pointfly_5 / pointfly_7_5 / pointfly_10 (python3 -B pointfly_pace.py runs them all).
+# =====================================================================================================================
+PACES = {'5': (5.0, 2.2), '7_5': (7.5, 2.7), '10': (10.0, 3.2)}      # = the C++ presets: (x slower moving, turning)
+
+# bench names (the C++'s BrakeMaxAccel is PFBrakeAccelMax here)
+PACE_MOVE_FLIGHT = ('AFan', 'AFanBoost', 'AFanRev', 'VTop', 'VTopBoost', 'VTopRev', 'ClimbRate', 'DescendRate', 'StrafeSpeed',
+                    'PFBrakeAccelMax', 'PFReverseBrakeAccel', 'BrakeFadeSpeed', 'StationKeepSpeed', 'StationKeepAccelMax',
+                    'DriftMinSpeed', 'DriftBoostDV', 'DriftBoostCapSpeed', 'BoostKickDV', 'RudderRefSpeed',
+                    'YawRateMidSpeed', 'YawRateTopSpeed', 'RedirectMinSpeed', 'GripEta', 'DriftEta', 'BoostEta')
+PACE_MOVE_PAWN = ('PFParkSpeed',)
+PACE_TURN_FLIGHT = ('YawRateAtRest', 'YawRateAtMid', 'YawRateAtTop', 'YawRateDrift', 'YawRateBoost', 'AlphaYawMax',
+                    'AlphaYawMaxSteady', 'DriftAlphaYawMax', 'PFHeadingDecelDeg')
+PACE_TURN_PAWN = ('PFArcRateDeg',)
+
+
+def paced(move_slow, turn_slow):
+    """Point & Fly's flight / pawn dicts at a pace (x slower moving, x slower turning), as ApplyPointFlyPace writes them."""
+    base = dict(A.FLIGHT_DEFAULTS)
+    base.update(PointFly.flight)
+    pbase = dict(A.PAWN_DEFAULTS)
+    pbase.update(PointFly.pawn)
+    m, t = 1.0 / move_slow, 1.0 / turn_slow
+    flight = dict(PointFly.flight)
+    pawn = dict(PointFly.pawn)
+    for k in PACE_MOVE_FLIGHT:
+        flight[k] = base.get(k, 0.0) * m
+    for k in PACE_TURN_FLIGHT:
+        flight[k] = base.get(k, 0.0) * t
+    for k in PACE_MOVE_PAWN:
+        pawn[k] = pbase[k] * m
+    for k in PACE_TURN_PAWN:
+        pawn[k] = pbase[k] * t
+    flight['PFSpeedScale'] = m
+    flight['PFTurnScale'] = t
+    return flight, pawn
+
+
+def _register_paces():
+    for name, (ms, ts) in PACES.items():
+        fl, pw = paced(ms, ts)
+        cls = type('PointFlyPace' + name, (PointFly,), dict(key='pointfly_' + name, label='Point & Fly %gx / %gx slower' % (ms, ts),
+                                                          flight=fl, pawn=pw, move_slow=ms, turn_slow=ts))
+        register_scheme(cls)
+
+
+_register_paces()
 
 
 # =====================================================================================================================

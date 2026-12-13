@@ -16,6 +16,7 @@
 #include "Components/PrimitiveComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/Character.h"
@@ -1111,6 +1112,70 @@ namespace AirshipConsole
 				Ship->SetControlScheme(NewScheme);
 				UE_LOG(LogAirship, Log, TEXT("Aura.Airship.Scheme: %s = %s (%d)"), *Ship->GetName(), *UEnum::GetDisplayValueAsText(NewScheme).ToString(), Value);
 			}
+		})
+	);
+
+	FAutoConsoleCommandWithWorldAndArgs GPFPaceCommand(
+		TEXT("Aura.Airship.PFPace"),
+		TEXT("Aura.Airship.PFPace [0-3 | <x slower moving> <x slower turning>] - Point & Fly's pace on this machine (Project Settings > Game > Airship > Point & Fly pace; not saved): 0 Normal, 1 = 5x slower moving / 2.2x slower turning, 2 = 7.5x / 2.7x, 3 = 10x / 3.2x; two numbers = Custom. Every airship in every world of this process applies its scheme again (in PIE: the server and the clients). No argument: prints the pace."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			UAirshipSettings* Settings = GetMutableDefault<UAirshipSettings>();
+
+			auto Describe = [Settings]()
+			{
+				float Move = 1.f;
+				float Turn = 1.f;
+				Settings->GetPointFlySlowdowns(Settings->PointFlyPace, Move, Turn);
+				return FString::Printf(TEXT("%s (moving %.3gx slower, turning %.3gx slower)"), *UEnum::GetDisplayValueAsText(Settings->PointFlyPace).ToString(), Move, Turn);
+			};
+
+			if (Args.Num() == 0)
+			{
+				UE_LOG(LogAirship, Log, TEXT("Aura.Airship.PFPace: %s"), *Describe());
+				return;
+			}
+
+			if (Args.Num() >= 2 && Args[0].IsNumeric() && Args[1].IsNumeric())
+			{
+				Settings->PointFlyPace = EAirshipPointFlyPace::Custom;
+				Settings->PointFlyCustomMoveSlowdown = FMath::Max(FCString::Atof(*Args[0]), 0.1f);
+				Settings->PointFlyCustomTurnSlowdown = FMath::Max(FCString::Atof(*Args[1]), 0.1f);
+			}
+			else
+			{
+				const int32 Value = Args[0].IsNumeric() ? FCString::Atoi(*Args[0]) : -1;
+
+				if (Value < 0 || Value > 3)
+				{
+					UE_LOG(LogAirship, Warning, TEXT("Usage: Aura.Airship.PFPace [0-3 | <x slower moving> <x slower turning>] (0 Normal, 1 5x, 2 7.5x, 3 10x)"));
+					return;
+				}
+
+				Settings->PointFlyPace = static_cast<EAirshipPointFlyPace>(Value);
+			}
+
+			// The settings object is shared by every world of this process: re-apply on all of them, not only this one
+			int32 NumShips = 0;
+
+			for (const FWorldContext& Context : GEngine->GetWorldContexts())
+			{
+				UWorld* ContextWorld = Context.World();
+				UAirshipSubsystem* Subsystem = ContextWorld ? UAirshipSubsystem::Get(ContextWorld) : nullptr;
+
+				if (!Subsystem)
+				{
+					continue;
+				}
+
+				for (AAirshipPawn* Ship : Subsystem->GetAirships())
+				{
+					Ship->ReapplyControlScheme();
+					++NumShips;
+				}
+			}
+
+			UE_LOG(LogAirship, Log, TEXT("Aura.Airship.PFPace: %s; %d ship(s) applied their scheme again"), *Describe(), NumShips);
 		})
 	);
 

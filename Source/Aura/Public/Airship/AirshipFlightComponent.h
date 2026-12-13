@@ -1104,6 +1104,18 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Airship|PointFly", meta = (ClampMin = "0.0"))
 	float PFTurnLiftComp = 1.f;
 
+	/**
+	 * The pace's move and turn scales (UAirshipSettings::PointFlyPace; AAirshipPawn::ApplyPointFlyPace writes them with
+	 * every value it scales; 1 = the tuned preset, and in every other scheme). The speeds written into the code (the S
+	 * slow-down's 2 / 6 m/s) follow PFSpeedScale; the unpiloted drift / hold / lane laws divide both back out (the
+	 * lane's sideways speed cap, the yaw acceleration cap), so a ship nobody flies behaves as before.
+	 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Airship|PointFly")
+	float PFSpeedScale = 1.f;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Airship|PointFly")
+	float PFTurnScale = 1.f;
+
 protected:
 
 	virtual void BeginPlay() override;
