@@ -424,6 +424,18 @@ class R2Run(object):
                 'MuzzleFXMaxSeconds', 'CrewDamageShare', 'TurretGunDamageMultiplier', 'DriverTurretArcDeg', 'DriftSpeed',
                 'DriftMinExitSpeed', 'bHoldWhenUnpiloted', 'HoldEngageSpeed', 'bSpawnTurrets'))
             self.R['setup']['settings'] = dict((k, str(v)) for k, v in self.orig['settings'].items())
+            # Round 2's crew share (D4) is under test: the project's default is 0 since 2026-12-13 (crew hurt only by hits
+            # on their bodies), so the run sets round 2's 0.25 and the snapshot restores the project value at the end
+            if float(self.orig['settings'].get('CrewDamageShare') or 0.0) <= 0.0:
+                st.set_editor_property('CrewDamageShare', 0.25, unreal.PropertyAccessChangeNotifyMode.NEVER)
+                self.orig['settings_run_share'] = 0.25
+            # ...and round 2's crew rules (the pilot without collision at the helm, capsule hits count): the run checks those, so
+            # UAirshipSettings.bCrewHitOnBodyOnly (2026-12-13) is off for it; the snapshot restores it at the end
+            try:
+                self.orig['settings']['bCrewHitOnBodyOnly'] = st.get_editor_property('bCrewHitOnBodyOnly')
+                st.set_editor_property('bCrewHitOnBodyOnly', False, unreal.PropertyAccessChangeNotifyMode.NEVER)
+            except Exception:  # noqa: BLE001
+                pass                                     # a build before 2026-12-13
         except Exception:  # noqa: BLE001
             self.err('settings_snapshot')
         for n in ('IA_AirshipFire', 'IA_AirshipBoard', 'IA_AirshipExit', 'IA_AirshipLook'):
@@ -1557,7 +1569,7 @@ class R2Run(object):
 
     def end_t4_crew(self):
         h0, h1 = self.D.get('h0'), self.D.get('h1')
-        share = float((self.orig.get('settings') or {}).get('CrewDamageShare', 0.25))
+        share = float(self.orig.get('settings_run_share') or (self.orig.get('settings') or {}).get('CrewDamageShare', 0.25))
         ok = h0 is not None and h1 is not None and abs((h0 - h1) - 100.0 * share) <= 0.5
         self.check('T4.1_pilot_crew_share_S', 'PASS' if ok else 'FAIL', 'Aura.Airship.Damage 100: ship %s -> %s, pilot %s -> %s (want -%.1f = %.2f x 100), '
                    'telemetry PilotHealth %s' % (self.D.get('ship_h0'), self.D.get('ship_h1'), h0, h1, 100.0 * share, share, self.D.get('ph')))
@@ -3395,7 +3407,7 @@ class R2Run(object):
             self.D['post'] = {'dead': bool(self.ship.is_airship_dead()), 'gunner': self.gunner(self.ship, 3), 'char': self.char_info(self.char, self.ship)}
 
     def end_t5_kill(self):
-        self.cmd('Aura.Airship.Set Settings.CrewDamageShare %s' % (self.orig.get('settings') or {}).get('CrewDamageShare', 0.25))
+        self.cmd('Aura.Airship.Set Settings.CrewDamageShare %s' % (self.orig.get('settings_run_share') or (self.orig.get('settings') or {}).get('CrewDamageShare', 0.25)))
         pre, post = self.D.get('pre') or {}, self.D.get('post') or {}
         ci = post.get('char') or {}
         ok = same(pre.get('gunner'), self.char) and post.get('dead') and post.get('gunner') is None and ci.get('att') is None and \

@@ -13,7 +13,7 @@
 #     run as_92 again after any as_11 run.
 #   * Checks after: every box read back (GetBodyShapes) has its 8 corners within 0.5 cm of the json's, the other Hull
 #     shapes and every other body are unchanged (names, centres, extents, rotations), Hull stays Kinematic, no
-#     constraints, 35 bodies / 159 shapes / 119 on Hull (as_58's round 2 counts were 35 / 143 / 103: as_58's PA section
+#     constraints (21 once as_15 ran), 35 bodies / 159 shapes / 119 on Hull (27 after as_15) (as_58's round 2 counts were 35 / 143 / 103: as_58's PA section
 #     will now report the new boxes, rotated and counted; as_93 is the round 3 check).
 #   * Backup of PA_Airship first (Saved/Airship/backup_r3/); saves PA_Airship only, by explicit path, nothing when a FAIL.
 # Run (clone editor, no PIE, PA_Airship editor closed):
@@ -107,12 +107,14 @@ def as92_run():
     mode = str(r3_tool('GetBodyPhysicsMode', PhysicsAsset=AS92_PA_OBJ, BoneName='Hull'))
     _o('PASS' if 'kinematic' in mode.lower() or mode == '1' else 'FAIL', 'Hull body physics mode %s (want Kinematic)' % mode)
     cons = r3_tool('GetConstraints', PhysicsAsset=AS92_PA_OBJ) or []
-    _o('PASS' if not cons else 'FAIL', '%d constraints (want 0)' % len(cons))
+    # 2026-12-13: as_15 puts the rig's 21 alive joints into PA_Airship (as_rig_bodies.PA_RIG); as_11 builds it without any
+    _o('PASS' if len(cons) in (0, 21) else 'FAIL', '%d constraints (want 0 after as_11, 21 after as_15)' % len(cons))
     nsh = sum(len(v) for v in after.values())
     nh = len(after['Hull'])
     AS92_R['data']['after'] = {'bodies': len(names1), 'shapes': nsh, 'hull_shapes': nh}
-    _o('PASS' if (len(names1), nsh, nh) == (35, 159, 119) else 'WARN', '%d bodies / %d shapes / %d on Hull (round 2 + 16: want 35 / 159 / 119; '
-       'other numbers mean PA_Airship was not the round 2 one)' % (len(names1), nsh, nh))
+    _o('PASS' if (len(names1), nsh, nh) in ((35, 159, 119), (27, 159, 119)) else 'WARN', '%d bodies / %d shapes / %d on Hull '
+       '(round 2 + 16: want 35 / 159 / 119, or 27 / 159 / 119 once as_15 merged the nozzle and head bodies; other numbers '
+       'mean PA_Airship was not the round 2 one)' % (len(names1), nsh, nh))
     if AS92_R['counts'].get('FAIL'):
         _o('WARN', '%d FAIL: NOT saved (restart the editor before a re-run)' % AS92_R['counts']['FAIL'])
         return

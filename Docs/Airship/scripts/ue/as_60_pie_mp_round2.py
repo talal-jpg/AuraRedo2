@@ -540,6 +540,18 @@ class R60(object):
             self.orig['settings'] = snap
             self.R['setup']['settings'] = dict((k, str(v)) for k, v in snap.items())
             self.share = fnum(snap.get('CrewDamageShare'), 0.25)
+            # Round 2's crew share (D4) is under test: the project's default is 0 since 2026-12-13 (crew hurt only by hits
+            # on their bodies), so the run sets round 2's 0.25; the snapshot restores the project value at the end
+            if not self.share or self.share <= 0.0:
+                st.set_editor_property('CrewDamageShare', 0.25, unreal.PropertyAccessChangeNotifyMode.NEVER)
+                self.share = 0.25
+            # ...and round 2's crew rules (the pilot without collision at the helm, capsule hits count): the run checks those, so
+            # UAirshipSettings.bCrewHitOnBodyOnly (2026-12-13) is off for it; the snapshot restores it at the end
+            try:
+                self.orig['settings']['bCrewHitOnBodyOnly'] = st.get_editor_property('bCrewHitOnBodyOnly')
+                st.set_editor_property('bCrewHitOnBodyOnly', False, unreal.PropertyAccessChangeNotifyMode.NEVER)
+            except Exception:  # noqa: BLE001
+                pass                                     # a build before 2026-12-13
         except Exception:  # noqa: BLE001
             self.err('settings_snapshot')
         for n in ('IA_AirshipBoard', 'IA_AirshipFire', 'IA_AirshipExit'):

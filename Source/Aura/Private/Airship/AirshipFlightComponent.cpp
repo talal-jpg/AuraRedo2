@@ -1503,10 +1503,12 @@ void UAirshipFlightComponent::ApplyForces(UPrimitiveComponent* Body, float Dt)
 		AFanCmd = ARev * Throttle * FMath::Max(0.f, 1.f - FMath::Square(FMath::Max(-Vf, 0.f) / FMath::Max(VTopRev, 1.f)));
 	}
 
-	// Point & Fly: S while moving forward is a firm slow-down (then the gentle reverse)
-	if (bPointFly && PFReverseBrakeAccel > 0.f && Throttle < 0.f && !bShBrake && Vf > 200.f)
+	// Point & Fly: S while moving forward is a firm slow-down (then the gentle reverse); its 2 / 6 m/s follow the pace
+	const float PFSpeed = FMath::Max(PFSpeedScale, 0.01f);
+
+	if (bPointFly && PFReverseBrakeAccel > 0.f && Throttle < 0.f && !bShBrake && Vf > 200.f * PFSpeed)
 	{
-		AFanCmd = FMath::Min(AFanCmd, PFReverseBrakeAccel * Throttle * FMath::Clamp(Vf / 600.f, 0.f, 1.f));
+		AFanCmd = FMath::Min(AFanCmd, PFReverseBrakeAccel * Throttle * FMath::Clamp(Vf / (600.f * PFSpeed), 0.f, 1.f));
 	}
 
 	float ADrag = -(DragC1 * Vf + DragC2 * Vf * FMath::Abs(Vf));
@@ -1740,6 +1742,12 @@ void UAirshipFlightComponent::ApplyForces(UPrimitiveComponent* Body, float Dt)
 		AlphaYawCap = FMath::Max(AlphaYawMax, AlphaYawMaxSteady);
 	}
 
+	// Point & Fly's pace slows the pilot's turns only: a ship nobody flies (or the lane assist flies) swings as before
+	if (bUnpilotedDrift || bUnpilotedHold || bUnpilotedLane)
+	{
+		AlphaYawCap /= FMath::Max(PFTurnScale, 0.01f);
+	}
+
 	const float AlphaZ = FMath::Clamp(KrEff * (YawRateCmd - YawRate) + AngularDamping * YawRateCmd, -AlphaYawCap, AlphaYawCap);
 
 	// ---- Torque requests ------------------------------------------------------------------------------------------------
@@ -1930,7 +1938,15 @@ void UAirshipFlightComponent::ApplyForces(UPrimitiveComponent* Body, float Dt)
 	// ---- Lateral grip, strafe, drift ----------------------------------------------------------------------------------
 	float Klat = bDrifting ? DriftKlat : FMath::Lerp(GripKlat, BoostKlat, Boost);
 	float ALatMax = (bDrifting ? DriftALatMaxG : FMath::Lerp(GripALatMaxG, BoostALatMaxG, Boost)) * Gravity;
-	const float Eta = bDrifting ? DriftEta : FMath::Lerp(GripEta, BoostEta, Boost);
+	float Eta = bDrifting ? DriftEta : FMath::Lerp(GripEta, BoostEta, Boost);
+	float RedirectMin = RedirectMinSpeed;
+
+	// Point & Fly's pace scales the carve's speed give-back with the pilot's speeds: a ship nobody flies keeps the tuned one
+	if (bUnpilotedDrift || bUnpilotedHold || bUnpilotedLane)
+	{
+		Eta /= PFSpeed;
+		RedirectMin /= PFSpeed;
+	}
 
 	float AGrip = 0.f;
 	float ARedirect = 0.f;
@@ -1986,7 +2002,9 @@ void UAirshipFlightComponent::ApplyForces(UPrimitiveComponent* Body, float Dt)
 			const FVector2D LaneErr = UnpilotedTarget.HoldPoint - FVector2D(LaneCOM.X, LaneCOM.Y);
 			const FVector2D LaneWant = UnpilotedTarget.HoldVelocity + LaneErr * (LaneSettings->LaneKp / FMath::Max(LaneSettings->LaneKd, 0.1f));
 			const FVector2D Right2D = FVector2D(Right.X, Right.Y).GetSafeNormal();
-			LatSpeedTarget = FMath::Clamp(static_cast<float>(FVector2D::DotProduct(LaneWant, Right2D)), -StrafeSpeed, StrafeSpeed);
+			// The tuned sidestep speed (Point & Fly's pace slows the pilot's sidestep only)
+			const float LaneStrafeMax = StrafeSpeed / PFSpeed;
+			LatSpeedTarget = FMath::Clamp(static_cast<float>(FVector2D::DotProduct(LaneWant, Right2D)), -LaneStrafeMax, LaneStrafeMax);
 		}
 
 		const float GripTerm = Klat * (LatSpeedTarget - Vl);
@@ -1997,12 +2015,12 @@ void UAirshipFlightComponent::ApplyForces(UPrimitiveComponent* Body, float Dt)
 		if (EnergyKeep > 0.f)
 		{
 			// The energy the side force really scrubs (power -a_lat * vl), given back along Fwd
-			ARedirect = Vf > RedirectMinSpeed ? EnergyKeep * FMath::Max(0.f, -ALatCmd * Vl) / FMath::Max(Vf, 500.f) : 0.f;
+			ARedirect = Vf > RedirectMin ? EnergyKeep * FMath::Max(0.f, -ALatCmd * Vl) / FMath::Max(Vf, 500.f) : 0.f;
 		}
 		else
 		{
 			// Turning carves: part of the scrubbed side speed comes back as forward speed
-			ARedirect = (Vf > RedirectMinSpeed && AGrip * Vl < 0.f) ? Eta * FMath::Abs(AGrip) : 0.f;
+			ARedirect = (Vf > RedirectMin && AGrip * Vl < 0.f) ? Eta * FMath::Abs(AGrip) : 0.f;
 		}
 	}
 

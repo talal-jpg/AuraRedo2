@@ -78,6 +78,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Airship HUD", meta = (ClampMin = "0.0"))
 	float LaneRowHeight = 40.f;
 
+	/** Extra panel height (slate units) of the FUEL row under the lane line: team ships with off-lane fuel on (UMyMatchSettings::bOffLaneFuel). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Airship HUD", meta = (ClampMin = "0.0"))
+	float FuelRowHeight = 22.f;
+
 	/** Gunner mode: the panel's size (bottom-left, slate units). */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Airship HUD")
 	FVector2D GunnerPanelSize = FVector2D(272.0, 124.0);
@@ -101,6 +105,10 @@ public:
 	/** The pilot's own health bar and the turrets' health underlines. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Airship HUD")
 	FLinearColor PilotColor;
+
+	/** The off-lane fuel bar (low out of the lane and empty: HullColor). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Airship HUD")
+	FLinearColor FuelColor;
 
 	/** Ground distance trace: interval (s) and length (cm). */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Airship HUD", meta = (ClampMin = "0.0"))
@@ -146,12 +154,18 @@ private:
 	/** Team ships: the LANE row's texts (NativeTick, both panels). bForPilot: the pilot's own wording (what an exit does). */
 	void RefreshLaneValues(const AAirshipPawn* Ship, const FAirshipFlightTelemetry& Telemetry, bool bForPilot);
 
-	/** The LANE row at TopLeft, Width wide (slate units): team tag, shield, lives; the lane line under it. Returns the next layer. */
+	/** The LANE row at TopLeft, Width wide (slate units): team tag, shield, lives; the lane line under it; the FUEL row (off-lane fuel). Returns the next layer. */
 	int32 PaintLaneRow(const FGeometry& AllottedGeometry, FSlateWindowElementList& OutDrawElements, int32 Layer, const FWidgetStyle& InWidgetStyle,
 		const FVector2f& TopLeft, float Width) const;
 
 	/** The ship is a team ship (the panels have the LANE row). */
 	bool IsTeamShipLayout() const;
+
+	/** A team ship with off-lane fuel on: the LANE row has the FUEL row under it. */
+	bool IsFuelRowLayout() const;
+
+	/** The panel height the LANE row (and its FUEL row) adds, 0 on free ships. */
+	float GetLaneRowsHeight() const;
 
 	TWeakObjectPtr<AAirshipPawn> Airship;
 
@@ -247,6 +261,18 @@ private:
 	FString LaneText;
 	bool bLaneAlert = false;
 	float ShieldSeconds = 0.f;
+
+	// Off-lane fuel: the FUEL row (both panels) and the Point & Fly overlay's warning over the crosshair
+	bool bFuelRow = false;
+	float LaneFuelAlpha = 1.f;
+	FString LaneFuelText;
+	/** Low out of the lane, or empty: the bar and its value turn HullColor. */
+	bool bLaneFuelWarn = false;
+	/** 0..1, the warning's pulse (1 = steady). */
+	float LaneFuelPulse = 1.f;
+	/** Overlay: the warning tag's text (empty: none) and whether the tank is empty (steady, not pulsing). */
+	FString OverlayFuelText;
+	float OverlayFuelPulse = 1.f;
 
 	/** Seconds since the boarding hint started (-1: not yet decided; it shows once per local player and session). */
 	float HintAge = -1.f;

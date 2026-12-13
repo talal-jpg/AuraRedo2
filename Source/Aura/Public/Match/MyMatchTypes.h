@@ -163,7 +163,12 @@ enum class EMyLaneState : uint8
 	/** Unpiloted, not following the lane (left outside it, or still too fast): PR A drift / hold / coast. */
 	Parked,
 	/** Unpiloted, flying itself back to its own lane (recall). */
-	Returning
+	Returning,
+	/**
+	 * A pilot at the helm ran out of off-lane fuel outside the lane (UMyMatchSettings::bOffLaneFuel): the lane flies the
+	 * ship back the recall's way and no drive key takes the helm; he aims and fires. Back in the zone: Assist.
+	 */
+	FuelReturn
 };
 
 /** What limits a lane target this frame (FMyLaneHint::Clamp, the pilot panel and Aura.Lane.Status). */

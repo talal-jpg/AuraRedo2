@@ -939,17 +939,23 @@ class B75(MBRun):
         none_hurt = all(not tm.get(k) for k in ('gun', 'beam_hit', 'beam_splash', 'ball_splash', 'ball_splash_ship_gone', 'turret'))
         fire_ok = isinstance(tm.get('fireball'), tuple) and tm['fireball'][0] == tm['fireball'][1] and 'still' in tm['fireball'][2]
         crew = tm.get('crew_share')
-        crew_ok = crew is not None and crew[0] is not None and crew[1] is not None and abs((crew[0] - crew[1]) - 25.0) <= 0.5
+        # The pilot's share of a 100 hit on the ship: CrewDamageShare x 100. Since 2026-12-13 the project's value is 0 (a
+        # hit on the ship damages only the ship; the crew is hurt only by hits on their bodies), round 2's was 0.25
+        try:
+            crew_want = 100.0 * float(mb_cdo('airship_settings').get_editor_property('CrewDamageShare'))
+        except Exception:  # noqa: BLE001
+            crew_want = 0.0
+        crew_ok = crew is not None and crew[0] is not None and crew[1] is not None and abs((crew[0] - crew[1]) - crew_want) <= 0.5
         gd = float(self.setting('ShipDamageGunHit', 5.0))
         ok = (res['enemy_gun_drops'] == [round(self.gun_base, 3)] and res.get('hull_drops') == [round(gd, 3)] and res.get('turret_drops') == [round(gd, 3)]
               and res['client_team'] == 0 and none_hurt and fire_ok and (tm.get('beam_moved_cm') or 0.0) < 50.0 and crew_ok)
         self.check('M3.1_friendly_fire', self.ok(ok), 'enemies: host gun on the client drops %s (want the GE value %s each), on team 1\'s hull %s and '
                    'its turret %s (want %s each); teammates (Aura.Match.Team %d 0 -> %s): damage gun %s, beam hit %s (log %s), beam splash %s, '
                    'cannonball splash 3 m %s, with its ship destroyed in flight %s, team 0 turret rounds %s, fireball %s, beam knockback %s cm '
-                   '(want < 50), crew share (host health before / after DamageShip 0 100 as pilot) %s (want -25)' % (
+                   '(want < 50), crew share (host health before / after DamageShip 0 100 as pilot) %s (want -%g)' % (
                        res['enemy_gun_drops'], self.gun_base, res.get('hull_drops'), res.get('turret_drops'), gd, cl['i'], res['client_team'],
                        tm.get('gun'), tm.get('beam_hit'), tm.get('beam_log'), tm.get('beam_splash'), tm.get('ball_splash'),
-                       tm.get('ball_splash_ship_gone'), tm.get('turret'), tm.get('fireball'), tm.get('beam_moved_cm'), crew), res)
+                       tm.get('ball_splash_ship_gone'), tm.get('turret'), tm.get('fireball'), tm.get('beam_moved_cm'), crew, crew_want), res)
         # M3.2: friendly fire on, the same pair
         self.scmd('Aura.Match.Rules FF=1')
         yield from self.wait(0.5)

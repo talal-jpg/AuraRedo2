@@ -634,6 +634,12 @@ FString UMyMatchHUDWidget::GetShipStatusText() const
 
 	case EMyLaneState::OutOfLane:
 		Text = FString::Printf(TEXT("SHIP: OUT OF LANE, PILOTED BY %s"), *Pilot);
+
+		// Off-lane fuel: what is left of it
+		if (Lane->HasOffLaneFuel())
+		{
+			Text += FString::Printf(TEXT("  (FUEL %d%%)"), FMath::FloorToInt32(Lane->GetOffLaneFuel() * 100.f));
+		}
 		break;
 
 	case EMyLaneState::Parked:
@@ -645,6 +651,10 @@ FString UMyMatchHUDWidget::GetShipStatusText() const
 
 	case EMyLaneState::Returning:
 		Text = TEXT("SHIP: RETURNING TO LANE");
+		break;
+
+	case EMyLaneState::FuelReturn:
+		Text = TEXT("SHIP: OUT OF FUEL, RETURNING TO LANE");
 		break;
 
 	default:

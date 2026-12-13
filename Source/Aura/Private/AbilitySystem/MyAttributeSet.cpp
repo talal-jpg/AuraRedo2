@@ -6,6 +6,7 @@
 #include <string>
 
 #include "AbilitySystemBlueprintLibrary.h"
+#include "Airship/AirshipPawn.h"
 #include "GameplayEffectExtension.h"
 #include "MyGameMode.h"
 #include "MyPlayerState.h"
@@ -91,7 +92,9 @@ void UMyAttributeSet::PostGameplayEffectExecute(const FGameplayEffectModCallback
 			if (bFatal)
 			{
 				IMyCombatInterface* CombatInterface=Cast<IMyCombatInterface>(Props.TargetAvatarActor);
-				if (CombatInterface)
+				// An airship's pilot at the helm isn't possessed (its controller drives the ship), so its death would find no
+				// controller to respawn: the ship ejects it next tick and it dies on foot then (AAirshipPawn::DeferPilotDeath)
+				if (CombatInterface && !AAirshipPawn::DeferPilotDeath(Props.TargetAvatarActor))
 				{
 					CombatInterface->Die();
 				}

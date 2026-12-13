@@ -249,9 +249,13 @@ namespace AirshipPawnPrivate
 	X(PFHeadingKp) X(PFHeadingLead) X(PFHeadingDecelDeg) X(PFHeadingDeadbandDeg) X(PFDriftStartDeg) X(PFDriftEndDeg) X(PFDriftDecelScale) \
 	X(PFReverseBrakeAccel) X(PFTurnLiftComp)
 
+/** Existing tunables only Point & Fly's pace changes (ApplyPointFlyPace), and the pace's own record. */
+#define AIRSHIP_FC_PACE_PROPS(X) \
+	X(AFanRev) X(VTopRev) X(RedirectMinSpeed) X(GripEta) X(BoostEta) X(PFSpeedScale) X(PFTurnScale)
+
 #define AIRSHIP_FC_SCHEME_PROPS(X) \
 	AIRSHIP_FC_EXISTING_SCHEME_PROPS(X) AIRSHIP_FC_BASEFIX_PROPS(X) AIRSHIP_FC_SHARED_PROPS(X) AIRSHIP_FC_GALLEON_PROPS(X) \
-	AIRSHIP_FC_SKYRACER_PROPS(X) AIRSHIP_FC_POINTFLY_PROPS(X)
+	AIRSHIP_FC_SKYRACER_PROPS(X) AIRSHIP_FC_POINTFLY_PROPS(X) AIRSHIP_FC_PACE_PROPS(X)
 
 #define AIRSHIP_PAWN_EXISTING_SCHEME_PROPS(X) \
 	X(AimFOVOffset) X(BaseFOV) X(BoostFOVExtra) X(CameraArmLength) X(CameraArmMax) X(CameraArmMin) X(CameraBoostArmExtra) \
@@ -405,6 +409,7 @@ AAirshipPawn::AAirshipPawn()
 	for (int32 Cannon = 0; Cannon < Airship::NumCannons; ++Cannon)
 	{
 		CannonMuzzleLocal[Cannon] = CannonMuzzleFallback.IsValidIndex(Cannon) ? CannonMuzzleFallback[Cannon] : FVector::ZeroVector;
+		CannonPivotLocal[Cannon] = CannonCarriageFallback.IsValidIndex(Cannon) ? CannonCarriageFallback[Cannon] : CannonMuzzleLocal[Cannon];
 		CannonRestDirLocal[Cannon] = Airship::IsPortCannon(Cannon) ? FVector(0.0, -1.0, 0.0) : FVector(0.0, 1.0, 0.0);
 	}
 
@@ -575,6 +580,20 @@ void AAirshipPawn::EndPlay(const EEndPlayReason::Type EndPlayReason)
 
 	RemoveLocalMappingContext();
 
+	// A killing hit on the pilot at the helm still waiting for its tick (the timers are cleared): it is on foot now (or
+	// gone), the death runs here
+	if (HasAuthority() && PendingPilotDeath.IsValid())
+	{
+		KillPilotOnFoot();
+	}
+
+	// The crew's meshes and capsules back as they were (crew hits)
+	for (const TPair<TWeakObjectPtr<ACharacter>, FCrewBodyState>& Pair : CrewBodies)
+	{
+		RestoreCrewBody(Pair.Value);
+	}
+	CrewBodies.Reset();
+
 	// Clients: characters this ship made non-colliding get their collision back (and a body lost meanwhile)
 	for (const TWeakObjectPtr<ACharacter>& Weak : PassengersWithCollisionOff)
 	{
@@ -655,6 +674,7 @@ void AAirshipPawn::Tick(float DeltaSeconds)
 	}
 
 	UpdateCannonAim();
+	UpdateTurretGunnerSeats();
 
 	// Server: gunners that died / left / were wrecked off their station, then the turrets' commands for this frame
 	if (HasAuthority())
@@ -682,6 +702,9 @@ void AAirshipPawn::Tick(float DeltaSeconds)
 	{
 		UpdatePassengerCollision();
 	}
+
+	// Every machine: the crew's bodies are what hits them (bCrewHitOnBodyOnly)
+	UpdateCrewBodies();
 
 	// Lost local control without a controller change notification: drop the ship's keys
 	if (!IsLocallyControlled() && MappingSubsystem.IsValid())
@@ -1158,6 +1181,11 @@ bool AAirshipPawn::IsLaneAssistLook() const
 	return Lane && TeamId != MyMatch::NoTeam && Lane->IsAssistActive();
 }
 
+bool AAirshipPawn::IsLaneDriveLocked() const
+{
+	return Lane && TeamId != MyMatch::NoTeam && Lane->IsDriveLocked();
+}
+
 
 // =============================================================================
 // Input
@@ -1445,6 +1473,27 @@ void AAirshipPawn::GatherLocalInput(float DeltaSeconds)
 		const bool bThrottleDrive = ControlScheme == EAirshipControlScheme::Galleon ? GalleonNotch != AirshipGalleon::Stop : FMath::Abs(Controls.GetThrottle()) > 0.05f;
 		bDriveIntent = bThrottleDrive || FMath::Abs(Controls.GetSteer()) > 0.05f || FMath::Abs(Controls.GetLift()) > 0.05f
 			|| FMath::Abs(Controls.GetStrafe()) > 0.05f || Controls.IsBoost() || Controls.IsBrake();
+	}
+
+	// Off-lane fuel ran out (FuelReturn): the lane flies the ship back to its lane. The drive keys do nothing (the server
+	// clears the pilot's drive too, as in Assist) and hand over no helm; aim, fire and Galleon's gun deck stay. Galleon
+	// rings STOP, so the engines don't pick the old order up again the moment the lane lets go.
+	if (IsLaneDriveLocked())
+	{
+		Controls.Throttle = 0;
+		Controls.Steer = 0;
+		Controls.Lift = 0;
+		Controls.Strafe = 0;
+		Controls.HeadingTarget = 0;
+		Controls.SetButton(Airship::Button_Boost, false);
+		Controls.SetButton(Airship::Button_Brake, false);
+		PilotHeadingLoop = FPointFlyLoopState();
+		bDriveIntent = false;
+
+		if (ControlScheme == EAirshipControlScheme::Galleon)
+		{
+			GalleonNotch = AirshipGalleon::Stop;
+		}
 	}
 
 	// A team ship's lane hands the helm to the pilot on it; free ships send PR A's input unchanged (no bit)
@@ -1957,9 +2006,16 @@ bool AAirshipPawn::BoardPilot(ACharacter* Pilot, APlayerController* PC)
 		Move->DisableMovement();
 	}
 
-	// No collision aboard: the capsule would push the hull's physics body (clients do the same in UpdatePassengerCollision)
+	// Crew hits (bCrewHitOnBodyOnly, Talal 2026-12-13): with the passenger path on, the pilot keeps its actor collision like
+	// the gunners, so traces, bullets and fireballs can find its body (UpdateCrewBodies); RefreshPassengers below makes
+	// its capsule QueryOnly, so it never pushes the hull. Otherwise no collision aboard: the capsule would push the hull's
+	// physics body (clients do the same in UpdatePassengerCollision)
 	bPilotHadCollision = Pilot->GetActorEnableCollision();
-	Pilot->SetActorEnableCollision(false);
+
+	if (!IsPilotCollisionKept())
+	{
+		Pilot->SetActorEnableCollision(false);
+	}
 
 	// On the root: attachment replication resolves the parent's root component
 	Pilot->AttachToComponent(HullCollision, FAttachmentTransformRules::SnapToTargetNotIncludingScale);
@@ -1973,8 +2029,9 @@ bool AAirshipPawn::BoardPilot(ACharacter* Pilot, APlayerController* PC)
 	PilotController = PC;
 	OnRep_PilotCharacter();
 
-	// Attached: a passenger. Its capsule goes query only once its collision is back on (exit), not now: with the actor's
-	// collision off that switch would destroy the capsule's body and make none (it would fall through the deck)
+	// Attached: a passenger. With its collision kept, its capsule goes query only now (a valid QueryOnly body). With the
+	// collision off, once it is back on (exit), not now: with the actor's collision off that switch would destroy the
+	// capsule's body and make none (it would fall through the deck)
 	RefreshPassengers();
 
 	PC->Possess(this);
@@ -2232,8 +2289,9 @@ void AAirshipPawn::OnRep_PilotCharacter()
 	}
 	ResetSchemePilotState(false);
 
-	// Clients: no collision while attached (the old pilot gets it back in UpdatePassengerCollision once detached)
-	if (!HasAuthority() && NewPilot && NewPilot->GetActorEnableCollision())
+	// Clients: no collision while attached (the old pilot gets it back in UpdatePassengerCollision once detached), unless
+	// the pilot keeps it (crew hits, like the gunners)
+	if (!HasAuthority() && NewPilot && NewPilot->GetActorEnableCollision() && !IsPilotCollisionKept())
 	{
 		NewPilot->SetActorEnableCollision(false);
 		PassengersWithCollisionOff.AddUnique(NewPilot);
@@ -2248,8 +2306,11 @@ void AAirshipPawn::OnRep_PilotCharacter()
 void AAirshipPawn::UpdatePassengerCollision()
 {
 	// Attachment and PilotCharacter replicate separately: catch an attached character either way. Gunners keep their
-	// actor collision (a QueryOnly capsule through the passenger path): the other machines' traces must hit them.
-	if (HullCollision)
+	// actor collision (a QueryOnly capsule through the passenger path): the other machines' traces must hit them. So does
+	// the pilot when IsPilotCollisionKept (crew hits): then nothing attached is switched off here.
+	const bool bKeepAttached = IsPilotCollisionKept();
+
+	if (HullCollision && !bKeepAttached)
 	{
 		for (const TObjectPtr<USceneComponent>& Child : HullCollision->GetAttachChildren())
 		{
@@ -2275,8 +2336,9 @@ void AAirshipPawn::UpdatePassengerCollision()
 			continue;
 		}
 
-		// Detached, or attached as a gunner (its StationGunners entry came after the attachment)
-		if ((Passenger != PilotCharacter && !Passenger->IsAttachedTo(this)) || FindStationOf(Passenger) != INDEX_NONE)
+		// Detached, or attached as a gunner (its StationGunners entry came after the attachment), or every attached one
+		// keeps its collision now (crew hits)
+		if (bKeepAttached || (Passenger != PilotCharacter && !Passenger->IsAttachedTo(this)) || FindStationOf(Passenger) != INDEX_NONE)
 		{
 			Passenger->SetActorEnableCollision(true);
 			UAirshipSubsystem::RepairPhysicsState(Passenger);
@@ -2476,8 +2538,54 @@ FTransform AAirshipPawn::GetStationSeatRelativeTransform(int32 Station, const AC
 	// their gun, turret gunners the bow.
 	const int32 Slot = StationSlot(Station);
 	const float HalfHeight = (Gunner && Gunner->GetCapsuleComponent()) ? Gunner->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 90.f;
+	const FVector Lift(0.0, 0.0, HalfHeight + PilotSeatClearance);
+	const UAirshipSettings* Settings = UAirshipSettings::Get();
+
+	// A turret gunner turns with the gun (Talal 2026-12-13): the seat goes round the mount with this machine's turret
+	// yaw and faces along it, so the gunner stays behind the gun all the way round
+	if (Airship::IsTurretStation(Slot) && Settings->bTurretGunnerTurnsWithGun)
+	{
+		const AAirshipTurret* Turret = GetTurret(Airship::StationToTurret(Slot));
+
+		if (Turret && !Turret->IsTurretDestroyed())
+		{
+			const FRotator Facing(0.0, Turret->GetAimYawDeg(), 0.0);
+			const FVector Pivot = StationSeatLocal[Slot] - Settings->TurretSeatOffset;
+			return FTransform(Facing, Pivot + Facing.RotateVector(Settings->TurretSeatOffset) + Lift);
+		}
+	}
+
 	const double FacingYaw = Airship::IsCannonStation(Slot) ? (Airship::IsPortCannon(Slot) ? -90.0 : 90.0) : 0.0;
-	return FTransform(FRotator(0.0, FacingYaw, 0.0), StationSeatLocal[Slot] + FVector(0.0, 0.0, HalfHeight + PilotSeatClearance));
+	return FTransform(FRotator(0.0, FacingYaw, 0.0), StationSeatLocal[Slot] + Lift);
+}
+
+void AAirshipPawn::UpdateTurretGunnerSeats()
+{
+	if (!HullCollision || !UAirshipSettings::Get()->bTurretGunnerTurnsWithGun)
+	{
+		return;
+	}
+
+	for (int32 TurretIndex = 0; TurretIndex < Airship::NumTurrets; ++TurretIndex)
+	{
+		const int32 Station = Airship::TurretToStation(TurretIndex);
+		ACharacter* Gunner = GetStationGunner(Station);
+		USceneComponent* Root = Gunner ? Gunner->GetRootComponent() : nullptr;
+
+		// Only a gunner on its seat (attached to the hull); a moved seat or a turn of more than a hair
+		if (!Root || Root->GetAttachParent() != HullCollision)
+		{
+			continue;
+		}
+
+		const FTransform Seat = GetStationSeatRelativeTransform(Station, Gunner);
+
+		if (FVector::DistSquared(Root->GetRelativeLocation(), Seat.GetLocation()) > FMath::Square(0.5)
+			|| !Root->GetRelativeRotation().Quaternion().Equals(Seat.GetRotation(), 1.e-4))
+		{
+			Gunner->SetActorRelativeTransform(Seat);
+		}
+	}
 }
 
 FVector AAirshipPawn::GetStationRestDirLocal(int32 Station) const
@@ -3148,6 +3256,209 @@ bool AAirshipPawn::RedirectBulletAimToTurret(const AActor* Target, const FVector
 	return true;
 }
 
+
+// =============================================================================
+// Crew hits (UAirshipSettings::bCrewHitOnBodyOnly, Talal 2026-12-13): the pilot and the gunners are hurt only by hits on
+// their own skeletal mesh's physics asset bodies; a hit on the ship damages only the ship (CrewDamageShare 0)
+// =============================================================================
+
+bool AAirshipPawn::IsPilotCollisionKept() const
+{
+	return bPassengersQueryOnly && UAirshipSettings::Get()->bCrewHitOnBodyOnly;
+}
+
+AAirshipPawn* AAirshipPawn::GetCrewShip(const AActor* Actor)
+{
+	const ACharacter* Character = Cast<ACharacter>(Actor);
+	AAirshipPawn* Ship = Character ? Cast<AAirshipPawn>(Character->GetAttachParentActor()) : nullptr;
+
+	if (!Ship)
+	{
+		return nullptr;
+	}
+
+	return (Ship->PilotCharacter.Get() == Character || Ship->FindStationOf(Character) != INDEX_NONE) ? Ship : nullptr;
+}
+
+bool AAirshipPawn::PassesCrewBodyFilter(const AActor* Actor, const UPrimitiveComponent* Component)
+{
+	if (!UAirshipSettings::Get()->bCrewHitOnBodyOnly || !GetCrewShip(Actor))
+	{
+		return true;
+	}
+
+	// Aboard: the skeletal mesh (its physics asset bodies) only, not the capsule or anything the character carries
+	const ACharacter* Character = CastChecked<ACharacter>(Actor);
+	return Component != nullptr && Component == Character->GetMesh();
+}
+
+EMechSentinelPawnHit AAirshipPawn::FilterBulletPawnHit(const FHitResult& Hit, const FVector& From, const FVector& To, float Radius, FVector& OutImpact)
+{
+	const ACharacter* Character = Cast<ACharacter>(Hit.GetActor());
+
+	if (!Character || !UAirshipSettings::Get()->bCrewHitOnBodyOnly || !GetCrewShip(Character))
+	{
+		return EMechSentinelPawnHit::Default;
+	}
+
+	USkeletalMeshComponent* Mesh = Character->GetMesh();
+
+	// The sweep (Pawn objects) found the mesh itself
+	if (Mesh && Hit.GetComponent() == Mesh)
+	{
+		OutImpact = Hit.ImpactPoint;
+		return EMechSentinelPawnHit::Hit;
+	}
+
+	// The capsule: a hit only if the same stretch meets the mesh's physics asset bodies. A component sweep, whatever the
+	// mesh's object type (the mech's is WorldDynamic, so the Pawn sweep never finds it)
+	FHitResult BodyHit;
+
+	if (Mesh && Mesh->IsCollisionEnabled() && Mesh->SweepComponent(BodyHit, From, To, FQuat::Identity, FCollisionShape::MakeSphere(FMath::Max(Radius, 1.f))))
+	{
+		OutImpact = BodyHit.ImpactPoint;
+		return EMechSentinelPawnHit::Hit;
+	}
+
+	return EMechSentinelPawnHit::Miss;
+}
+
+bool AAirshipPawn::DeferPilotDeath(AActor* Character)
+{
+	AAirshipPawn* Ship = GetCrewShip(Character);
+
+	// The pilot at the helm only: gunners stay possessed, their death at the gun runs as it is (OnStationGunnerDied)
+	if (!Ship || !Ship->HasAuthority() || Ship->PilotCharacter.Get() != Character || Ship->IsActorBeingDestroyed())
+	{
+		return false;
+	}
+
+	if (Ship->PendingPilotDeath.Get() != Character)
+	{
+		Ship->PendingPilotDeath = CastChecked<ACharacter>(Character);
+		Ship->GetWorldTimerManager().SetTimerForNextTick(Ship, &ThisClass::KillPilotOnFoot);
+		UE_LOG(LogAirshipPawn, Log, TEXT("%s: %s took a killing hit at the helm: ejected, then the death on foot"), *Ship->GetName(), *Character->GetName());
+	}
+
+	return true;
+}
+
+void AAirshipPawn::KillPilotOnFoot()
+{
+	ACharacter* Pilot = PendingPilotDeath.Get();
+	PendingPilotDeath.Reset();
+
+	if (!HasAuthority() || !IsValid(Pilot) || Pilot->IsActorBeingDestroyed())
+	{
+		return;
+	}
+
+	// Still at the helm: thrown clear, its controller back on the character (UnboardPilot keeps the Health it has: 0)
+	if (PilotCharacter.Get() == Pilot)
+	{
+		UnboardPilot(/*bEject=*/true);
+	}
+
+	// Healed since, or already dead: nothing more
+	const UAbilitySystemComponent* PilotASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Pilot);
+	const bool bHasHealth = PilotASC && PilotASC->HasAttributeSetForAttribute(UMyAttributeSet::GetHealthAttribute());
+
+	if (bHasHealth && PilotASC->GetNumericAttribute(UMyAttributeSet::GetHealthAttribute()) > 0.f)
+	{
+		return;
+	}
+
+	IMyCombatInterface* Combat = Cast<IMyCombatInterface>(Pilot);
+
+	if (Combat && !IMyCombatInterface::Execute_IsDead(Pilot))
+	{
+		UE_LOG(LogAirshipPawn, Log, TEXT("%s: %s dies on foot (killed at the helm)"), *GetName(), *Pilot->GetName());
+		Combat->Die();
+	}
+}
+
+void AAirshipPawn::UpdateCrewBodies()
+{
+	// This frame's crew: the pilot at the helm and the gunners at their guns (none on a dead ship, or with the setting off)
+	TArray<ACharacter*, TInlineAllocator<1 + Airship::NumStations>> Crew;
+
+	if (UAirshipSettings::Get()->bCrewHitOnBodyOnly && !bIsDead)
+	{
+		if (IsValid(PilotCharacter) && PilotCharacter->IsAttachedTo(this))
+		{
+			Crew.Add(PilotCharacter);
+		}
+
+		for (int32 Station = 0; Station < Airship::NumStations; ++Station)
+		{
+			ACharacter* Gunner = GetStationGunner(Station);
+
+			if (IsValid(Gunner) && Gunner->IsAttachedTo(this))
+			{
+				Crew.AddUnique(Gunner);
+			}
+		}
+	}
+
+	// Gone (left, ejected, dead and dropped, destroyed): back as they were
+	for (auto It = CrewBodies.CreateIterator(); It; ++It)
+	{
+		ACharacter* Character = It.Key().Get();
+
+		if (!Character || !Crew.Contains(Character))
+		{
+			RestoreCrewBody(It.Value());
+			It.RemoveCurrent();
+		}
+	}
+
+	// New: the mesh blocks Visibility (gun, turret and sentinel traces find the body) and generates overlaps (fireballs,
+	// cannonballs); neither the mesh nor the capsule pulls the ship's camera boom in. Responses and the overlap flag
+	// only: the collision on / off state (the passenger path's) and the movement sweeps are left alone.
+	for (ACharacter* Character : Crew)
+	{
+		if (CrewBodies.Contains(Character))
+		{
+			continue;
+		}
+
+		FCrewBodyState& State = CrewBodies.Add(Character);
+
+		if (USkeletalMeshComponent* Mesh = Character->GetMesh())
+		{
+			State.Mesh = Mesh;
+			State.MeshCamera = Mesh->GetCollisionResponseToChannel(ECC_Camera);
+			State.MeshVisibility = Mesh->GetCollisionResponseToChannel(ECC_Visibility);
+			State.bMeshOverlapEvents = Mesh->GetGenerateOverlapEvents();
+			Mesh->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+			Mesh->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+			Mesh->SetGenerateOverlapEvents(true);
+		}
+
+		if (UCapsuleComponent* Capsule = Character->GetCapsuleComponent())
+		{
+			State.Capsule = Capsule;
+			State.CapsuleCamera = Capsule->GetCollisionResponseToChannel(ECC_Camera);
+			Capsule->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+		}
+	}
+}
+
+void AAirshipPawn::RestoreCrewBody(const FCrewBodyState& State) const
+{
+	if (UPrimitiveComponent* Mesh = State.Mesh.Get())
+	{
+		Mesh->SetCollisionResponseToChannel(ECC_Camera, State.MeshCamera);
+		Mesh->SetCollisionResponseToChannel(ECC_Visibility, State.MeshVisibility);
+		Mesh->SetGenerateOverlapEvents(State.bMeshOverlapEvents);
+	}
+
+	if (UPrimitiveComponent* Capsule = State.Capsule.Get())
+	{
+		Capsule->SetCollisionResponseToChannel(ECC_Camera, State.CapsuleCamera);
+	}
+}
+
 void AAirshipPawn::SpawnTurrets()
 {
 	UWorld* World = GetWorld();
@@ -3398,6 +3709,8 @@ void AAirshipPawn::RefreshCannonGeometry()
 			Carriage = CannonCarriageFallback.IsValidIndex(Cannon) ? CannonCarriageFallback[Cannon] : CannonMuzzleLocal[Cannon];
 		}
 
+		CannonPivotLocal[Cannon] = Carriage;
+
 		// Port is -Y: inboard is +Y there
 		const double Inboard = Airship::IsPortCannon(Cannon) ? 1.0 : -1.0;
 		const FVector& Offset = Settings->CannonSeatOffset;
@@ -3414,7 +3727,22 @@ void AAirshipPawn::RefreshCannonGeometry()
 
 FVector AAirshipPawn::GetCannonMuzzleLocal(int32 Cannon) const
 {
-	return CannonMuzzleLocal[FMath::Clamp(Cannon, 0, Airship::NumCannons - 1)];
+	// A manned cannon may turn far past the pilot's limit: its muzzle goes round the carriage bone with the aim. The
+	// pilot's broadside keeps the rest muzzle (unchanged: within its limit the start moves well under a metre).
+	const int32 Index = FMath::Clamp(Cannon, 0, Airship::NumCannons - 1);
+	return IsCannonManned(Index) ? GetCannonMuzzleLocal(Index, CannonAimYawDeg[Index]) : CannonMuzzleLocal[Index];
+}
+
+FVector AAirshipPawn::GetCannonMuzzleLocal(int32 Cannon, float YawDeg) const
+{
+	const int32 Index = FMath::Clamp(Cannon, 0, Airship::NumCannons - 1);
+	const FVector& Pivot = CannonPivotLocal[Index];
+	return Pivot + FQuat(FVector::UpVector, FMath::DegreesToRadians(YawDeg)).RotateVector(CannonMuzzleLocal[Index] - Pivot);
+}
+
+float AAirshipPawn::GetCannonYawLimitDeg(int32 Cannon) const
+{
+	return IsCannonManned(Cannon) ? FMath::Max(CannonYawLimitDeg, UAirshipSettings::Get()->MannedCannonYawLimitDeg) : CannonYawLimitDeg;
 }
 
 FVector AAirshipPawn::GetCannonRestDirLocal(int32 Cannon) const
@@ -3461,12 +3789,16 @@ bool AAirshipPawn::IsCannonLoadedServer(int32 Cannon, double Now) const
 void AAirshipPawn::ComputeCannonAim(int32 Cannon, const FVector& Target, float& OutYawDeg, float& OutElevDeg) const
 {
 	ComputeCannonAimRaw(Cannon, Target, OutYawDeg, OutElevDeg);
-	OutYawDeg = FMath::Clamp(OutYawDeg, -CannonYawLimitDeg, CannonYawLimitDeg);
+	const float YawLimit = GetCannonYawLimitDeg(Cannon);
+	OutYawDeg = FMath::Clamp(OutYawDeg, -YawLimit, YawLimit);
 	OutElevDeg = FMath::Clamp(OutElevDeg, CannonElevMinDeg, CannonElevMaxDeg);
 }
 
 void AAirshipPawn::ComputeCannonAimRaw(int32 Cannon, const FVector& Target, float& OutYawDeg, float& OutElevDeg) const
 {
+	// The muzzle first: OutYawDeg may be this cannon's own CannonAimYawDeg, which a manned cannon's muzzle turns with
+	// (last frame's yaw: the aim settles on it frame by frame)
+	const FVector MuzzleLocal = GetCannonMuzzleLocal(Cannon);
 	OutYawDeg = 0.f;
 	OutElevDeg = 0.f;
 
@@ -3477,7 +3809,7 @@ void AAirshipPawn::ComputeCannonAimRaw(int32 Cannon, const FVector& Target, floa
 
 	// The launch direction of the ballistic low arc (world), then yaw / elevation in the hull frame as before
 	const FTransform HullTM = HullCollision->GetComponentTransform();
-	const FVector Muzzle = HullTM.TransformPosition(GetCannonMuzzleLocal(Cannon));
+	const FVector Muzzle = HullTM.TransformPosition(MuzzleLocal);
 	FVector ToTarget = HullTM.InverseTransformVectorNoScale(ComputeCannonLaunchDir(Muzzle, Target));
 
 	if (!ToTarget.Normalize())
@@ -3626,7 +3958,7 @@ bool AAirshipPawn::IsCannonAimInArc(int32 Cannon, const FVector& AimPoint) const
 	float YawDeg = 0.f;
 	float ElevDeg = 0.f;
 	ComputeCannonAimRaw(Cannon, AimPoint, YawDeg, ElevDeg);
-	return FMath::Abs(YawDeg) <= CannonYawLimitDeg && ElevDeg >= CannonElevMinDeg && ElevDeg <= CannonElevMaxDeg;
+	return FMath::Abs(YawDeg) <= GetCannonYawLimitDeg(Cannon) && ElevDeg >= CannonElevMinDeg && ElevDeg <= CannonElevMaxDeg;
 }
 
 FVector AAirshipPawn::GetCannonDirLocal(int32 Cannon, float YawDeg, float ElevDeg) const
@@ -3821,8 +4153,9 @@ AAirshipCannonball* AAirshipPawn::SpawnCannonball(int32 Cannon, const FVector& A
 		Dir = FMath::VRandCone(Dir, FMath::DegreesToRadians(CannonSpreadDeg));
 	}
 
-	// The ball keeps the muzzle's own velocity (the ship moving and turning); a big ball never starts inside the barrel
-	const FVector Muzzle = HullTM.TransformPosition(GetCannonMuzzleLocal(Cannon));
+	// The ball keeps the muzzle's own velocity (the ship moving and turning); a big ball never starts inside the barrel.
+	// A manned cannon's muzzle at this shot's yaw.
+	const FVector Muzzle = HullTM.TransformPosition(IsCannonManned(Cannon) ? GetCannonMuzzleLocal(Cannon, YawDeg) : GetCannonMuzzleLocal(Cannon));
 	const FVector Velocity = Dir * CannonballSpeed + GetInheritedMuzzleVelocity(Muzzle);
 	const float SpawnOffset = FMath::Max(CannonSpawnForwardOffset, (BallDefaults ? BallDefaults->GetRadius() : 0.f) + 30.f);
 	const FTransform SpawnTM(Velocity.Rotation(), Muzzle + Dir * SpawnOffset);
@@ -5256,6 +5589,15 @@ FAirshipFlightTelemetry AAirshipPawn::GetFlightTelemetry() const
 		{
 			Telemetry.bLaneAssist = Lane->IsAssistActive();
 		}
+
+		// Off-lane fuel (team ships with the setting on)
+		Telemetry.bOffLaneFuel = TeamId != MyMatch::NoTeam && Lane->HasOffLaneFuel();
+		Telemetry.OffLaneFuel = Lane->GetOffLaneFuel();
+
+		if (const UMyMatchSettings* MatchSettings = UMyMatchSettings::Get())
+		{
+			Telemetry.OffLaneFuelLeftS = Telemetry.OffLaneFuel * FMath::Max(MatchSettings->OffLaneFuelSeconds, 0.f);
+		}
 	}
 
 	return Telemetry;
@@ -5297,6 +5639,15 @@ void AAirshipPawn::SetControlScheme(EAirshipControlScheme NewScheme)
 	}
 
 	ForceNetUpdate();
+}
+
+void AAirshipPawn::ReapplyControlScheme()
+{
+	// Before BeginPlay it is applied there
+	if (HasActorBegunPlay())
+	{
+		ApplyControlScheme(true);
+	}
 }
 
 void AAirshipPawn::OnRep_ControlScheme()
@@ -5698,6 +6049,65 @@ void AAirshipPawn::ApplyPointFlyPreset()
 	FeedbackOwnBroadside = MakeFeedback(0.25f, -3.f, 0.5f, 0.15f);
 	FeedbackDriftKick = MakeFeedback(0.2f, 4.f, 0.6f, 0.2f);
 	FeedbackLockEngage = MakeFeedback(0.f, 0.f, 0.15f, 0.06f, false);
+
+	// Last: the pace (Project Settings > Game > Airship > Point & Fly pace) slows the values above
+	ApplyPointFlyPace();
+}
+
+void AAirshipPawn::ApplyPointFlyPace()
+{
+	float Move = 1.f;
+	float Turn = 1.f;
+	UAirshipSettings::Get()->GetPointFlyPaceScales(Move, Turn);
+
+	UAirshipFlightComponent& F = *Flight;
+	F.PFSpeedScale = Move;
+	F.PFTurnScale = Turn;
+
+	if (Move == 1.f && Turn == 1.f)
+	{
+		return;
+	}
+
+	// Moving: the pilot's speeds (cm/s) and pushes (cm/s^2) times Move, so the ship reaches its slower speeds as quickly
+	// as before (the time constants, gains and grip stay), the speeds the model switches at (turn-rate table, rudder,
+	// drift entry, redirect, station keeping, brake fade, the parked free look), and the share of the turn's side grip
+	// a carve gives back as forward speed (GripEta / DriftEta / BoostEta: unscaled, the give-back of the banked hull's
+	// side push alone outran the slower thrust, 210 % of cruise through a U-turn at 10x on the bench).
+	// What stays: BankFullSpeed (a slow ship banks less: at full bank the hull's own side push, about 0.3 g, made the
+	// ship slip into its turns), drag (DragC1 / C2) and HardSpeedCap (the thrust fade, ThrustFadeExponent 6, still settles
+	// the ship just under its slower VTop), the altitude hold's caps (HoldMaxSpeed, HoldBrakeAccel, VertBrakeAccel: lanes
+	// follow their own climb rates with them) and PitchPerG (the nose leans with the real, smaller push). The unpiloted
+	// drift / hold / lane laws don't change (UAirshipFlightComponent::ApplyForces divides the pace back out).
+	float* const MoveScaled[] =
+	{
+		&F.AFan, &F.AFanBoost, &F.AFanRev, &F.VTop, &F.VTopBoost, &F.VTopRev,
+		&F.ClimbRate, &F.DescendRate, &F.StrafeSpeed,
+		&F.BrakeMaxAccel, &F.PFReverseBrakeAccel, &F.BrakeFadeSpeed, &F.StationKeepSpeed, &F.StationKeepAccelMax,
+		&F.DriftMinSpeed, &F.DriftBoostDV, &F.DriftBoostCapSpeed, &F.BoostKickDV,
+		&F.RudderRefSpeed, &F.YawRateMidSpeed, &F.YawRateTopSpeed, &F.RedirectMinSpeed,
+		&F.GripEta, &F.DriftEta, &F.BoostEta,
+		&PFParkSpeed
+	};
+
+	for (float* Value : MoveScaled)
+	{
+		*Value *= Move;
+	}
+
+	// Turning: turn rates (deg/s) and how hard the hull may swing (rad/s^2, deg/s^2) times Turn, so a turn builds up and
+	// stops in the same time as before at its slower rate (PFHeadingKp, Kr and the lead stay). The gun lock's swing too.
+	float* const TurnScaled[] =
+	{
+		&F.YawRateAtRest, &F.YawRateAtMid, &F.YawRateAtTop, &F.YawRateDrift, &F.YawRateBoost,
+		&F.AlphaYawMax, &F.AlphaYawMaxSteady, &F.DriftAlphaYawMax, &F.PFHeadingDecelDeg,
+		&PFArcRateDeg
+	};
+
+	for (float* Value : TurnScaled)
+	{
+		*Value *= Turn;
+	}
 }
 
 int32 AAirshipPawn::GetSchemePropertyDifferences(TArray<FString>& OutDifferences) const
@@ -6298,6 +6708,7 @@ void AAirshipPawn::StopDriftRumble()
 #undef AIRSHIP_FC_GALLEON_PROPS
 #undef AIRSHIP_FC_SKYRACER_PROPS
 #undef AIRSHIP_FC_POINTFLY_PROPS
+#undef AIRSHIP_FC_PACE_PROPS
 #undef AIRSHIP_FC_SCHEME_PROPS
 #undef AIRSHIP_PAWN_EXISTING_SCHEME_PROPS
 #undef AIRSHIP_PAWN_SHARED_PROPS

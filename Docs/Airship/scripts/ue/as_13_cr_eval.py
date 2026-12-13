@@ -555,8 +555,21 @@ KICK = dict((k, (tuple(round(x * KICK_LIN_SCALE * KICK_PART_LIN_SCALE.get(k, 1.0
 _PB = H.read_json('part_bounds.json')['bones']
 
 
+try:    # 2026-12-13: with BODIES_FROM_PA the Wreck bodies are PA_Airship's (as_15): their boxes' centre of mass
+    _PA_RIG = (H.read_json('pa_rig_bodies.json') or {}).get('bodies') or {}
+except Exception:  # noqa: BLE001
+    _PA_RIG = {}
+
+
 def com_rest(b):
-    """centre of the Wreck body's box (uniform box = its centre of mass), component rest space (as_12 _part_plan)"""
+    """centre of mass of the Wreck body, component rest space: PA_Airship's boxes (as_15 pa_rig_bodies.json, volume-
+    weighted) when CR_Airship takes its bodies from the asset, else the old single box (as_12 _part_plan)"""
+    try:
+        rig = json.load(open(os.path.join(H.saved_dir(), 'as_12_control_rig.json')))
+    except Exception:  # noqa: BLE001
+        rig = {}
+    if rig.get('bodies_from_pa') and b in _PA_RIG:
+        return list(_PA_RIG[b]['com'])
     parts = {'Turbine_L': ['Turbine_L', 'Turbine_L_Rotor'], 'Turbine_R': ['Turbine_R', 'Turbine_R_Rotor']}.get(b, [b])
     if b.startswith('SearchLight_'):
         parts = [b, b + '_Head']

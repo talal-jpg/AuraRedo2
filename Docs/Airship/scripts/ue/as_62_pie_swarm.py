@@ -462,6 +462,18 @@ class SwarmRun(object):
             self.orig['settings'] = dict((n, st.get_editor_property(n)) for n in (
                 'CrewDamageShare', 'TurretGunDamageMultiplier', 'DriverTurretArcDeg', 'bHoldWhenUnpiloted', 'bSpawnTurrets'))
             self.R['setup']['settings'] = dict((k, str(v)) for k, v in self.orig['settings'].items())
+            # Round 2's crew share (D4) is under test: the project's default is 0 since 2026-12-13 (crew hurt only by hits
+            # on their bodies), so the run sets round 2's 0.25 and the snapshot restores the project value at the end
+            if float(self.orig['settings'].get('CrewDamageShare') or 0.0) <= 0.0:
+                st.set_editor_property('CrewDamageShare', 0.25, unreal.PropertyAccessChangeNotifyMode.NEVER)
+                self.orig['settings_run_share'] = 0.25
+            # ...and round 2's crew rules (the pilot without collision at the helm, capsule hits count): the run checks those, so
+            # UAirshipSettings.bCrewHitOnBodyOnly (2026-12-13) is off for it; the snapshot restores it at the end
+            try:
+                self.orig['settings']['bCrewHitOnBodyOnly'] = st.get_editor_property('bCrewHitOnBodyOnly')
+                st.set_editor_property('bCrewHitOnBodyOnly', False, unreal.PropertyAccessChangeNotifyMode.NEVER)
+            except Exception:  # noqa: BLE001
+                pass                                     # a build before 2026-12-13
             ms = []
             for m in st.get_editor_property('TurretMounts') or []:
                 ms.append({'loc': v3(m.get_editor_property('location')), 'ymin': float(m.get_editor_property('yaw_min_deg')),
@@ -472,7 +484,7 @@ class SwarmRun(object):
             self.R['setup']['turret_mounts'] = self.mounts
         except Exception:  # noqa: BLE001
             self.err('settings_snapshot')
-        self.share = float((self.orig.get('settings') or {}).get('CrewDamageShare', 0.25))
+        self.share = float(self.orig.get('settings_run_share') or (self.orig.get('settings') or {}).get('CrewDamageShare', 0.25))
         self.aim_chance = None
         try:
             self.aim_chance = float(self.settings().get_editor_property('SwarmTurretAimChance'))

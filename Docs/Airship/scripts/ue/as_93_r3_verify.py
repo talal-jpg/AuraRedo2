@@ -20,7 +20,7 @@
 #   v2 (review fixes, EXPORT_R3.md 15): ink textures trilinear, HasComic off on the hull MI, MI_AirshipR3_Look's look
 #              knobs = the staged defaults and its HasSilhouette switch, SK UV channels 3 per LOD (GeometryScript),
 #              HullDetail Nanite fallback PercentTriangles 1.0, slot 1 / turrets accept M_AirshipProps with the keep knobs
-#   PA         PA_Airship: 35 bodies / 159 shapes / 119 on Hull, the 16 Stairs_* boxes' corners within 0.5 cm of
+#   PA         PA_Airship: 35 bodies / 159 shapes / 119 on Hull (27 / 159 / 119 + 21 constraints after as_15), the 16 Stairs_* boxes' corners within 0.5 cm of
 #              stairs_collision.json, all Kinematic, no constraints
 #   untouched  Talal's /Game/Assets/MyShip/M_Airship, T_Airship_ComicLines, T_Airship_ComicMask, SM_Airship and round 2's
 #              M_AirshipDrivable / M_AirshipProps: .uasset = the clone's HEAD (git LFS pointer sha256); CR_Airship,
@@ -343,7 +343,9 @@ def as93_pa(eal):
     shapes = dict((b, r3_body_shapes(b)) for b in names)
     nsh = sum(len(v) for v in shapes.values())
     nh = len(shapes.get('Hull', {}))
-    _o('PASS' if (len(names), nsh, nh) == (35, 159, 119) else 'FAIL', 'PA_Airship %d bodies / %d shapes / %d on Hull (want 35 / 159 / 119)' % (len(names), nsh, nh))
+    # 2026-12-13: as_15 merges the 4 nozzle and 4 head bodies into their parents (the rig's bodies): 27 / 159 / 119
+    _o('PASS' if (len(names), nsh, nh) in ((35, 159, 119), (27, 159, 119)) else 'FAIL', 'PA_Airship %d bodies / %d shapes / '
+       '%d on Hull (want 35 / 159 / 119, or 27 / 159 / 119 after as_15)' % (len(names), nsh, nh))
     boxes = r3_stairs_boxes()
     worst, miss = 0.0, []
     for n, c, size, rot, corners, kind in boxes:
@@ -360,7 +362,8 @@ def as93_pa(eal):
         modes[m] = modes.get(m, 0) + 1
     _o('PASS' if len(modes) == 1 and ('kinematic' in list(modes)[0].lower() or list(modes) == ['1']) else 'FAIL', 'physics modes %s' % modes)
     cons = r3_tool('GetConstraints', PhysicsAsset=AS92_PA_OBJ) or []
-    _o('PASS' if not cons else 'FAIL', '%d constraints' % len(cons))
+    _o('PASS' if len(cons) == (21 if len(names) == 27 else 0) else 'FAIL', '%d constraints (want 0, or the rig\'s 21 '
+       'alive joints after as_15)' % len(cons))
 
 
 def as93_run():

@@ -294,14 +294,20 @@ void AAirshipTurret::ComputeAimRaw(const FVector& WorldPoint, float& OutYawDeg, 
 	OutPitchDeg = static_cast<float>(FMath::RadiansToDegrees(FMath::Atan2(Local.Z, FVector2D(Local.X, Local.Y).Size())));
 }
 
+bool AAirshipTurret::HasFullYaw() const
+{
+	const AAirshipPawn* OwnShip = GetShip();
+	return UAirshipSettings::Get()->bMannedTurretFullCircle && OwnShip && OwnShip->IsStationManned(Airship::TurretToStation(TurretIndex));
+}
+
 bool AAirshipTurret::IsAimInArc(const FVector& WorldPoint, float ToleranceDeg) const
 {
 	float YawDeg = 0.f;
 	float PitchDeg = 0.f;
 	ComputeAimRaw(WorldPoint, YawDeg, PitchDeg);
 
-	return YawDeg >= Mount.YawMinDeg - ToleranceDeg && YawDeg <= Mount.YawMaxDeg + ToleranceDeg
-		&& PitchDeg >= Mount.PitchMinDeg - ToleranceDeg && PitchDeg <= Mount.PitchMaxDeg + ToleranceDeg;
+	const bool bYawIn = HasFullYaw() || (YawDeg >= Mount.YawMinDeg - ToleranceDeg && YawDeg <= Mount.YawMaxDeg + ToleranceDeg);
+	return bYawIn && PitchDeg >= Mount.PitchMinDeg - ToleranceDeg && PitchDeg <= Mount.PitchMaxDeg + ToleranceDeg;
 }
 
 void AAirshipTurret::UpdateAim(float DeltaSeconds)
@@ -311,6 +317,7 @@ void AAirshipTurret::UpdateAim(float DeltaSeconds)
 	float TargetYaw = 0.f;
 	float TargetPitch = 0.f;
 	float RateScale = 1.f;
+	const bool bFullYaw = HasFullYaw();
 
 	// Which command aims the meshes on this machine: the server's own (a stale one = none), a controlling client's fresh
 	// local one (no round trip for its own gun), else the server's replicated aim
@@ -345,15 +352,31 @@ void AAirshipTurret::UpdateAim(float DeltaSeconds)
 	}
 	else if (Command && Command->bHasAim)
 	{
-		// Beyond the limits the gun waits at the nearest one (it fires only within ArcToleranceDeg of them)
+		// Beyond the limits the gun waits at the nearest one (it fires only within ArcToleranceDeg of them). A manned
+		// full-circle turret has no yaw limit.
 		ComputeAimRaw(Command->AimPoint, TargetYaw, TargetPitch);
-		TargetYaw = FMath::Clamp(TargetYaw, Mount.YawMinDeg, Mount.YawMaxDeg);
+
+		if (!bFullYaw)
+		{
+			TargetYaw = FMath::Clamp(TargetYaw, Mount.YawMinDeg, Mount.YawMaxDeg);
+		}
 		TargetPitch = FMath::Clamp(TargetPitch, Mount.PitchMinDeg, Mount.PitchMaxDeg);
 	}
 	// else no aim: rest (straight ahead, level)
 
-	// The limits never span +-180, so the yaw moves linearly (no wrap)
-	CurrentYawDeg = FMath::FInterpConstantTo(CurrentYawDeg, TargetYaw, DeltaSeconds, YawRateDeg * RateScale);
+	// The mount's limits never span +-180, so inside them the yaw moves linearly (no wrap). A full-circle turret, or one
+	// still outside its limits after its gunner left, turns the short way round and stays within +-180.
+	const bool bOutsideLimits = CurrentYawDeg < Mount.YawMinDeg - 0.01f || CurrentYawDeg > Mount.YawMaxDeg + 0.01f;
+
+	if (bFullYaw || bOutsideLimits)
+	{
+		const float Step = YawRateDeg * RateScale * DeltaSeconds;
+		CurrentYawDeg = FMath::UnwindDegrees(CurrentYawDeg + FMath::Clamp(FMath::UnwindDegrees(TargetYaw - CurrentYawDeg), -Step, Step));
+	}
+	else
+	{
+		CurrentYawDeg = FMath::FInterpConstantTo(CurrentYawDeg, TargetYaw, DeltaSeconds, YawRateDeg * RateScale);
+	}
 	CurrentPitchDeg = FMath::FInterpConstantTo(CurrentPitchDeg, TargetPitch, DeltaSeconds, PitchRateDeg * RateScale);
 
 	// Only on a change: each set moves the gun, the muzzle and the flash

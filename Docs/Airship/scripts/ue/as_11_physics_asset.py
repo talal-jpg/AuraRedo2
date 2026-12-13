@@ -18,6 +18,8 @@
 # through unreal.ToolsetRegistry (AddBody/SetBox/SetBodyPhysicsMode/RemoveBody), CollisionTraceFlag via ToolsetLibrary.
 # Re-runnable: an existing PA_Airship is cleared and rebuilt. Saves PA_Airship + SK_Airship (physics_asset set).
 # Run:  Docs/Airship/scripts/harness/inbox.sh 11 Docs/Airship/scripts/ue/as_11_physics_asset.py 300
+# After ANY re-run of as_11: as_92 (stairs boxes) then as_15_pa_rig_bodies.py (the rig's part bodies and joints;
+# as_11 rebuilds the part bodies without them) and as_12, see Docs/Airship/RIG_PHYSICS_ASSET.md.
 import os, json, math, time, traceback  # unreal = inbox namespace (pt_guard proxy)
 
 

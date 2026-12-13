@@ -29,6 +29,24 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnMechSentinelKilled, FMechSenti
  */
 DECLARE_DELEGATE_RetVal_ThreeParams(AActor*, FMechSentinelBulletTargetRedirect, const FHitResult& /*Block*/, const FVector& /*Direction*/, FVector& /*OutImpact*/);
 
+/** UMechSentinelSwarmSubsystem::BulletPawnHit's answer for one pawn on a bullet's sweep. */
+enum class EMechSentinelPawnHit : uint8
+{
+	/** The default rule: a player-controlled pawn takes the hit where the sweep found it, any other pawn is passed. */
+	Default,
+	/** This pawn takes the hit, at OutImpact (also one that isn't player controlled: an airship's pilot at the helm). */
+	Hit,
+	/** The bullet goes past this pawn (only the capsule of a pilot or gunner was on its line, not the body). */
+	Miss
+};
+
+/**
+ * UMechSentinelSwarmSubsystem::BulletPawnHit: a bullet's sweep (From -> To, sphere Radius) found Hit on a pawn. The
+ * bound function decides (EMechSentinelPawnHit); OutImpact starts as Hit.ImpactPoint.
+ */
+DECLARE_DELEGATE_RetVal_FiveParams(EMechSentinelPawnHit, FMechSentinelBulletPawnHit, const FHitResult& /*Hit*/, const FVector& /*From*/, const FVector& /*To*/,
+	float /*Radius*/, FVector& /*OutImpact*/);
+
 /**
  * UMechSentinelSwarmSubsystem::BulletAimRedirect: a sentinel at From is about to fire at Target; InOutAimPoint is the
  * target point (the pawn's location + TargetHeightOffset). The bound function may put another point of that target
@@ -172,6 +190,14 @@ public:
 	 * at the target point, as before. Server (UMechSentinelAttackProcessor's ranged attacks).
 	 */
 	FMechSentinelBulletAimRedirect BulletAimRedirect;
+
+	/**
+	 * Optional, bound by the module that owns riding pawns: decides a bullet's hit on a pawn its sweep found. Airships bind
+	 * it (UAirshipSubsystem, AAirshipPawn::FilterBulletPawnHit): a pilot or gunner aboard is hit only on its own body (the
+	 * mesh's physics asset), not its capsule, and the pilot at the helm counts although its controller drives the ship.
+	 * Unbound: the first player-controlled pawn takes the hit, as before. Server.
+	 */
+	FMechSentinelBulletPawnHit BulletPawnHit;
 
 	//~ USubsystem
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override;

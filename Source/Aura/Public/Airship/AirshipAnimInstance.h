@@ -276,7 +276,10 @@ public:
 	// Cannons
 	// -------------------------------------------------------------------------
 
-	/** Aim limits (deg) and slew rate (deg/s). */
+	/**
+	 * Aim limits (deg) and slew rate (deg/s). The yaw limit is the unmanned one (the pilot's broadside); a manned cannon
+	 * uses the pawn's wider limit (UAirshipSettings::MannedCannonYawLimitDeg), and at 180 turns the short way round.
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Airship|Cannons", meta = (ClampMin = "0.0", ClampMax = "90.0"))
 	float CannonYawLimitDeg = 20.f;
 
@@ -332,6 +335,8 @@ private:
 		float DeathTime = 0.f;
 		FAirshipCosmeticState Cosmetic;
 		float CannonAimYawDeg[Airship::NumCannons] = {};
+		/** The pawn's yaw limit of each cannon now (AAirshipPawn::GetCannonYawLimitDeg(Cannon): wider while manned). */
+		float CannonYawLimitDeg[Airship::NumCannons] = {};
 		float CannonAimElevDeg[Airship::NumCannons] = {};
 		int32 CannonFireCount[Airship::NumCannons] = {};
 	};

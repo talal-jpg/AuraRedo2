@@ -669,9 +669,16 @@ void UMechSentinelSwarmSubsystem::TickBullets()
 			for (const FHitResult& Hit : Hits)
 			{
 				const APawn* Pawn = Cast<APawn>(Hit.GetActor());
-				if (Pawn && Pawn->IsPlayerControlled())
+				if (!Pawn)
 				{
-					ApplySentinelAttack(Hit.GetActor(), Bullet.Start, Hit.ImpactPoint, Bullet.Damage);
+					continue;
+				}
+				// The owning module may decide (an airship's crew: only its body counts, the pilot at the helm too)
+				FVector Impact = Hit.ImpactPoint;
+				const EMechSentinelPawnHit Rule = BulletPawnHit.IsBound() ? BulletPawnHit.Execute(Hit, From, To, Bullet.Radius, Impact) : EMechSentinelPawnHit::Default;
+				if (Rule == EMechSentinelPawnHit::Hit || (Rule == EMechSentinelPawnHit::Default && Pawn->IsPlayerControlled()))
+				{
+					ApplySentinelAttack(Hit.GetActor(), Bullet.Start, Impact, Bullet.Damage);
 					bHit = true;
 					break;
 				}

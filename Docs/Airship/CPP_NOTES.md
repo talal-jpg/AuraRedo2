@@ -1397,3 +1397,253 @@ airship classes (built, not yet run):
 * **With the match off** two outside callers are PR A's again: the Burrower hunts a piloted free ship
   (`ABurrowerCharacter::IsLivingTarget` skips ship-borne pawns only while a match runs), and GA_GrappleSwing2 never
   anchors on a ship (`IsShipHookOn`; `UMyMatchSettings::bShipHookOutsideMatch` turns the hook on for free ships).
+
+## 17. Mounted guns turn with the gunner's view (2026-12-13)
+
+Talal: "the turrets, when being mounted, only can look around a certain distance ... I want the player to be able to
+look all around, while mounting turrets and cannons have the same issue as well, and also keeping the airship driving
+and shooting the same as it is now."
+
+**Why it stopped.** The gunner's camera was never limited (UAirshipPilotComponent::OnGunnerLook adds yaw / pitch to the
+controller with no clamp). The guns were: a manned cannon used the same CannonYawLimitDeg (20 deg either side of
+straight outboard) as the pilot's broadside, and a manned turret the mount's limits (TurretMounts: 110 deg outboard,
+30 deg inboard). Past those the gun waited at its limit and the HUD said OUT OF ARC.
+
+**What changed (manned guns only; the pilot's broadside and unmanned turrets are as before):**
+
+| | Setting (Project Settings > Game > Airship, Stations) | Default |
+|---|---|---|
+| Manned turret yaw | `bMannedTurretFullCircle` | true: all the way round (pitch limits unchanged) |
+| Turret gunner turns with the gun | `bTurretGunnerTurnsWithGun` | true: the seat (TurretSeatOffset) goes round the mount with the turret's yaw and faces along it |
+| Manned cannon yaw | `MannedCannonYawLimitDeg` | 90: its whole side, bow to stern; 180 = all the way round |
+
+* `AAirshipTurret::HasFullYaw()` (manned + the setting, every machine from the replicated station list): UpdateAim
+  doesn't clamp the yaw and turns the short way round within +-180 (also used to come back inside the limits when the
+  gunner leaves); IsAimInArc checks pitch only. AimYawQ (hundredths of a degree, int16) holds +-180.
+* `AAirshipPawn::GetCannonYawLimitDeg(Cannon)`: max(CannonYawLimitDeg, MannedCannonYawLimitDeg) while manned. Used by
+  ComputeCannonAim (the barrel and the ball) and IsCannonAimInArc (the gunner HUD); the anim instance gets it per
+  cannon (FInputs::CannonYawLimitDeg) and turns the short way round at 180. The rig has no yaw clamp.
+* A manned cannon's muzzle turns about its carriage bone with the yaw (`GetCannonMuzzleLocal(Cannon, YawDeg)`,
+  CannonPivotLocal from the carriage bones), so the ball starts at the barrel's real muzzle; the aim settles on it
+  frame by frame. Unmanned cannons keep the rest muzzle: the broadside is unchanged.
+* `UpdateTurretGunnerSeats` (every machine, after UpdateCannonAim): a turret gunner attached to the hull is placed at
+  GetStationSeatRelativeTransform, which now follows the turret's yaw. The server's placement replicates with the
+  gunner's attachment; each machine also places it from its own turret copy (the gunner's own machine: its predicted
+  aim), so the gunner doesn't trail the gun.
+
+**To check in PIE.** (1) A turret gunner looking aft, inboard and outboard: the gun follows, the gunner stays behind
+it. Aimed inboard past about 30 deg, the seat is over the side rail (the mount is 5 cm from the rail and the seat 1 m
+behind the gun); if that looks wrong, turn `bTurretGunnerTurnsWithGun` off (the barrel then swings over the gunner when
+aiming back). (2) A cannon gunner aiming bow and stern: the carriage turns 90 deg, the ball leaves the muzzle, the
+barrel doesn't clip the bulwark (the rig's 20 deg came from the Blender clearance sweep; 90 was never swept). The
+barrel slews at 45 deg/s, so a 90 deg swing takes 2 s while the ball already leaves along the aim. (3) The pilot's
+broadside, bow-arc turret fire and Point & Fly gun lock: unchanged. (4) Listen and client: the gunner's own view, other
+players see the gunner and gun turn together. Rounds and balls fired across the own ship pass through it (they
+already ignore their own ship and crew).
+
+## 18. Point & Fly pace: slower moving and turning (2026-12-13)
+
+Talal: "the ship flying model, point and shoot the one that was default, is too fast have all of its move functions
+speed 10 x slower, or 5 x slower, can we try and test 3 versions"; then "even the turning should be slower, but may be
+not as much as move speed".
+
+**The setting.** Project Settings > Game > Airship > Point & Fly pace, `PointFlyPace` (default **7.5x**):
+
+| Version | Moving | Turning | Console |
+|---|---|---|---|
+| Normal | as tuned | as tuned | `Aura.Airship.PFPace 0` |
+| Slow5 | 5x slower | 2.2x slower | `Aura.Airship.PFPace 1` |
+| Slow7_5 | 7.5x slower | 2.7x slower | `Aura.Airship.PFPace 2` |
+| Slow10 | 10x slower | 3.2x slower | `Aura.Airship.PFPace 3` |
+| Custom | `PointFlyCustomMoveSlowdown` | `PointFlyCustomTurnSlowdown` | `Aura.Airship.PFPace <move> <turn>`, e.g. `6 2` |
+
+Turning is slowed by about the square root of moving. `Aura.Airship.PFPace` changes the setting in memory (not saved)
+and makes every airship in every world of the process apply its scheme again, so in PIE the server and the clients
+switch together; set the winner in Project Settings to keep it. No argument prints the current pace. Only Point & Fly
+changes; Classic, Galleon and Sky Racer never read it.
+
+**What scales** (`AAirshipPawn::ApplyPointFlyPace`, the last step of ApplyPointFlyPreset):
+
+* Times the move scale (0.2 / 0.133 / 0.1): AFan, AFanBoost, AFanRev, VTop, VTopBoost, VTopRev, ClimbRate, DescendRate,
+  StrafeSpeed, BrakeMaxAccel, PFReverseBrakeAccel, BrakeFadeSpeed, StationKeepSpeed, StationKeepAccelMax, DriftMinSpeed,
+  DriftBoostDV, DriftBoostCapSpeed, BoostKickDV, RudderRefSpeed, YawRateMidSpeed, YawRateTopSpeed, RedirectMinSpeed,
+  GripEta, DriftEta, BoostEta, the pawn's PFParkSpeed, and the S slow-down's 2 / 6 m/s written in ApplyForces
+  (`PFSpeedScale`). Speeds and pushes scale together, so the ship reaches its slower speeds in the same time.
+* Times the turn scale (0.45 / 0.37 / 0.31): YawRateAtRest / AtMid / AtTop / Drift / Boost, AlphaYawMax,
+  AlphaYawMaxSteady, DriftAlphaYawMax, PFHeadingDecelDeg, the pawn's PFArcRateDeg (the gun lock's swing).
+* Unchanged on purpose: time constants and gains (taus, Kr, PFHeadingKp, Klat), the grip caps, drag and HardSpeedCap,
+  the altitude hold's caps (HoldMaxSpeed, HoldBrakeAccel, VertBrakeAccel), PitchPerG and BankFullSpeed. A slow ship
+  banks less and leans less, because the hull's bank is a real side force: with the full 18 deg bank at 4.8 m/s the
+  ship slid into its turns and the carve's give-back pushed it to 210 % of its cruise through a U-turn on the bench.
+* Ships nobody flies keep their tuned behaviour: under the unpiloted drift, hold and lane laws (also the lane assist)
+  ApplyForces divides the pace back out of the yaw acceleration cap, the lane's sideways speed cap and the carve's
+  give-back (`PFTurnScale`, `PFSpeedScale`).
+
+**Bench** (`Docs/Airship/controls/sims/pointfly_pace.py`, host, no latency; `pointfly_pace.json`):
+
+| | Normal | 5x / 2.2x | 7.5x / 2.7x | 10x / 3.2x |
+|---|---|---|---|---|
+| Cruise / boost peak / reverse (m/s) | 48.0 / 87.0 / 16.3 | 9.7 / 18.1 / 3.3 | 6.5 / 12.2 / 2.2 | 4.8 / 9.2 / 1.7 |
+| Time to 80 % of cruise (s) | 3.3 | 3.2 | 3.2 | 3.2 |
+| Brake from cruise: stop (s / m) | 2.5 / 57 | 2.5 / 11.6 | 2.5 / 7.7 | 2.5 / 5.8 |
+| Coast to half speed (s) | 11.3 | 13.1 | 13.3 | 13.4 |
+| Climb / sink (m/s) | 12.0 / 15.0 | 2.4 / 3.0 | 1.6 / 2.0 | 1.2 / 1.5 |
+| Sidestep (m/s) | 14.3 | 3.1 | 2.2 | 1.7 |
+| Turn rate at cruise (deg/s) | 35 | 16 | 13 | 11 |
+| Camera 90 deg at cruise: settled (s) | 3.4 | 6.2 | 7.5 | 8.8 |
+| Camera 180 deg at cruise: settled (s) | 6.0 | 11.9 | 14.4 | 17.0 |
+| Camera 90 deg at hover (s) | 3.6 | 7.0 | 8.4 | 9.8 |
+| Camera 10 deg at cruise (s) | 0.9 | 1.2 | 1.3 | 1.4 |
+| U-turn diameter (m) | 176 | 71 | 58 | 51 |
+| Hull lag behind a 10 deg/s camera sweep (deg) | 3.3 | 3.8 | 4.3 | 4.7 |
+| Brake-drift slip after 3 s (deg) | 65 | 8 | 4.5 | 1.7 |
+
+No overshoot on any heading step; speed is kept through turns (100-101 %). The coast is a little longer than scaled
+because drag isn't scaled. At these speeds the brake-drift barely slides (the grip easily holds a 5-10 m/s ship) and
+its exit kick is gone (the kick only tops up to cruise): it plays as a faster brake-turn.
+
+**Side effects to judge in PIE.** Ramming damage starts at ImpactMinSpeed 4 m/s, so at 10x a head-on hit does almost
+nothing (7.5x: about 15 damage, 5x: about 34). The speed FOV widening starts at 20 m/s, so it never shows. Lane ships
+cruise at 6 m/s: at 10x the pilot (4.8 m/s) is slower than an unpiloted lane ship, at 7.5x about the same.
+
+**To check in PIE.** (1) Point & Fly, `Aura.Airship.PFPace 1`, `2`, `3` in turn: W, S, Space / Ctrl, A / D, Shift,
+X, and camera turns of 90 and 180 deg; the console logs each switch. (2) A ship left on its own (drift after a moving
+exit, hold, a lane) behaves as before at every pace. (3) `Aura.Airship.Scheme 0` then `check`: 0 differences
+(Classic exact); `Aura.Airship.PFPace 0` restores the old Point & Fly. (4) Listen and client: both see the same pace
+(the console switches every world in the process; a separate client process needs its own command or the setting).
+
+## 19. Off-lane fuel (2026-12-13)
+
+Talal: "ship fuel while not in lane (so that it restricts players from using the ship out of the lane for a certain
+amount), add fuel gauge to hud etc."; on running dry, Talal picked "the lane flies it back".
+
+**The rule.** A team ship carries off-lane fuel (`UAirshipLaneComponent`, server; every machine reads the replicated
+byte `OffLaneFuelQ`, rounded up so 0 means really empty):
+
+* It burns only while a pilot flies the ship outside its lane zone (lane state `OutOfLane`) and the match is in
+  progress. Hovering counts: it is the time out of the lane that burns, not the throttle.
+* It refills while the ship is in its lane zone and the lane state is `Cruising`, `Waiting`, `Assist` or
+  `PilotedInLane` (piloted or not). A ship parked out of the lane, or on the recall, neither burns nor refills.
+* Empty outside the lane: the new lane state `FuelReturn`. The lane flies the ship home the recall's way
+  (`EnterReturning(.., bFuelReturn)`, `UpdateReturning(.., bPilotAboard)`: `SetLaneTarget(.., bAssist = true)`, so the
+  flight model drops the pilot's drive exactly as in `Assist`). The pilot keeps the camera, aim, fire and Galleon's gun
+  deck; drive keys do nothing and hand over no helm (`AAirshipPawn::IsLaneDriveLocked`, cleared before the drive
+  intent bit). Back in the zone: `Assist`, and a drive key takes the helm as always. Leaving again with a nearly empty
+  tank ends in another fuel return as soon as what refilled is gone.
+* The pilot gets off during a fuel return: an unpiloted recall (`Returning`), then `Cruising` in the lane.
+* The recall's fallbacks apply: too far, not back within `ShipRecallMaxTime`, or blocked -> a new ship at the team
+  front, no life lost, and the pilot goes along on its deck with the gunners and riders (`ReplaceShip`). Without a game
+  mode to replace it, the pilot gets the helm back with a full tank (no loop).
+* Off for: free ships, `NoLane`, phases other than in progress (countdown, ended), the harness's debug input (it burns
+  but never takes the helm), `bOffLaneFuel` false (the tank reads full).
+
+**Settings** (Project Settings > Game > Match > Off-lane fuel; `Aura.Match.Set <Name> <Value>` live):
+
+| Setting | Default | |
+|---|---|---|
+| `bOffLaneFuel` | true | the whole feature |
+| `OffLaneFuelSeconds` | 45 | a full tank outside the lane (s) |
+| `OffLaneFuelRefillSeconds` | 15 | empty to full in the lane (s): 1 s in the lane buys 3 s out |
+| `OffLaneFuelLowShare` | 0.25 | below this, out of the lane, the HUD warns |
+
+**HUD.** The ship panel (pilot and gunners) gets a FUEL row under the lane line (`FuelRowHeight` 22, `FuelColor`
+teal): the bar with an ink tick at the low share, and its value: `FULL`, `REFILL n%` in the lane, `n s LEFT` out of the
+lane (red and pulsing below the low share), `EMPTY` (red) on a fuel return. The lane line says `OUT OF FUEL - THE LANE
+FLIES YOU BACK, AIM + FIRE` (gunners: `OUT OF FUEL - RETURNING TO LANE`). Point & Fly's overlay puts a red tag over the
+crosshair: `LOW FUEL · n s · BACK TO THE LANE` (pulsing) and `OUT OF FUEL · THE LANE FLIES YOU BACK`. The match bar's
+ship line adds `(FUEL n%)` out of the lane and says `SHIP: OUT OF FUEL, RETURNING TO LANE`; the fuel return also sends
+the recall's "Your ship is returning to its lane" toast. Telemetry: `bOffLaneFuel`, `OffLaneFuel`, `OffLaneFuelLeftS`.
+`Aura.Lane.Status` prints the fuel; the lane log says when a tank runs dry and when the lane takes over.
+
+**Console.** `Aura.Lane.Fuel <0..1> [Team]` sets the fuel of the team ships (server): `0.2` shows the low warning out
+of the lane, `0` out of the lane starts the fuel return on the next frame.
+
+**Offline check** (`Docs/Airship/sims/offlane_fuel/offlane_fuel.py`, a port of the transitions, the fuel update and a
+1-D ship; `offlane_fuel.json`): all 13 checks pass. A full tank lasts 45.0 s out; the lane takes over and, back in the
+zone, the tank is full 15.3 s later; a half-used tank carries over; drive keys are ignored on the way home; the pilot
+leaving mid-return hands over to the recall; debug input, the countdown and the setting off never take the helm; an
+empty tank at the zone's edge is pulled back within 0.4 s of leaving; the HUD row's texts and the rounded-up byte.
+With a drive key held outward the whole time, each later trip out carries only what refilled while crossing the zone
+(about 2.5 s -> 17 %, 7.5 s out).
+
+**To check in PIE** (team match, listen server and a client):
+1. Fly out of the lane: the FUEL row counts `45 s LEFT` down; at 11 s it turns red and pulses and Point & Fly shows the
+   LOW FUEL tag. `Aura.Lane.Fuel 0.2` skips the wait.
+2. Run dry (`Aura.Lane.Fuel 0` while out): the lane state goes `FuelReturn`, the ship turns for its lane, W/A/S/D and
+   the mouse steering do nothing, the camera, aim and fire still work. Back in the lane: `LANE AUTO`, the row says
+   `REFILL n%`, a drive key takes the helm.
+3. Get off during the return (F): the ship carries on home unpiloted and cruises.
+4. As a gunner on the same ship: the FUEL row and `OUT OF FUEL - RETURNING TO LANE`.
+5. `Aura.Match.Set bOffLaneFuel false`: no row after the next HUD layout (re-board), no fuel return.
+6. The harness (`as_70` lane tests with debug input) runs as before; `MB_LANE` knows `FuelReturn`.
+
+## 20. Crew hurt only by hits on their bodies (2026-12-13)
+
+Talal: "right now, the player mounting the gun or cannon or the player driving takes a part of damage when the ship gets
+hit, I want the damage to happen only when the player skel mesh PA is the one to hit while driving or while mounting
+gun". So a hit on the ship damages only the ship, and the pilot at the helm and the gunners at their guns lose Health
+only when a shot, ball or blast reaches their own skeletal mesh (its physics asset bodies).
+
+**Settings** (Project Settings > Game > Airship > Crew; `Aura.Airship.Set Settings.<Name> <Value>` live):
+
+| Setting | Default | |
+|---|---|---|
+| `CrewDamageShare` | **0** (was 0.25) | round 2's share of each ship loss dealt to the crew (D4). 0 = off. The code path stays |
+| `bCrewHitOnBodyOnly` | true | the rules below. Off: as before (capsule and mesh alike; the pilot at the helm can't be hit) |
+
+**The pilot keeps collision at the helm.** Before, `BoardPilot` turned the pilot's actor collision off (clients too,
+`OnRep_PilotCharacter` / `UpdatePassengerCollision`), so nothing could hit the pilot. With `bCrewHitOnBodyOnly` (and the
+passenger path, `bPassengersQueryOnly`) the pilot now keeps it, like the gunners: `RefreshPassengers` makes the
+capsule and mesh QueryOnly (no push on the hull's physics), so traces and overlaps find them. `IsPilotCollisionKept()`
+decides in all three places.
+
+**The crew's bodies** (`AAirshipPawn::UpdateCrewBodies`, every machine, every tick). For the pilot attached at the helm
+and each gunner attached at a gun (not on a dead ship): the mesh blocks `Visibility` (gun, turret and sentinel traces
+find the body, which the mech's capsule ignores anyway), generates overlap events (fireballs, cannonballs), and both mesh
+and capsule ignore `Camera` (the ship's camera boom isn't pulled in by the pilot). Only responses and the overlap flag
+change, so the collision state, the CMC and the physics bodies are untouched. Everything goes back when the character
+leaves the crew (exit, eject, unman, ship destroyed: `EndPlay`).
+
+**What counts as a hit on the body** (`AAirshipPawn::PassesCrewBodyFilter(Actor, Component)`: for crew aboard only
+`Component == GetMesh()`; everyone else passes):
+
+* Fireball (`AMyProjectile` overlap): a capsule overlap is ignored, the fireball flies on until it overlaps the mesh.
+* Ship cannonball (`AAirshipCannonball`): an overlap with the capsule is ignored; stopped by the capsule (`OnProjectileStop`)
+  it still bursts there, but without the direct hit; the splash counts the crew only through the mesh's overlap entry.
+* Splash library (`UMySplashDamageLibrary::GatherCharacters`): same, the mesh entry only.
+* Sentinel bullets (`UMechSentinelSwarmSubsystem`): a new delegate `BulletPawnHit`, bound by `UAirshipSubsystem` to
+  `AAirshipPawn::FilterBulletPawnHit`. The bullet's Pawn sweep finds the crew member's capsule; it is a hit only if the
+  same stretch meets the mesh's physics bodies (`SweepComponent` on the mesh, the bullet's radius) and the impact is put
+  there; otherwise the bullet flies past. The pilot at the helm counts although the ship has the controller (the old rule
+  was "player-controlled pawns only").
+* Hitscan guns (`GA_GunShoot`) and turret traces: `Visibility` traces already stop at the mesh, not the capsule.
+
+**Killed at the helm.** The pilot at the helm isn't possessed (the ship has the controller), so a normal death would find
+no controller and no respawn would follow. `UMyAttributeSet` now asks `AAirshipPawn::DeferPilotDeath` before `Die()`:
+for the pilot at the helm (server) the ship ejects the pilot on the next tick (`UnboardPilot(bEject)`, controller back on
+the character, Health stays 0) and then calls `Die()` on foot (`KillPilotOnFoot`), so the game mode's death and respawn
+run as usual. Healed in between: no death. Gunners are possessed: their death at the gun is unchanged
+(`OnStationGunnerDied`).
+
+**Known limits.**
+* Riders walking on the deck now bump into the pilot (the capsule is QueryOnly, so it still blocks their movement sweeps).
+* The hull and `PA_Airship` can shield the crew: a shot or blast that meets the ship first damages only the ship.
+* A sentinel bullet's `Visibility` trace for tagged targets may stop at a crew mesh in front of the hull for that tick
+  (untagged: nothing happens, the bullet flies on).
+* Whether a fireball's overlap reaches the mech's mesh (`WorldDynamic`, `BlockAllDynamic` in BP_MyCharMech) depends on
+  the fireball sphere's profile: check it in PIE (step 3).
+
+**Harness.** `as_45` a1 expects the client pilot's actor collision on at the helm when `bCrewHitOnBodyOnly` is true.
+`as_59`, `as_60` and `as_62` test round 2's crew share: they set `CrewDamageShare` 0.25 and `bCrewHitOnBodyOnly` false for
+the run (round 2's rules) and put the project values back at the end. `as_75` M3.1 expects the crew loss of
+`100 x CrewDamageShare` (0 now).
+
+**To check in PIE** (listen server and a client; not compiled in the cloud):
+1. Fly a ship with a gunner aboard, let a sentinel swarm or the other ship shoot the hull: only the ship's Health drops.
+2. Shoot the pilot's and a gunner's body with the gun (LMB): they lose Health; shots past the body (capsule edge) don't.
+3. Hit the pilot's body with a fireball and a cannonball: they hurt; a ball bursting on the hull next to the pilot
+   damages the pilot only if the blast overlaps the mesh.
+4. The ship's camera isn't pulled in when the pilot's body is between the camera and the ship.
+5. Kill the pilot at the helm: the pilot is thrown clear, dies on foot and respawns as usual.
+6. Riders can still walk the deck (they bump into the pilot now).
+7. `Aura.Airship.Set Settings.bCrewHitOnBodyOnly false`: as before (the pilot without collision after re-boarding).

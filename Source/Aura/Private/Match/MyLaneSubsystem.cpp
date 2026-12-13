@@ -1290,6 +1290,46 @@ namespace LaneConsole
 		})
 	);
 
+	FAutoConsoleCommandWithWorldAndArgs GFuelCommand(
+		TEXT("Aura.Lane.Fuel"),
+		TEXT("Aura.Lane.Fuel <0..1> [Team] - sets the off-lane fuel of both team ships (or that team's): 0.2 tests the LOW FUEL warning, 0 outside the lane the fuel return. Server."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			if (!CheckServer(World, TEXT("Aura.Lane.Fuel")))
+			{
+				return;
+			}
+
+			if (Args.Num() < 1)
+			{
+				UE_LOG(LogLane, Warning, TEXT("Aura.Lane.Fuel <0..1> [Team]"));
+				return;
+			}
+
+			const float Fuel = FMath::Clamp(FCString::Atof(*Args[0]), 0.f, 1.f);
+			const int32 OnlyTeam = Args.Num() >= 2 ? FCString::Atoi(*Args[1]) : -1;
+			int32 Count = 0;
+
+			for (TActorIterator<AAirshipPawn> It(World); It; ++It)
+			{
+				UAirshipLaneComponent* Lane = It->GetLane();
+
+				if (It->GetTeamId() == MyMatch::NoTeam || !Lane || It->IsAirshipDead() || (OnlyTeam >= 0 && It->GetTeamId() != OnlyTeam))
+				{
+					continue;
+				}
+
+				Lane->DebugSetOffLaneFuel(Fuel);
+				++Count;
+			}
+
+			if (Count == 0)
+			{
+				UE_LOG(LogLane, Warning, TEXT("Aura.Lane.Fuel: no living team ship"));
+			}
+		})
+	);
+
 	FAutoConsoleCommandWithWorldAndArgs GRebuildCommand(
 		TEXT("Aura.Lane.Rebuild"),
 		TEXT("Aura.Lane.Rebuild - re-samples both lanes from the path (after Aura.Match.Set of a Lanes setting). Server."),

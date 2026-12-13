@@ -36,6 +36,8 @@ class USkeletalMeshComponent;
 class USpringArmComponent;
 class UStaticMeshComponent;
 class UUserWidget;
+class UPrimitiveComponent;
+enum class EMechSentinelPawnHit : uint8;
 struct FGameplayEffectSpecHandle;
 struct FInputActionValue;
 
@@ -414,6 +416,33 @@ public:
 	 */
 	static bool RedirectBulletAimToTurret(const AActor* Target, const FVector& From, FVector& InOutAimPoint);
 
+	// ---- Crew hits (UAirshipSettings::bCrewHitOnBodyOnly, Talal 2026-12-13): the pilot at the helm and the gunners at
+	// ---- their guns are hurt only by hits on their own skeletal mesh's physics asset bodies, never through the ship
+
+	/** Every machine: the ship whose pilot (at the helm) or gunner (at a gun) Actor is, else null. */
+	static AAirshipPawn* GetCrewShip(const AActor* Actor);
+
+	/**
+	 * Every machine: a hit or overlap of Component on Actor may damage it. False only for a crew member aboard
+	 * (GetCrewShip, bCrewHitOnBodyOnly) when Component isn't its skeletal mesh (its capsule, a weapon...). Called by
+	 * AMyProjectile, AAirshipCannonball and UMySplashDamageLibrary.
+	 */
+	static bool PassesCrewBodyFilter(const AActor* Actor, const UPrimitiveComponent* Component);
+
+	/**
+	 * Bound to UMechSentinelSwarmSubsystem::BulletPawnHit by UAirshipSubsystem: a bullet whose sweep found a crew
+	 * member's capsule hits it only if it meets its mesh's physics bodies on the same stretch (OutImpact: there); the
+	 * pilot at the helm counts although the ship has its controller. Default for every other pawn.
+	 */
+	static EMechSentinelPawnHit FilterBulletPawnHit(const FHitResult& Hit, const FVector& From, const FVector& To, float Radius, FVector& OutImpact);
+
+	/**
+	 * Server, from UMyAttributeSet on a killing hit: Character is the pilot at a ship's helm (not possessed: its controller
+	 * drives the ship, so its death would find none to respawn). The ship ejects it next tick and it dies on foot then
+	 * (KillPilotOnFoot); true = queued, the caller doesn't call Die. False for anyone else (or with bCrewHitOnBodyOnly off).
+	 */
+	static bool DeferPilotDeath(AActor* Character);
+
 	/**
 	 * The pilot's machine: Fire drives the unmanned turrets now (the camera within DriverTurretArcDeg of the bow and at
 	 * least one turret alive and unmanned); a press then fires no broadside. Every scheme.
@@ -444,9 +473,16 @@ public:
 	/** Server: fires the unmanned, loaded cannons of Side at AimPoint (world). Each cannon has its own reload. */
 	void FireCannons(EAirshipSide Side, const FVector& AimPoint);
 
-	/** Hull-local muzzle position and rest firing direction (outboard) of a cannon. */
+	/**
+	 * Hull-local muzzle position and rest firing direction (outboard) of a cannon. The muzzle of a MANNED cannon turns
+	 * with its aim's yaw about the carriage bone (it may turn up to UAirshipSettings::MannedCannonYawLimitDeg); an
+	 * unmanned one (the pilot's broadside) keeps the rest muzzle as before.
+	 */
 	FVector GetCannonMuzzleLocal(int32 Cannon) const;
 	FVector GetCannonRestDirLocal(int32 Cannon) const;
+
+	/** Hull-local muzzle of Cannon turned YawDeg about its carriage bone (where the rig turns the carriage). */
+	FVector GetCannonMuzzleLocal(int32 Cannon, float YawDeg) const;
 
 	/** Yaw / elevation (deg, clamped to the cannon's limits) that point Cannon at the world point Target. */
 	void ComputeCannonAim(int32 Cannon, const FVector& Target, float& OutYawDeg, float& OutElevDeg) const;
@@ -557,6 +593,13 @@ public:
 	EAirshipControlScheme GetControlScheme() const { return ControlScheme; }
 
 	/**
+	 * This machine: applies ControlScheme again, as a runtime switch (the scheme's tunables from the preset, the schemes'
+	 * runtime state reset). Aura.Airship.PFPace calls it on every ship so a new Point & Fly pace takes effect; it also
+	 * clears live tuning (Aura.Airship.Set) of the scheme's tunables.
+	 */
+	void ReapplyControlScheme();
+
+	/**
 	 * Console check (Aura.Airship.Scheme check): every scheme-owned property (flight component, pawn, camera boom) whose
 	 * value differs from the archetype's, as "Owner.Name = value (default)". Returns the count: 0 under Classic.
 	 */
@@ -580,11 +623,20 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Airship|PointFly")
 	bool IsPFParked() const { return bPFParked; }
 
-	/** The pilot's machine: the lane flies the ship and the pilot only looks and fires (the replicated lane state is Assist). */
+	/** The pilot's machine: the lane flies the ship and the pilot only looks and fires (the replicated lane state is Assist or FuelReturn). */
 	bool IsLaneAssistLook() const;
 
-	/** The cannons' yaw limit (deg either side of their rest direction): the HUD's arc marks. */
+	/** Off-lane fuel ran out (lane state FuelReturn): the lane flies the ship back and the drive keys do nothing until it's back in its lane. */
+	bool IsLaneDriveLocked() const;
+
+	/** The cannons' yaw limit (deg either side of their rest direction): the pilot's broadside and the HUD's arc marks. */
 	float GetCannonYawLimitDeg() const { return CannonYawLimitDeg; }
+
+	/**
+	 * One cannon's yaw limit now (every machine): CannonYawLimitDeg, or while it is manned
+	 * max(CannonYawLimitDeg, UAirshipSettings::MannedCannonYawLimitDeg) (Talal 2026-12-13: gunners look all around).
+	 */
+	float GetCannonYawLimitDeg(int32 Cannon) const;
 
 
 	// -------------------------------------------------------------------------
@@ -1518,6 +1570,13 @@ private:
 
 	// Every machine
 	void UpdateCannonAim();
+
+	/**
+	 * Every machine, after UpdateCannonAim: a manned turret's gunner stands behind the gun as it turns
+	 * (UAirshipSettings::bTurretGunnerTurnsWithGun, GetStationSeatRelativeTransform). The server's placement also
+	 * replicates with the gunner's attachment; every machine places it from its own turret copy so it never trails.
+	 */
+	void UpdateTurretGunnerSeats();
 	void UpdateFX();
 	void UpdateCamera(float DeltaSeconds);
 	void UpdateRepMode();
@@ -1549,6 +1608,9 @@ private:
 	void ApplyGalleonPreset();
 	void ApplySkyRacerPreset();
 	void ApplyPointFlyPreset();
+
+	/** Point & Fly: every speed and push of moving times the pace's move scale, every turn rate and turn push times its turn scale (UAirshipSettings::PointFlyPace). */
+	void ApplyPointFlyPace();
 
 	/** The pawn's scheme-local pilot state: Galleon telegraph and camera (bFromSwitch: the notch from the speed, else STOP), Point & Fly heading target, feedback. */
 	void ResetSchemePilotState(bool bFromSwitch);
@@ -1649,6 +1711,34 @@ private:
 
 	/** NotifyIncomingReel: each reeler and the server time its entry expires. */
 	TMap<TWeakObjectPtr<const AActor>, double> IncomingReels;
+
+	// Crew hits (bCrewHitOnBodyOnly): what UpdateCrewBodies changed on each crew member's mesh and capsule, to restore
+	struct FCrewBodyState
+	{
+		TWeakObjectPtr<UPrimitiveComponent> Mesh;
+		TWeakObjectPtr<UPrimitiveComponent> Capsule;
+		ECollisionResponse MeshCamera = ECR_Block;
+		ECollisionResponse MeshVisibility = ECR_Block;
+		ECollisionResponse CapsuleCamera = ECR_Block;
+		bool bMeshOverlapEvents = false;
+	};
+
+	TMap<TWeakObjectPtr<ACharacter>, FCrewBodyState> CrewBodies;
+
+	/**
+	 * Every machine, every tick: the pilot's and the gunners' meshes block Visibility (guns, turrets and sentinel traces
+	 * find the body) and generate overlaps (fireballs, cannonballs), and neither their mesh nor their capsule pulls the
+	 * ship's camera in; restored when they leave (or the setting goes off).
+	 */
+	void UpdateCrewBodies();
+	void RestoreCrewBody(const FCrewBodyState& State) const;
+
+	/** The pilot keeps its actor collision at the helm (like the gunners): bPassengersQueryOnly and bCrewHitOnBodyOnly. */
+	bool IsPilotCollisionKept() const;
+
+	/** Server, the tick after DeferPilotDeath: eject the pilot (thrown clear), then the death on foot. */
+	void KillPilotOnFoot();
+	TWeakObjectPtr<ACharacter> PendingPilotDeath;
 
 	float PendingCrewDamage = 0.f;
 	float PendingCrewLoss = 0.f;
@@ -1810,6 +1900,8 @@ private:
 
 	// Cannons
 	FVector CannonMuzzleLocal[Airship::NumCannons];
+	/** The carriage bones at rest (hull space): the rig turns each cannon about +Z there. */
+	FVector CannonPivotLocal[Airship::NumCannons];
 	FVector CannonRestDirLocal[Airship::NumCannons];
 	float CannonAimYawDeg[Airship::NumCannons] = {};
 	float CannonAimElevDeg[Airship::NumCannons] = {};

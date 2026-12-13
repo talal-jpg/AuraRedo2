@@ -36,7 +36,14 @@ namespace AirshipLanePrivate
 
 	bool IsPiloted(EMyLaneState State)
 	{
-		return State == EMyLaneState::Assist || State == EMyLaneState::PilotedInLane || State == EMyLaneState::OutOfLane;
+		return State == EMyLaneState::Assist || State == EMyLaneState::PilotedInLane || State == EMyLaneState::OutOfLane
+			|| State == EMyLaneState::FuelReturn;
+	}
+
+	/** On the recall's way home: unpiloted (Returning) or a pilot out of off-lane fuel (FuelReturn). */
+	bool IsReturning(EMyLaneState State)
+	{
+		return State == EMyLaneState::Returning || State == EMyLaneState::FuelReturn;
 	}
 
 	float YawOf(const FVector2D& Direction)
@@ -96,6 +103,7 @@ void UAirshipLaneComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>
 	DOREPLIFETIME(UAirshipLaneComponent, LaneState);
 	DOREPLIFETIME(UAirshipLaneComponent, LaneHint);
 	DOREPLIFETIME(UAirshipLaneComponent, RecallServerTime);
+	DOREPLIFETIME(UAirshipLaneComponent, OffLaneFuelQ);
 }
 
 AAirshipPawn* UAirshipLaneComponent::GetShip() const
@@ -115,6 +123,7 @@ const TCHAR* UAirshipLaneComponent::GetLaneStateName(EMyLaneState State)
 	case EMyLaneState::OutOfLane:		return TEXT("OutOfLane");
 	case EMyLaneState::Parked:			return TEXT("Parked");
 	case EMyLaneState::Returning:		return TEXT("Returning");
+	case EMyLaneState::FuelReturn:		return TEXT("FuelReturn");
 	default:							return TEXT("?");
 	}
 }
@@ -158,9 +167,14 @@ FString UAirshipLaneComponent::DescribeStatus() const
 	{
 		Extra += FString::Printf(TEXT(", parked %.1f s"), Now - ParkedSince);
 	}
-	if (LaneState == EMyLaneState::Returning)
+	if (AirshipLanePrivate::IsReturning(LaneState))
 	{
 		Extra += FString::Printf(TEXT(", returning %.1f s%s"), RecallStartTime >= 0.0 ? Now - RecallStartTime : 0.0, bRecallCrossing ? TEXT(" (crossing the field)") : TEXT(""));
+	}
+
+	if (HasOffLaneFuel())
+	{
+		Extra += FString::Printf(TEXT(", off-lane fuel %.0f %%"), OffLaneFuel * 100.f);
 	}
 
 	return FString::Printf(TEXT("%s side %+d%s, u %.1f m, lateral %.1f m, vertical %.1f m, %.1f m/s along, target u %.1f m at %.1f m/s, clamp %s, unpiloted %s%s"),
@@ -334,6 +348,9 @@ void UAirshipLaneComponent::LeaveLane(const TCHAR* Reason, bool bRestoreDrift)
 {
 	SetState(EMyLaneState::NoLane, Reason);
 
+	// No lane, no off-lane fuel: a full tank for when it has one again
+	SetOffLaneFuel(1.f);
+
 	Clamp = EMyLaneClamp::None;
 	bBlocked = false;
 	ClearSweeps = 0;
@@ -434,9 +451,9 @@ void UAirshipLaneComponent::EnterPiloted(bool bFromFollow, const TCHAR* Reason)
 	{
 		SetState(EMyLaneState::PilotedInLane, Reason);
 	}
-	else if (LaneState == EMyLaneState::Returning)
+	else if (AirshipLanePrivate::IsReturning(LaneState))
 	{
-		// The recall's target isn't a lane target: take the lane up from the ship
+		// The recall's (or the fuel return's) target isn't a lane target: take the lane up from the ship
 		EnterFollow(EMyLaneState::Assist, Reason);
 	}
 	else
@@ -448,6 +465,13 @@ void UAirshipLaneComponent::EnterPiloted(bool bFromFollow, const TCHAR* Reason)
 
 void UAirshipLaneComponent::HandlePilotExit(const TCHAR* Reason)
 {
+	// Out of fuel on the way home: the ship goes on as an unpiloted recall (which parks it when the recall can't run)
+	if (LaneState == EMyLaneState::FuelReturn && !bInZone)
+	{
+		SetState(EMyLaneState::Returning, Reason);
+		return;
+	}
+
 	// "Parked in lane": in the zone and no faster than LaneParkSpeed (a pilot riding along at lane speed counts)
 	if (bInZone && Speed2D <= UMyMatchSettings::Get()->LaneParkSpeed)
 	{
@@ -476,7 +500,7 @@ void UAirshipLaneComponent::EnterParked(const TCHAR* Reason)
 	BypassOffset = 0.f;
 }
 
-void UAirshipLaneComponent::EnterReturning(const TCHAR* Reason)
+void UAirshipLaneComponent::EnterReturning(const TCHAR* Reason, bool bFuelReturn)
 {
 	UWorld* World = GetWorld();
 	const UMyLaneSubsystem* Lanes = CachedLanes.Get();
@@ -519,10 +543,11 @@ void UAirshipLaneComponent::EnterReturning(const TCHAR* Reason)
 	NextSweepTime = Now;
 	ContactHoldUntil = -1.0;
 
-	SetState(EMyLaneState::Returning, Reason);
+	SetState(bFuelReturn ? EMyLaneState::FuelReturn : EMyLaneState::Returning, Reason);
 
-	UE_LOG(LogLane, Log, TEXT("%s team %d: recall to its lane, %.0f m away%s"), *GetNameSafe(GetOwner()), LaneTeam,
-		FVector::Dist(ShipOrigin, Goal) / 100.f, bRecallCrossing ? TEXT(", over the field") : TEXT(""));
+	UE_LOG(LogLane, Log, TEXT("%s team %d: %s to its lane, %.0f m away%s"), *GetNameSafe(GetOwner()), LaneTeam,
+		bFuelReturn ? TEXT("out of off-lane fuel: the lane flies it back") : TEXT("recall"), FVector::Dist(ShipOrigin, Goal) / 100.f,
+		bRecallCrossing ? TEXT(", over the field") : TEXT(""));
 
 	if (AMyGameState* GameState = World->GetGameState<AMyGameState>())
 	{
@@ -736,6 +761,27 @@ void UAirshipLaneComponent::UpdateLane(float DeltaSeconds)
 		{
 			SetState(EMyLaneState::PilotedInLane, TEXT("entered the lane zone"));
 		}
+		else if (M->bOffLaneFuel && OffLaneFuel <= 0.f && Phase == EMyMatchPhase::InProgress && !bDebugInput)
+		{
+			// Out of off-lane fuel: the lane flies the ship back the recall's way; the pilot aims and fires
+			EnterReturning(TEXT("out of off-lane fuel"), /*bFuelReturn=*/true);
+		}
+		break;
+
+	case EMyLaneState::FuelReturn:
+		if (!bPiloted)
+		{
+			HandlePilotExit(TEXT("pilot left"));
+		}
+		else if (bInZone)
+		{
+			// Home: the lane flies on (Assist) until a drive key, or the pilot has the helm (lane assist off)
+			EnterPiloted(/*bFromFollow=*/true, TEXT("back in its lane"));
+		}
+		else if (Phase != EMyMatchPhase::InProgress || bDebugInput || !M->bOffLaneFuel)
+		{
+			SetState(EMyLaneState::OutOfLane, TEXT("fuel return off (match not in progress, debug input or fuel off)"));
+		}
 		break;
 
 	case EMyLaneState::Parked:
@@ -749,6 +795,8 @@ void UAirshipLaneComponent::UpdateLane(float DeltaSeconds)
 		break;
 	}
 
+	UpdateOffLaneFuel(Dt, Phase);
+
 	// ---- This frame's work ----
 	switch (LaneState)
 	{
@@ -760,6 +808,10 @@ void UAirshipLaneComponent::UpdateLane(float DeltaSeconds)
 
 	case EMyLaneState::Returning:
 		UpdateReturning(*Lanes, *Flight, Dt, Now);
+		break;
+
+	case EMyLaneState::FuelReturn:
+		UpdateReturning(*Lanes, *Flight, Dt, Now, /*bPilotAboard=*/true);
 		break;
 
 	case EMyLaneState::Parked:
@@ -1100,7 +1152,7 @@ void UAirshipLaneComponent::UpdateParked(double Now, EMyMatchPhase Phase, bool b
 	}
 }
 
-void UAirshipLaneComponent::UpdateReturning(const UMyLaneSubsystem& Lanes, UAirshipFlightComponent& Flight, float Dt, double Now)
+void UAirshipLaneComponent::UpdateReturning(const UMyLaneSubsystem& Lanes, UAirshipFlightComponent& Flight, float Dt, double Now, bool bPilotAboard)
 {
 	using namespace AirshipLanePrivate;
 
@@ -1215,7 +1267,8 @@ void UAirshipLaneComponent::UpdateReturning(const UMyLaneSubsystem& Lanes, UAirs
 	Target.HoldZ = HoldZ;
 	// The whole recall, the climb over the field and the descent to the lane alike (LaneClimbRate would outlast ShipRecallMaxTime)
 	Target.ClimbRate = M->ShipRecallClimbRate;
-	Flight.SetLaneTarget(Target, /*bAssist=*/false);
+	// A fuel return wins over the pilot at the helm (the flight clears his drive, as in Assist)
+	Flight.SetLaneTarget(Target, /*bAssist=*/bPilotAboard);
 
 	DebugTargetPoint = FVector(RecallTargetXY.X, RecallTargetXY.Y, HoldZ);
 
@@ -1260,10 +1313,25 @@ void UAirshipLaneComponent::ReplaceShip(const TCHAR* Reason)
 
 	AMyGameMode* GameMode = World->GetAuthGameMode<AMyGameMode>();
 
+	// No replacement: an unpiloted recall holds (Parked); a pilot on a fuel return gets the helm back with a full tank
+	// (else he'd run dry again the next frame and loop here)
+	auto HoldInstead = [this](const TCHAR* Why)
+	{
+		if (LaneState == EMyLaneState::FuelReturn)
+		{
+			SetOffLaneFuel(1.f);
+			SetState(EMyLaneState::OutOfLane, Why);
+		}
+		else
+		{
+			EnterParked(Why);
+		}
+	};
+
 	if (!GameMode)
 	{
 		UE_LOG(LogLane, Warning, TEXT("%s team %d: recall gives up (%s), but there is no AMyGameMode to replace the ship: it holds"), *Ship->GetName(), LaneTeam, Reason);
-		EnterParked(TEXT("recall replacement impossible"));
+		HoldInstead(TEXT("recall replacement impossible"));
 		return;
 	}
 
@@ -1298,6 +1366,14 @@ void UAirshipLaneComponent::ReplaceShip(const TCHAR* Reason)
 		}
 	}
 
+	// A pilot on a fuel return goes along too: on the new ship's deck (it can take the helm there), no life lost
+	ACharacter* const Pilot = Ship->GetPilot();
+
+	if (IsValid(Pilot))
+	{
+		Crew.AddUnique(Pilot);
+	}
+
 	// Set before the spawn: the game mode's OnTeamShipDestroyed reads it, and this ship does nothing more
 	bRecallReplacing = true;
 
@@ -1310,13 +1386,18 @@ void UAirshipLaneComponent::ReplaceShip(const TCHAR* Reason)
 	{
 		bRecallReplacing = false;
 		UE_LOG(LogLane, Error, TEXT("%s team %d: SpawnTeamShip gave no ship: this one stays and holds"), *Ship->GetName(), LaneTeam);
-		EnterParked(TEXT("recall replacement failed"));
+		HoldInstead(TEXT("recall replacement failed"));
 		return;
 	}
 
 	for (const int32 Station : GunnerStations)
 	{
 		Ship->DismountGunner(Station, /*bEject=*/false);
+	}
+
+	if (IsValid(Pilot) && Ship->GetPilot() == Pilot)
+	{
+		Ship->UnboardPilot(/*bEject=*/false);
 	}
 
 	TArray<FTransform> Spots;
@@ -1406,7 +1487,7 @@ void UAirshipLaneComponent::NotifyHullContact(const AActor* Other, const FHitRes
 	const UPrimitiveComponent* Hull = Ship ? Ship->GetHull() : nullptr;
 	const UWorld* World = GetWorld();
 
-	const bool bLaneFlies = AirshipLanePrivate::IsFollowing(LaneState) || LaneState == EMyLaneState::Assist || LaneState == EMyLaneState::Returning;
+	const bool bLaneFlies = AirshipLanePrivate::IsFollowing(LaneState) || LaneState == EMyLaneState::Assist || AirshipLanePrivate::IsReturning(LaneState);
 
 	if (!bLaneFlies || !Hull || !World || !Other || !Ship->HasAuthority())
 	{
@@ -1425,7 +1506,7 @@ void UAirshipLaneComponent::NotifyHullContact(const AActor* Other, const FHitRes
 	const FBox Local = Hull->CalcBounds(FTransform::Identity).GetBox();
 	const double HalfLength = Local.IsValid ? 0.5 * (Local.Max.X - Local.Min.X) : 0.0;
 	const double AheadOfCOM = BodyTM.InverseTransformPosition(Hit.ImpactPoint).X - BodyTM.InverseTransformPosition(Hull->GetCenterOfMass()).X;
-	const FVector2D Travel = LaneState == EMyLaneState::Returning ? RecallDir : LaneTangent2D;
+	const FVector2D Travel = AirshipLanePrivate::IsReturning(LaneState) ? RecallDir : LaneTangent2D;
 	const FVector TravelDir(Travel.X, Travel.Y, 0.0);
 
 	if (AheadOfCOM <= 0.3 * HalfLength || FMath::Abs(FVector::DotProduct(Hit.ImpactNormal, TravelDir)) < UAirshipSettings::Get()->DriftBowHitMinDot)
@@ -1521,6 +1602,81 @@ bool UAirshipLaneComponent::StartRecall()
 	return true;
 }
 
+// =============================================================================
+// Off-lane fuel (server; every machine reads OffLaneFuelQ)
+// =============================================================================
+
+void UAirshipLaneComponent::DebugSetOffLaneFuel(float NewFuel)
+{
+	if (!GetOwner() || !GetOwner()->HasAuthority())
+	{
+		return;
+	}
+
+	SetOffLaneFuel(NewFuel);
+	UE_LOG(LogLane, Log, TEXT("%s team %d: off-lane fuel set to %.0f %%"), *GetNameSafe(GetOwner()), LaneTeam, OffLaneFuel * 100.f);
+}
+
+bool UAirshipLaneComponent::HasOffLaneFuel() const
+{
+	return UMyMatchSettings::Get()->bOffLaneFuel && LaneState != EMyLaneState::NoLane;
+}
+
+float UAirshipLaneComponent::GetOffLaneFuel() const
+{
+	if (!HasOffLaneFuel())
+	{
+		return 1.f;
+	}
+
+	const AActor* Owner = GetOwner();
+	return (Owner && Owner->HasAuthority()) ? OffLaneFuel : static_cast<float>(OffLaneFuelQ) / 255.f;
+}
+
+void UAirshipLaneComponent::SetOffLaneFuel(float NewFuel)
+{
+	OffLaneFuel = FMath::Clamp(NewFuel, 0.f, 1.f);
+
+	// Rounded up: 0 reaches the clients only when the tank is really empty
+	const uint8 Quantized = static_cast<uint8>(FMath::Clamp(FMath::CeilToInt32(OffLaneFuel * 255.f), 0, 255));
+
+	if (Quantized != OffLaneFuelQ)
+	{
+		OffLaneFuelQ = Quantized;
+	}
+}
+
+void UAirshipLaneComponent::UpdateOffLaneFuel(float Dt, EMyMatchPhase Phase)
+{
+	using namespace AirshipLanePrivate;
+
+	const UMyMatchSettings* M = UMyMatchSettings::Get();
+
+	if (!M->bOffLaneFuel)
+	{
+		SetOffLaneFuel(1.f);
+		return;
+	}
+
+	if (LaneState == EMyLaneState::OutOfLane && Phase == EMyMatchPhase::InProgress)
+	{
+		// A pilot flies outside the lane zone: it burns (hovering too: it is the time out of the lane that counts)
+		const float Before = OffLaneFuel;
+		SetOffLaneFuel(OffLaneFuel - Dt / FMath::Max(M->OffLaneFuelSeconds, 1.f));
+
+		if (Before > 0.f && OffLaneFuel <= 0.f)
+		{
+			UE_LOG(LogLane, Log, TEXT("%s team %d: out of off-lane fuel, %.0f m beside and %.0f m off the lane's height"), *GetNameSafe(GetOwner()), LaneTeam,
+				LateralError / 100.f, VerticalError / 100.f);
+		}
+	}
+	else if (bInZone && (IsFollowing(LaneState) || LaneState == EMyLaneState::Assist || LaneState == EMyLaneState::PilotedInLane))
+	{
+		// In its lane (piloted, lane auto or cruising): it refills
+		SetOffLaneFuel(OffLaneFuel + Dt / FMath::Max(M->OffLaneFuelRefillSeconds, 0.1f));
+	}
+}
+
 void UAirshipLaneComponent::WriteHint(double Now)
 {
 	using namespace AirshipLanePrivate;
@@ -1559,7 +1715,7 @@ void UAirshipLaneComponent::DrawLaneDebug(const FVector& TargetPoint, float Dura
 	}
 
 	const FColor Color = UMyTeamLibrary::GetTeamColor(LaneTeam).ToFColor(true);
-	const bool bFlies = AirshipLanePrivate::IsFollowing(LaneState) || LaneState == EMyLaneState::Assist || LaneState == EMyLaneState::Returning;
+	const bool bFlies = AirshipLanePrivate::IsFollowing(LaneState) || LaneState == EMyLaneState::Assist || AirshipLanePrivate::IsReturning(LaneState);
 
 	if (bFlies)
 	{

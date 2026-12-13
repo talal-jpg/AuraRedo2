@@ -488,6 +488,30 @@ public:
 	float ShipRecallBlockedTime = 10.f;
 
 	// -------------------------------------------------------------------------
+	// Off-lane fuel (a piloted team ship flown outside its lane; Talal 2026-12-13)
+	// -------------------------------------------------------------------------
+
+	/**
+	 * A team ship carries off-lane fuel: it burns while a pilot flies the ship outside its lane zone (OutOfLane, while
+	 * the match is in progress) and refills while the ship is in its lane. Empty: the lane flies the ship back the
+	 * recall's way (lane state FuelReturn); the pilot keeps aiming and firing. Free ships and other phases: no fuel.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Off-lane fuel")
+	bool bOffLaneFuel = true;
+
+	/** A full tank lasts this long (s) outside the lane. */
+	UPROPERTY(Config, EditAnywhere, Category = "Off-lane fuel", meta = (ClampMin = "1.0"))
+	float OffLaneFuelSeconds = 45.f;
+
+	/** Empty to full (s) while the ship is in its lane (piloted, lane auto or cruising). */
+	UPROPERTY(Config, EditAnywhere, Category = "Off-lane fuel", meta = (ClampMin = "0.1"))
+	float OffLaneFuelRefillSeconds = 15.f;
+
+	/** Below this share (0..1) out of the lane the HUD warns (LOW FUEL, blinking). */
+	UPROPERTY(Config, EditAnywhere, Category = "Off-lane fuel", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float OffLaneFuelLowShare = 0.25f;
+
+	// -------------------------------------------------------------------------
 	// Net
 	// -------------------------------------------------------------------------
 

@@ -22,6 +22,7 @@ thread) is the code reference for v1 and proposes base fixes; its own port is `b
 | `pie_ref.py`, `pie_ref.json` | The PIE reference data, extracted from the git-ignored `Saved/Airship` results |
 | `scheme_template.py` | A scheme module to copy. Unchanged, it equals Classic, which makes it a self-test of the plug-in path |
 | `compare.py` | Prints several `<scheme>_metrics.json` side by side |
+| `pointfly_pace.py` | Point & Fly's pace (`UAirshipSettings::PointFlyPace`): the tuned preset against the 5x / 7.5x / 10x slower versions (`scheme_pointfly.PACES`, schemes `pointfly_5` / `pointfly_7_5` / `pointfly_10`). Writes `pointfly_pace.json` |
 | `classic_metrics.json`, `calibration.json`, `hull_mass.json` | Generated outputs (committed so they can be diffed) |
 
 ## Running
@@ -36,6 +37,7 @@ python3 course.py classic                # gate course: precise/sloppy bot x 0/1
 python3 course.py classic --tune         # bot gains for a scheme (about 1 min)
 python3 calibrate.py                     # sim against PIE -> calibration.json (about 8 s)
 python3 compare.py classic galleon       # side by side
+python3 -B pointfly_pace.py              # Point & Fly at its three slower paces -> pointfly_pace.json (about 15 s)
 python3 mass_props.py                    # regenerate hull_mass.json (< 1 s)
 python3 airship_sim.py                   # smoke run: hover, then full throttle
 ```
