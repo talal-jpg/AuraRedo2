@@ -39,8 +39,11 @@ public:
 
 	AMyHexPathSegment();
 
-	/** Sets the spline (in layout space, see above) and runs the PCG graph. Points and tangents are world space. */
-	void InitSegment(int32 InSegmentIndex, const TArray<FVector>& Points, const TArray<FVector>& Tangents);
+	/**
+	 * Sets the spline (in layout space, see above) and runs the PCG graph. Points and tangents are world space.
+	 * AMyHexCaveSegment also builds its cave here.
+	 */
+	virtual void InitSegment(int32 InSegmentIndex, const TArray<FVector>& Points, const TArray<FVector>& Tangents);
 
 	UFUNCTION(BlueprintPure, Category = "Hex Path")
 	int32 GetSegmentIndex() const { return SegmentIndex; }
