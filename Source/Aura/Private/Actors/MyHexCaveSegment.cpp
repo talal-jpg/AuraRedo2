@@ -118,18 +118,21 @@ AMyHexCaveSegment::AMyHexCaveSegment()
 	TrackSplineB->ComponentTags.Add(TEXT("HexCaveTrackB"));
 
 	// Both blocked like the platforms' tiles. Neither affects navigation: thousands of instances would dirty the nav mesh.
-	// Their WPO (if the material has any) doesn't move, so it writes no velocity (see AMyHexPlatform).
+	// Their WPO (HexPillar's material has a static one) never moves, so it writes no velocity (see AMyHexPlatform) and
+	// doesn't invalidate the virtual shadow map pages every frame: the pillars only change when they are added.
 	WallISM = CreateDefaultSubobject<UInstancedStaticMeshComponent>(TEXT("WallISM"));
 	WallISM->SetupAttachment(SegmentSpline);
 	WallISM->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
 	WallISM->SetCanEverAffectNavigation(false);
 	WallISM->bWorldPositionOffsetWritesVelocity = false;
+	WallISM->ShadowCacheInvalidationBehavior = EShadowCacheInvalidationBehavior::Rigid;
 
 	TrackISM = CreateDefaultSubobject<UInstancedStaticMeshComponent>(TEXT("TrackISM"));
 	TrackISM->SetupAttachment(SegmentSpline);
 	TrackISM->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
 	TrackISM->SetCanEverAffectNavigation(false);
 	TrackISM->bWorldPositionOffsetWritesVelocity = false;
+	TrackISM->ShadowCacheInvalidationBehavior = EShadowCacheInvalidationBehavior::Rigid;
 
 	// The platforms' pillar for both, until the Blueprint picks others
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> PillarMesh(TEXT("/Game/Assets/MyPlatform/geo/SM/HexPillar.HexPillar"));
