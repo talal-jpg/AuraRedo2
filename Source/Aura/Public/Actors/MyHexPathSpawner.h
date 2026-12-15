@@ -8,6 +8,7 @@
 #include "MyHexPathSpawner.generated.h"
 
 class AMyHexAtmosphereFX;
+class AMyHexCaveSegment;
 class AMyHexPathSegment;
 class AMyHexPathSpawner;
 class UNiagaraSystem;
@@ -109,6 +110,9 @@ struct FMyHexAtmosphereVariant
  * copy of that piece, and that actor's PCG graph samples it to spawn the AMyHexPlatforms.
  * The segment also gets the world box its platforms are assumed to fill (Segment bounds below), then
  * OnSegmentSpawned fires: a wave spawner in External mode starts a sentinel wave at the box's corners.
+ *
+ * Caves: after a random run of platform segments the next extension is a cave segment instead (CaveSegmentClass,
+ * CaveSegmentLength long), with its own PCG graph. See Caves below and AMyHexCaveSegment.
  */
 UCLASS()
 class AURA_API AMyHexPathSpawner : public AActor
@@ -155,6 +159,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Sentinel Waves")
 	bool ShouldSpawnSentinelWaves() const { return bSpawnSentinelWaves; }
 
+	/** Server: the segment with this index is a cave (AMyHexCaveSegment). */
+	UFUNCTION(BlueprintPure, Category = "Hex Path|Caves")
+	bool IsCaveSegment(int32 SegmentIndex) const { return CaveSegmentIndices.Contains(SegmentIndex); }
+
 	UFUNCTION(BlueprintPure, Category = "Sentinel Waves")
 	int32 GetFirstSegmentWithSentinelWave() const { return FirstSegmentWithSentinelWave; }
 
@@ -163,7 +171,7 @@ public:
 
 	/**
 	 * The sentinel wave a segment of this lane starts (1 based), or 0 for none: before FirstSegmentWithSentinelWave, or
-	 * one of the SegmentsBetweenSentinelWaves skipped after each wave segment.
+	 * one of the SegmentsBetweenSentinelWaves skipped after each wave segment, or a cave without bSentinelWavesInCaves.
 	 */
 	UFUNCTION(BlueprintPure, Category = "Sentinel Waves")
 	int32 GetSentinelWaveNumberForSegment(int32 SegmentIndex) const;
@@ -206,6 +214,39 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Hex Path")
 	TSubclassOf<AMyHexPathSegment> SegmentClass;
 
+
+	// -------------------------------------------------------------------------
+	// Caves
+	//
+	// Platform segments come one after another, but after a random run of them (MinPlatformSegmentsBetweenCaves to
+	// MaxPlatformSegmentsBetweenCaves) the next extension is a cave segment: CaveSegmentLength long, much longer than
+	// a platform segment, spawned from CaveSegmentClass with a different PCG graph. The path itself grows on through it
+	// with the same noise. The first segment is always platforms. The runs come from a random stream seeded by
+	// NoiseSeed, so the same seed puts the caves in the same places.
+	// -------------------------------------------------------------------------
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Hex Path|Caves")
+	bool bSpawnCaves = true;
+
+	/**
+	 * Spawned for a cave. A Blueprint child of AMyHexCaveSegment with the cave's PCG graph (or none), wall and track
+	 * materials. The C++ class itself works too: HexPillar walls and tracks, no graph.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Hex Path|Caves", meta = (EditCondition = "bSpawnCaves"))
+	TSubclassOf<AMyHexCaveSegment> CaveSegmentClass;
+
+	/** Length of a cave segment, in cm (for HexRadius 100). SegmentLength is a platform segment's. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Hex Path|Caves", meta = (EditCondition = "bSpawnCaves", ClampMin = "1000.0"))
+	float CaveSegmentLength = 30000.f;
+
+	/** Fewest platform segments before the first cave and between two caves. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Hex Path|Caves", meta = (EditCondition = "bSpawnCaves", ClampMin = "1"))
+	int32 MinPlatformSegmentsBetweenCaves = 3;
+
+	/** Most platform segments before the first cave and between two caves. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Hex Path|Caves", meta = (EditCondition = "bSpawnCaves", ClampMin = "1"))
+	int32 MaxPlatformSegmentsBetweenCaves = 6;
+
 	// -------------------------------------------------------------------------
 	// Scale
 	// -------------------------------------------------------------------------
@@ -223,11 +264,11 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Hex Path|Scale", meta = (ClampMin = "10.0"))
 	float HexRadius = 100.f;
 
-	/** Length of one extension, in cm (for HexRadius 100). */
+	/** Length of one platform segment, in cm (for HexRadius 100). A cave is CaveSegmentLength long. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Hex Path", meta = (ClampMin = "100.0"))
 	float SegmentLength = 10000.f;
 
-	/** Spline points per segment. More points let the noise bend the path within a segment. */
+	/** Spline points per segment. More points let the noise bend the path within a segment. A cave gets as many per cm. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Hex Path", meta = (ClampMin = "1"))
 	int32 PointsPerSegment = 4;
 
@@ -334,6 +375,13 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Sentinel Waves", meta = (ClampMin = "0"))
 	int32 SegmentsBetweenSentinelWaves = 0;
 
+	/**
+	 * Cave segments start their wave too. Off by default: the swarm spawns at the corners of the segment box, outside
+	 * the cave, and flies through its walls. Off, a cave's wave number is simply not used.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Sentinel Waves")
+	bool bSentinelWavesInCaves = false;
+
 
 	// -------------------------------------------------------------------------
 	// Path-end fog
@@ -438,4 +486,19 @@ private:
 
 	/** Keeps PCG seeds unique after old segments are removed from Segments. */
 	int32 NextSegmentIndex = 0;
+
+	/** Server: whether the next extension is a cave, and counts the platform run down. Called once per extension. */
+	bool TakeNextSegmentIsCave();
+
+	/** A new platform run length, MinPlatformSegmentsBetweenCaves..MaxPlatformSegmentsBetweenCaves. */
+	int32 RollPlatformRun();
+
+	/** Platform segments still to come before the next cave. */
+	int32 PlatformSegmentsUntilCave = 0;
+
+	/** Run lengths and cave seeds, seeded from NoiseSeed in BeginPlay. */
+	FRandomStream CaveRandom;
+
+	/** Indices of the cave segments so far. */
+	TSet<int32> CaveSegmentIndices;
 };

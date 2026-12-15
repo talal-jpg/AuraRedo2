@@ -5,6 +5,7 @@
 
 #include "Actors/MyHexAtmosphereFX.h"
 #include "Actors/MyHexBridgeSubsystem.h"
+#include "Actors/MyHexCaveSegment.h"
 #include "Actors/MyHexPathSegment.h"
 #include "Airship/AirshipSubsystem.h"
 #include "Components/ExponentialHeightFogComponent.h"
@@ -35,6 +36,9 @@ AMyHexPathSpawner::AMyHexPathSpawner()
 
 	PathSpline = CreateDefaultSubobject<USplineComponent>(TEXT("PathSpline"));
 	SetRootComponent(PathSpline);
+
+	// Caves work without a Blueprint of their own: HexPillar walls and tracks, no PCG graph
+	CaveSegmentClass = AMyHexCaveSegment::StaticClass();
 }
 
 
@@ -67,6 +71,11 @@ void AMyHexPathSpawner::BeginPlay()
 	{
 		Subsystem->RegisterPathSpline(PathSpline);
 	}
+
+	// Caves: the same seed gives the same runs of platform segments between them
+	CaveRandom.Initialize(static_cast<int32>(GetTypeHash(NoiseSeed) ^ 0x43617665u));
+	CaveSegmentIndices.Reset();
+	PlatformSegmentsUntilCave = RollPlatformRun();
 
 	for (int32 Index = 0; Index < InitialSegments; ++Index)
 	{
@@ -256,6 +265,12 @@ void AMyHexPathSpawner::EndPlay(const EEndPlayReason::Type EndPlayReason)
 
 int32 AMyHexPathSpawner::GetSentinelWaveNumberForSegment(const int32 SegmentIndex) const
 {
+	// A cave's wave would spawn outside it and fly through its walls. Its number is simply not used
+	if (!bSentinelWavesInCaves && CaveSegmentIndices.Contains(SegmentIndex))
+	{
+		return 0;
+	}
+
 	const int32 Offset = SegmentIndex - FirstSegmentWithSentinelWave;
 	if (Offset < 0)
 	{
@@ -330,9 +345,14 @@ void AMyHexPathSpawner::ExtendPath()
 
 	FVector Current = PathSpline->GetLocationAtSplinePoint(FirstIndex, ESplineCoordinateSpace::World);
 
-	const int32 NumPoints = FMath::Max(PointsPerSegment, 1);
+	// Now and then a cave in place of a platform segment, much longer than one
+	const bool bCave = TakeNextSegmentIsCave();
+
+	// A cave gets as many points per cm as a platform segment, so the noise bends it the same way
+	const int32 PieceSegments = bCave ? FMath::Max(FMath::CeilToInt32(CaveSegmentLength / FMath::Max(SegmentLength, 1.f)), 1) : 1;
+	const int32 NumPoints = FMath::Max(PointsPerSegment, 1) * PieceSegments;
 	const float Scale = GetLayoutScale();
-	const float Step = SegmentLength * Scale / NumPoints;
+	const float Step = (bCave ? CaveSegmentLength : SegmentLength) * Scale / NumPoints;
 
 
 	// -------------------------------------------------------------------------
@@ -368,7 +388,9 @@ void AMyHexPathSpawner::ExtendPath()
 	// Copy the new piece into its own segment actor
 	// -------------------------------------------------------------------------
 
-	if (!SegmentClass)
+	const TSubclassOf<AMyHexPathSegment> PieceClass = bCave ? TSubclassOf<AMyHexPathSegment>(CaveSegmentClass.Get()) : SegmentClass;
+
+	if (!PieceClass)
 	{
 		UE_LOG(LogHexPath, Warning, TEXT("%s: SegmentClass is not set, the path grows but nothing is spawned along it"), *GetName());
 		return;
@@ -391,7 +413,7 @@ void AMyHexPathSpawner::ExtendPath()
 	SpawnParams.Owner = this;
 	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 
-	AMyHexPathSegment* Segment = GetWorld()->SpawnActor<AMyHexPathSegment>(SegmentClass, SpawnTransform, SpawnParams);
+	AMyHexPathSegment* Segment = GetWorld()->SpawnActor<AMyHexPathSegment>(PieceClass, SpawnTransform, SpawnParams);
 
 	if (!Segment)
 	{
@@ -419,7 +441,19 @@ void AMyHexPathSpawner::ExtendPath()
 	}
 #endif
 
-	Segment->InitSegment(NextSegmentIndex++, Points, Tangents);
+	const int32 SegmentIndex = NextSegmentIndex++;
+
+	if (AMyHexCaveSegment* Cave = Cast<AMyHexCaveSegment>(Segment))
+	{
+		// Before InitSegment: the cave builds there, and OnSegmentSpawned's listeners ask IsCaveSegment
+		Cave->SetCaveSeed(CaveRandom.RandHelper(1 << 30));
+		CaveSegmentIndices.Add(SegmentIndex);
+
+		UE_LOG(LogHexPath, Log, TEXT("%s: segment %d is a cave (%.0f m)"), *GetName(), SegmentIndex,
+			(Segment->GetPathEndDistance() - Segment->GetPathStartDistance()) / 100.f);
+	}
+
+	Segment->InitSegment(SegmentIndex, Points, Tangents);
 	Segments.Add(Segment);
 
 	// Server only: this actor is not replicated, so HasAuthority() alone does not rule out a client.
@@ -434,6 +468,37 @@ void AMyHexPathSpawner::ExtendPath()
 	{
 		GetWorldTimerManager().SetTimer(PathEndFogTimerHandle, this, &ThisClass::UpdatePathEndFog, FMath::Max(PathEndFogMoveDelay, 0.01f), false);
 	}
+}
+
+
+// =============================================================================
+// Caves
+// =============================================================================
+
+int32 AMyHexPathSpawner::RollPlatformRun()
+{
+	const int32 Min = FMath::Max(MinPlatformSegmentsBetweenCaves, 1);
+	const int32 Max = FMath::Max(MaxPlatformSegmentsBetweenCaves, Min);
+
+	return CaveRandom.RandRange(Min, Max);
+}
+
+bool AMyHexPathSpawner::TakeNextSegmentIsCave()
+{
+	if (!bSpawnCaves || !CaveSegmentClass)
+	{
+		return false;
+	}
+
+	// The first segment is always platforms: the players start on it
+	if (PlatformSegmentsUntilCave > 0 || NextSegmentIndex == 0)
+	{
+		--PlatformSegmentsUntilCave;
+		return false;
+	}
+
+	PlatformSegmentsUntilCave = RollPlatformRun();
+	return true;
 }
 
 
