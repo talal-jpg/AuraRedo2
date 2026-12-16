@@ -1,0 +1,117 @@
+{
+ "JetPackSocket (existing, chest)": {
+  "bone": "chest",
+  "location": [
+   20.04,
+   20.0,
+   11.48
+  ],
+  "rotation_PYR": [
+   -14.89,
+   -135.59,
+   1.74
+  ]
+ },
+ "FootJetSocket_L": {
+  "bone": "LF_point_3",
+  "location": [
+   0.805,
+   19.032,
+   3.209
+  ],
+  "rotation_PYR": [
+   -7.932,
+   -92.347,
+   177.653
+  ]
+ },
+ "FootJetSocket_R": {
+  "bone": "RF_point_3",
+  "location": [
+   -0.805,
+   19.032,
+   3.209
+  ],
+  "rotation_PYR": [
+   -7.932,
+   -87.653,
+   -177.653
+  ]
+ },
+ "stats": {
+  "SM_MechJetpack_Back": {
+   "tris_total": 109484,
+   "tris_body": 88944,
+   "tris_glow": 1416,
+   "tris_outline": 19124
+  },
+  "SM_MechJetpack_Foot_L": {
+   "tris_total": 24220,
+   "tris_body": 17472,
+   "tris_glow": 360,
+   "tris_outline": 6388
+  },
+  "SM_MechJetpack_Foot_R": {
+   "tris_total": 24220,
+   "tris_body": 17472,
+   "tris_glow": 360,
+   "tris_outline": 6388
+  }
+ },
+ "static_mesh_sockets": {
+  "SM_MechJetpack_Back": {
+   "Nozzle_L": {
+    "location": [
+     -9.869,
+     -26.03,
+     -22.77
+    ],
+    "rotation_PYR": [
+     -77.259,
+     -148.313,
+     -119.185
+    ]
+   },
+   "Nozzle_R": {
+    "location": [
+     -11.531,
+     28.371,
+     -22.087
+    ],
+    "rotation_PYR": [
+     -76.485,
+     146.61,
+     -55.474
+    ]
+   }
+  },
+  "SM_MechJetpack_Foot_L": {
+   "Nozzle": {
+    "location": [
+     -8.58,
+     -0.0,
+     -8.793
+    ],
+    "rotation_PYR": [
+     -63.178,
+     180.0,
+     -180.0
+    ]
+   }
+  },
+  "SM_MechJetpack_Foot_R": {
+   "Nozzle": {
+    "location": [
+     -8.58,
+     -0.0,
+     -8.793
+    ],
+    "rotation_PYR": [
+     -63.178,
+     180.0,
+     -180.0
+    ]
+   }
+  }
+ }
+}
