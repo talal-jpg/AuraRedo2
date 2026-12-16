@@ -46,8 +46,9 @@ struct AURA_API FMechSentinelTentacleDesc
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tentacles", meta = (ClampMin = "1", ClampMax = "16"))
 	int32 NumTentacles = 8;
 
+	/** Chain points per tentacle: the tentacle is (PointsPerTentacle - 1) * SegmentLength long (23 x 18 cm: 3.96 m). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tentacles", meta = (ClampMin = "3", ClampMax = "32"))
-	int32 PointsPerTentacle = 12;
+	int32 PointsPerTentacle = 23;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tentacles", meta = (ClampMin = "1", ForceUnits = "cm"))
 	float SegmentLength = 18.f;
