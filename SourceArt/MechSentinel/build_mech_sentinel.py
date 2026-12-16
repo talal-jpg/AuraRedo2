@@ -6,7 +6,7 @@
 #   blender -b -P build_mech_sentinel.py -- --out SourceArt/MechSentinel
 #
 # Assets (Blender object name == FBX file name == Unreal asset name):
-#   SM_MechSentinel_Head        near head, high poly (~190k triangles, import with Nanite), sockets SOCKET_Tentacle_00..07
+#   SM_MechSentinel_Head        near head, high poly (~520k triangles, import with Nanite), sockets SOCKET_Tentacle_00..07
 #                               on the rear collar (tentacles are Niagara ribbons)
 #   SM_MechSentinel_Far         far LOD: simplified head + 8 baked trailing tentacles (3.8 m)
 #   SM_MechSentinel_Tentacle    one straight armored tentacle with its claw (reference look for the ribbon material)
@@ -32,7 +32,7 @@ import mech_sentinel_tentacle as T  # noqa: E402
 
 # Contract limits checked after export (see the Unreal side: hit capsule radius 70 cm, half height 140 cm).
 LIMITS = {
-    H.HEAD_NAME: {"tris": (120000, 260000), "length": (2.0, 2.45), "slots": [C.BODY_MATERIAL, C.EYES_MATERIAL],
+    H.HEAD_NAME: {"tris": (350000, 700000), "length": (2.0, 2.45), "slots": [C.BODY_MATERIAL, C.EYES_MATERIAL],
                   "sockets": 8},
     H.FAR_NAME: {"tris": (1200, 3500), "slots": [C.BODY_MATERIAL, C.EYES_MATERIAL], "sockets": 0},
     T.TENTACLE_NAME: {"tris": (600, 1600), "length": (4.0, 4.15), "sockets": 0},
@@ -206,6 +206,12 @@ def main():
     # Lights + camera live in their own collection so every shot can reuse them.
     c_rig = C.ensure_collection("PV_Rig", c_shots)
     key, rim = C.add_preview_lights(scene, c_rig)
+    fill_data = bpy.data.lights.new("Fill", type='AREA')  # soft light from the camera side: the open flanks read
+    fill_data.energy = 220.0
+    fill_data.size = 4.0
+    fill_data.color = (0.8, 0.85, 1.0)
+    fill = bpy.data.objects.new("Fill", fill_data)
+    c_rig.objects.link(fill)
     cam = C.add_camera(scene, (3, -3, 1), (0, 0, 0), collection=c_rig)
 
     blend_path = os.path.join(out_dir, "MechSentinel.blend")
@@ -217,7 +223,7 @@ def main():
     far.location = (0.0, 4.0, 0.0)
     tentacle.location = (0.0, -2.5, 0.0)
     tip.location = (0.0, -3.2, 0.0)
-    bpy.ops.wm.save_as_mainfile(filepath=blend_path, check_existing=False)
+    bpy.ops.wm.save_as_mainfile(filepath=blend_path, check_existing=False, compress=True)
     far.location = tentacle.location = tip.location = (0.0, 0.0, 0.0)
 
     if not args.no_render:
@@ -233,13 +239,28 @@ def main():
             "far_lod": ({c_far.name}, (1.4, -6.4, 1.9), (-1.75, 0.0, -0.75), 32.0, (-1.6, 0, 0)),
             "hero": ({c_hero_shot.name}, (1.4, -6.4, 1.9), (-1.75, 0.0, -0.75), 32.0, (-1.6, 0, 0)),
             "swarm": ({c_swarm.name}, (5.0, -9.5, 2.9), (-9.5, 10.0, -0.4), 30.0, (-9.0, 10.5, 0.0)),
+            # clay (one grey material, like a sculpt review): shows the modelled detail the dark metal hides
+            "clay_threequarter": ({c_head.name}, (2.7, -2.9, 1.25), (0.05, 0.0, -0.05), 50.0, (0, 0, 0)),
+            "clay_flank": ({c_head.name}, (0.9, -2.7, -1.0), (0.0, 0.0, -0.15), 42.0, (0, 0, 0)),
+            "clay_front": ({c_head.name}, (4.3, -1.75, 0.75), (0.45, 0.0, -0.05), 50.0, (0.6, 0, 0)),
+            "clay_rear": ({c_head.name}, (-2.6, 2.4, 1.3), (-0.2, 0.0, -0.05), 50.0, (0, 0, 0)),
         }
+        clay = bpy.data.materials.new("PV_Clay")
+        clay.use_nodes = True
+        clay_bsdf = clay.node_tree.nodes.get("Principled BSDF")
+        clay_bsdf.inputs["Base Color"].default_value = (0.5, 0.5, 0.5, 1.0)
+        clay_bsdf.inputs["Roughness"].default_value = 0.55
+        background = scene.world.node_tree.nodes.get("Background")
+        dark_world = tuple(background.inputs["Color"].default_value)
         only = {s.strip() for s in args.only.split(",") if s.strip()}
         tip.hide_render = True  # the tentacle shot shows the claw on the tentacle itself
         for name, (visible, cam_loc, cam_target, lens, light_target) in shots.items():
             if only and name not in only:
                 continue
             set_visible(view_collections, visible)
+            is_clay = name.startswith("clay_")
+            bpy.context.view_layer.material_override = clay if is_clay else None
+            background.inputs["Color"].default_value = (0.33, 0.34, 0.36, 1.0) if is_clay else dark_world
             cam.location = Vector(cam_loc)
             cam.data.lens = lens
             C._look_at(cam, Vector(cam_target))
@@ -259,6 +280,9 @@ def main():
             key.data.energy = key_energy
             rim.data.energy = rim_energy
             rim.data.size = rim_size
+            fill.location = Vector(cam_loc) * 1.2 + Vector((0.0, 0.0, -0.6))
+            C._look_at(fill, Vector(cam_target))
+            fill.data.energy = 900.0 if name == "swarm" else 220.0
             t = time.time()
             C.render_to(scene, os.path.join(preview_dir, f"{name}.png"))
             print("rendered %-20s %.1fs" % (name, time.time() - t))

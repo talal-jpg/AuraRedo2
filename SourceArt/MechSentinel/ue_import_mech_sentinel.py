@@ -3,7 +3,7 @@
 #   UnrealEditor-Cmd.exe Aura.uproject -run=pythonscript -script="<repo>/SourceArt/MechSentinel/ue_import_mech_sentinel.py"
 #
 # 1. Imports the four FBX files from Export/ into /Game/MechSentinel/Meshes (sockets SOCKET_Tentacle_XX become
-#    static mesh sockets Tentacle_XX on SM_MechSentinel_Head). The head is high poly (~190k triangles) and is
+#    static mesh sockets Tentacle_XX on SM_MechSentinel_Head). The head is high poly (~520k triangles) and is
 #    switched to Nanite, so a big swarm of them costs about what the old low-poly head did.
 # 2. Creates /Game/MechSentinel/Materials/M_MechSentinelTentacle, the ribbon tube material used by the Niagara
 #    tentacle system (sleeve bands along the ribbon, glow from the particle color), also usable by the claw meshes.
