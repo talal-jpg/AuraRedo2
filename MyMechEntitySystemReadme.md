@@ -1061,7 +1061,9 @@ its place, to work around a UE 5.8.2 bug ([section 9](#9-replication-data-flow))
 
 ![hero](SourceArt/MechSentinel/Previews/hero.png)
 
-The low-poly sentinel is built procedurally in Blender (no hand edits, so it can be tweaked and rebuilt):
+The sentinel is built procedurally in Blender (no hand edits, so it can be tweaked and rebuilt). The near head is
+high poly (`mech_sentinel_head_hp.py`) and drawn with Nanite; `mech_sentinel_head.py` is the old low-poly head, kept
+because the socket layout and the far LOD tentacle curves come from it:
 
 ```
 <python with bpy> SourceArt/MechSentinel/build_mech_sentinel.py --out SourceArt/MechSentinel [--no-render] [--quick]
@@ -1070,14 +1072,32 @@ blender -b -P SourceArt/MechSentinel/build_mech_sentinel.py -- --out SourceArt/M
 
 | Asset | Triangles | What it is |
 |---|---|---|
-| `SM_MechSentinel_Head` | 1212 | 2.36 m long armoured head: overlapping carapace plates, 8 red eye lenses (slot 1), mandibles, ribbed rear collar with 8 tentacle ports and sockets `Tentacle_00..07`. No tentacles. Fits the 70 / 140 cm hit capsule. |
-| `SM_MechSentinel_Far` | 844 | simplified head with 8 baked trailing tentacles (1.9 m): Low LOD and the "no ribbons" fallback |
-| `SM_MechSentinel_Tentacle` | 654 | one straight tentacle: 11 armoured 18 cm sleeves + 3-prong claw (look reference for the ribbon material) |
+| `SM_MechSentinel_Head` | ~192k (Nanite) | 2.4 m long egg-shaped armoured head: 5 overlapping chevron carapace plates with a raised spine, grooves and rivets, a heavy-browed face frame around a 13-eye compound cluster plus 3 cheek sensors per side (lenses in slot 1), glowing gill slats, belly ribs and hoses, hooked mandibles, ribbed rear collar with 8 tentacle ports and sockets `Tentacle_00..07`. No tentacles. Fits the 70 / 140 cm hit capsule. |
+| `SM_MechSentinel_Far` | 2042 | simplified head with 8 baked trailing tentacles (3.8 m): Low LOD and the "no ribbons" fallback |
+| `SM_MechSentinel_Tentacle` | 1182 | one straight tentacle: 22 armoured 18 cm sleeves (3.96 m) + 3-prong claw (look reference for the ribbon material) |
 | `SM_MechSentinel_TentacleTip` | 126 | the claw alone, base at the origin, pointing +X (optional mesh renderer at the ribbon tips) |
 
 Material slots: `[0] MI_MechSentinel_Body`, `[1] MI_MechSentinel_Eyes`. Units are meters in Blender and come in as cm;
 the nose points +X and the origin is the head centre (the entity location). The build script re-imports every FBX
 and checks triangle counts, size, slots and sockets.
+
+The head is meant for Nanite: `ue_import_mech_sentinel.py` turns Nanite on for it (and flags the body and eye materials
+as used with Nanite). With Nanite a swarm of high-poly heads costs about what the low-poly ones did, and the far LOD,
+which draws most of a big swarm, is still a plain 2k triangle mesh. The heavier mesh changes nothing on the network:
+only the entity snapshot replicates. Without Nanite (a platform or a project setting without it) the engine draws
+the Nanite fallback mesh, which it reduces from the full mesh on import.
+
+**Upgrading a project that already has the low-poly sentinel and 2 m tentacles:**
+
+1. Run `ue_import_mech_sentinel.py` again: it re-imports the four meshes over the old ones (same names, slots and
+   sockets) and turns Nanite on for the head. Existing materials are kept.
+2. `M_MechSentinelTentacle`: set the Multiply right after the U mask from 11 to 22, so the ribbon keeps one sleeve band
+   per 18 cm segment (or delete the material and run the import script again, which builds it with 22).
+3. The tentacle trait's `PointsPerTentacle` now defaults to 23 (22 x 18 cm = 3.96 m, twice the old length). An entity
+   config that shows 12 there was saved with its own value: set it to 23. The Niagara user parameter is set from code,
+   its default in `NS_MechSentinelTentacles` does not matter (23 keeps it in step).
+4. Twice the points means about twice the tentacle simulation cost on the game thread (8832 points for 48 rigged
+   sentinels). If Unreal Insights shows `MechSentinelTentacleProcessor` growing too heavy, lower `MaxRiggedSentinels`.
 
 ### How the tentacles work
 
@@ -1089,7 +1109,7 @@ and checks triangle counts, size, slots and sockets.
    pass 1: wants ribbons = LOD High/Medium and distance < MaxDistance (owners keep them to 1.1 x MaxDistance)
    budget: closest MaxRiggedSentinels keep / get a rig (owners get a bonus)
    pass 2: no rig -> bForceLowLODMesh (ISM draws SM_MechSentinel_Far)
-           rig    -> 8 chains x 12 points, about 18 cm apart:                 NS_MechSentinelTentacles
+           rig    -> 8 chains x 23 points, about 18 cm apart:                 NS_MechSentinelTentacles
                        root = head socket Tentacle_XX (follows the head)        TentacleCount * PointsPerTentacle
                        verlet: inertia, water drag, gravity, swirling current   particles, never die
                        weak spring toward a trailing pose (softer at the tip)   particle i: ribbon = i / Points
@@ -1106,7 +1126,7 @@ and checks triangle counts, size, slots and sockets.
 
 Everything is client side visuals: nothing replicates, dedicated servers add nothing. One Niagara component per tentacle
 set (one set per distinct trait description) draws every rigged sentinel, so the cost is one CPU emitter of
-`MaxRiggedSentinels * NumTentacles * PointsPerTentacle` particles (48 x 8 x 12 = 4608 by default) drawn as 384 ribbons.
+`MaxRiggedSentinels * NumTentacles * PointsPerTentacle` particles (48 x 8 x 23 = 8832 by default) drawn as 384 ribbons.
 The component is created hidden and paused as soon as sentinels of the config exist (so the ribbon PSOs precache while
 the swarm is far away), casts shadows by default (`bCastShadows`), and its fixed bounds are this frame's points padded by
 the tube width and the claw. When a rig is laid out from scratch (new owner, teleport) its ribbons stay hidden for that
@@ -1175,7 +1195,7 @@ this (no Scratch Pad needed, only stock modules and dynamic inputs):
    | `TentaclePositions` | Niagara **Position Array** | empty |
    | `TentacleWidthScale` | Niagara **Float Array** | empty |
    | `TentacleGlow` | Niagara **Float Array** | empty |
-   | `PointsPerTentacle` | int32 | 12 |
+   | `PointsPerTentacle` | int32 | 23 |
    | `TentacleCount` | int32 | 384 |
    | `RootWidth` | float | 18 |
    | `TipWidth` | float | 3.5 |

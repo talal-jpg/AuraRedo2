@@ -3,7 +3,8 @@
 #   UnrealEditor-Cmd.exe Aura.uproject -run=pythonscript -script="<repo>/SourceArt/MechSentinel/ue_import_mech_sentinel.py"
 #
 # 1. Imports the four FBX files from Export/ into /Game/MechSentinel/Meshes (sockets SOCKET_Tentacle_XX become
-#    static mesh sockets Tentacle_XX on SM_MechSentinel_Head).
+#    static mesh sockets Tentacle_XX on SM_MechSentinel_Head). The head is high poly (~190k triangles) and is
+#    switched to Nanite, so a big swarm of them costs about what the old low-poly head did.
 # 2. Creates /Game/MechSentinel/Materials/M_MechSentinelTentacle, the ribbon tube material used by the Niagara
 #    tentacle system (sleeve bands along the ribbon, glow from the particle color), also usable by the claw meshes.
 # 3. Creates M_MechSentinelBody (dark gunmetal, darker when damaged, white hit flash, a coloured rim per active
@@ -24,6 +25,10 @@ EXPORT_DIR = os.path.join(HERE, "Export")
 MESH_DIR = "/Game/MechSentinel/Meshes"
 MATERIAL_DIR = "/Game/MechSentinel/Materials"
 ASSETS = ["SM_MechSentinel_Head", "SM_MechSentinel_Far", "SM_MechSentinel_Tentacle", "SM_MechSentinel_TentacleTip"]
+# Armoured sleeves along a tentacle ribbon: one per chain segment (PointsPerTentacle 23 -> 22 segments of 18 cm).
+TENTACLE_SLEEVES = 22
+# High poly meshes drawn with Nanite. The far LOD stays a plain ~2k triangle mesh (it is drawn for the whole far swarm).
+NANITE_ASSETS = ["SM_MechSentinel_Head"]
 
 # Self-buffs: custom data 4 armor, 5 speed, 6 damage, each a 0..1 fade (UMechSentinelVisualDataProcessor). Their
 # PerInstanceCustomData default is 0, which is also what an ISM with fewer floats reads, and with all three at 0 both
@@ -79,6 +84,24 @@ def import_meshes():
         unreal.log("SM_MechSentinel_Head sockets: %s" % sockets)
         if len(sockets) < 8:
             unreal.log_warning("Expected 8 Tentacle_XX sockets on the head; the tentacles will use the built-in ring.")
+    enable_nanite()
+
+
+def enable_nanite():
+    """Turns Nanite on for NANITE_ASSETS (re-import keeps it, this just makes sure)."""
+    subsystem = unreal.get_editor_subsystem(unreal.StaticMeshEditorSubsystem)
+    for name in NANITE_ASSETS:
+        mesh = unreal.load_asset(MESH_DIR + "/" + name)
+        if not mesh:
+            continue
+        settings = subsystem.get_nanite_settings(mesh)
+        if settings.enabled:
+            unreal.log("%s: Nanite already on" % name)
+            continue
+        settings.enabled = True
+        subsystem.set_nanite_settings(mesh, settings, True)  # apply_changes: rebuilds the mesh
+        unreal.EditorAssetLibrary.save_loaded_asset(mesh)
+        unreal.log("%s: Nanite on" % name)
 
 
 def _expr(material, cls, x, y, **props):
@@ -99,10 +122,10 @@ def create_tentacle_material():
     # Also used by the optional claw mesh renderer at the ribbon tips.
     material.set_editor_property("used_with_niagara_mesh_particles", True)
 
-    # Sleeve bands: U runs along the ribbon (0 at the root), 11 sleeves; a sharp mask at every groove.
+    # Sleeve bands: U runs along the ribbon (0 at the root), TENTACLE_SLEEVES sleeves; a sharp mask at every groove.
     uv = _expr(material, unreal.MaterialExpressionTextureCoordinate, -1400, 0)
     u = _expr(material, unreal.MaterialExpressionComponentMask, -1250, 0, r=True, g=False, b=False, a=False)
-    bands = _expr(material, unreal.MaterialExpressionMultiply, -1100, 0, const_b=11.0)
+    bands = _expr(material, unreal.MaterialExpressionMultiply, -1100, 0, const_b=float(TENTACLE_SLEEVES))
     frac = _expr(material, unreal.MaterialExpressionFrac, -950, 0)
     centered = _expr(material, unreal.MaterialExpressionSubtract, -800, 0, const_b=0.5)
     absolute = _expr(material, unreal.MaterialExpressionAbs, -650, 0)
@@ -357,8 +380,20 @@ def build_eyes_graph(material):
     MEL.connect_material_property(roughness, "", unreal.MaterialProperty.MP_ROUGHNESS)
 
 
+def ensure_nanite_usage(materials):
+    """Flags the materials as used with Nanite, so cooked builds have the Nanite shaders (the editor would add the
+    usage on its own the first time it draws them, but would not save it)."""
+    usage = getattr(unreal.MaterialUsage, "MATUSAGE_NANITE", None)
+    if usage is None:
+        return
+    for material in materials:
+        MEL.set_material_usage(material, usage)
+        unreal.EditorAssetLibrary.save_loaded_asset(material)
+
+
 def assign_mesh_materials(body, eyes):
     """Slots come from the Blender material names: [0] MI_MechSentinel_Body, [1] MI_MechSentinel_Eyes."""
+    ensure_nanite_usage([body, eyes])
     for name in ASSETS:
         mesh = unreal.load_asset(MESH_DIR + "/" + name)
         if not mesh:

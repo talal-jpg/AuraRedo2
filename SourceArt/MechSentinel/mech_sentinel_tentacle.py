@@ -30,13 +30,13 @@ TENTACLE_NAME = "SM_MechSentinel_Tentacle"
 TENTACLE_TIP_NAME = "SM_MechSentinel_TentacleTip"
 
 TENTACLE_SIDES = 8
-SHAFT_LENGTH = C.TENTACLE_SEGMENTS * C.TENTACLE_SEGMENT_LENGTH          # 1.98 m
+SHAFT_LENGTH = C.TENTACLE_SEGMENTS * C.TENTACLE_SEGMENT_LENGTH          # 3.96 m
 ROOT_RADIUS = C.TENTACLE_ROOT_DIAMETER * 0.5                          # 0.09 m
 SHAFT_END_RADIUS = C.TENTACLE_SHAFT_END_DIAMETER * 0.5                # 0.0175 m
 
 # Claw tip, authored for a base radius of SHAFT_END_RADIUS (scaled for other tip radii).
 CLAW_BASE_RADIUS = SHAFT_END_RADIUS
-CLAW_LENGTH = 0.13                                                    # tentacle total = 1.98 + 0.13 = 2.11 m
+CLAW_LENGTH = 0.13                                                    # tentacle total = 3.96 + 0.13 = 4.09 m
 
 # One armored sleeve, as (u, radius factor) rings; u runs 0..1 from the root side of the sleeve to its tip side.
 # u=0 is the V-groove between two sleeves, then a short chamfer out to the sleeve body, which widens slightly
@@ -408,8 +408,8 @@ def sweep_tentacle(points, root_radius, tip_radius, sides, name, collection=None
 
 
 def build_tentacle(collection=None):
-    """SM_MechSentinel_Tentacle: straight along +X from the origin, 11 armored 0.18 m sleeves (shaft ends at
-    x = 1.98 m, diameter 0.18 -> 0.035 m), 3-prong claw to x = 2.11 m, 8 sides. Slots [Body, Eyes]
+    """SM_MechSentinel_Tentacle: straight along +X from the origin, 22 armored 0.18 m sleeves (shaft ends at
+    x = 3.96 m, diameter 0.18 -> 0.035 m), 3-prong claw to x = 4.09 m, 8 sides. Slots [Body, Eyes]
     (Eyes = thin glow ring on the claw collar)."""
     pts = [Vector((0.0, 0.0, 0.0)), Vector((SHAFT_LENGTH, 0.0, 0.0))]
     return sweep_tentacle(pts, ROOT_RADIUS, SHAFT_END_RADIUS, TENTACLE_SIDES, TENTACLE_NAME, collection,

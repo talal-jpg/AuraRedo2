@@ -6,8 +6,9 @@
 #   blender -b -P build_mech_sentinel.py -- --out SourceArt/MechSentinel
 #
 # Assets (Blender object name == FBX file name == Unreal asset name):
-#   SM_MechSentinel_Head        near head, sockets SOCKET_Tentacle_00..07 on the rear collar (tentacles are Niagara ribbons)
-#   SM_MechSentinel_Far         far LOD: simplified head + 8 baked trailing tentacles
+#   SM_MechSentinel_Head        near head, high poly (~190k triangles, import with Nanite), sockets SOCKET_Tentacle_00..07
+#                               on the rear collar (tentacles are Niagara ribbons)
+#   SM_MechSentinel_Far         far LOD: simplified head + 8 baked trailing tentacles (3.8 m)
 #   SM_MechSentinel_Tentacle    one straight armored tentacle with its claw (reference look for the ribbon material)
 #   SM_MechSentinel_TentacleTip claw alone (Niagara mesh renderer at every ribbon tip)
 
@@ -26,19 +27,20 @@ import bmesh  # noqa: E402
 from mathutils import Euler, Vector  # noqa: E402
 
 import mech_sentinel_common as C  # noqa: E402
-import mech_sentinel_head as H  # noqa: E402
+import mech_sentinel_head_hp as H  # noqa: E402  (high poly; mech_sentinel_head.py keeps the socket layout it shares)
 import mech_sentinel_tentacle as T  # noqa: E402
 
 # Contract limits checked after export (see the Unreal side: hit capsule radius 70 cm, half height 140 cm).
 LIMITS = {
-    H.HEAD_NAME: {"tris": (900, 1600), "length": (2.0, 2.45), "slots": [C.BODY_MATERIAL, C.EYES_MATERIAL], "sockets": 8},
-    H.FAR_NAME: {"tris": (700, 1400), "slots": [C.BODY_MATERIAL, C.EYES_MATERIAL], "sockets": 0},
-    T.TENTACLE_NAME: {"tris": (300, 700), "length": (2.0, 2.12), "sockets": 0},
+    H.HEAD_NAME: {"tris": (120000, 260000), "length": (2.0, 2.45), "slots": [C.BODY_MATERIAL, C.EYES_MATERIAL],
+                  "sockets": 8},
+    H.FAR_NAME: {"tris": (1200, 3500), "slots": [C.BODY_MATERIAL, C.EYES_MATERIAL], "sockets": 0},
+    T.TENTACLE_NAME: {"tris": (600, 1600), "length": (4.0, 4.15), "sockets": 0},
     T.TENTACLE_TIP_NAME: {"tris": (1, 160), "slots": [C.BODY_MATERIAL], "sockets": 0},
 }
 HEAD_MAX_RADIUS = 0.65
 
-# Hero / swarm tentacles: the same chain the game simulates (12 points, 18 cm apart).
+# Hero / swarm tentacles: the same chain the game simulates (23 points, 18 cm apart: 3.96 m).
 HERO_POINTS = C.TENTACLE_SEGMENTS + 1
 HERO_LENGTH = C.TENTACLE_SEGMENTS * C.TENTACLE_SEGMENT_LENGTH
 
@@ -106,7 +108,7 @@ def build_hero(head, collection):
     for i, (loc, d) in enumerate(H.get_socket_frames()):
         root = loc - d * 0.05  # sink the root into the port boss
         pts = T.make_trailing_curve(root, d, length=HERO_LENGTH, num_points=HERO_POINTS,
-                                    droop=0.38 + 0.04 * (i % 3), sway=0.13, seed=i + 3)
+                                    droop=(0.19 + 0.02 * (i % 3)) * HERO_LENGTH, sway=0.065 * HERO_LENGTH, seed=i + 3)
         T.sweep_tentacle(pts, T.ROOT_RADIUS, T.SHAFT_END_RADIUS, T.TENTACLE_SIDES, f"PV_HeroTentacle_{i:02d}",
                          collection, with_claw=True, armored=True, glow=True, sleeve_count=C.TENTACLE_SEGMENTS,
                          cap_root=False, uv=False)
@@ -197,8 +199,9 @@ def main():
         ((-5.5, 15.5, -2.4), (0, 3, -32)),
         ((-14.0, 9.0, 0.9), (0, -12, 15)),
     ]
+    swarm_spread = 1.5  # room for the 4 m tentacles
     for i, (loc, rot) in enumerate(swarm_layout):
-        add_instance(c_hero, loc, rot, c_swarm, f"PV_Swarm_{i}")
+        add_instance(c_hero, tuple(v * swarm_spread for v in loc), rot, c_swarm, f"PV_Swarm_{i}")
 
     # Lights + camera live in their own collection so every shot can reuse them.
     c_rig = C.ensure_collection("PV_Rig", c_shots)
@@ -224,10 +227,12 @@ def main():
         shots = {
             # name: (visible collections, camera location, camera target, lens, light target)
             "head_threequarter": ({c_head.name}, (2.7, -2.9, 1.25), (0.05, 0.0, -0.05), 50.0, (0, 0, 0)),
-            "tentacle": ({c_tentacle.name}, (1.35, -2.35, 0.75), (1.05, 0.0, 0.0), 40.0, (1.0, 0, 0)),
-            "far_lod": ({c_far.name}, (2.2, -5.6, 1.9), (-1.0, 0.0, -0.45), 40.0, (-0.8, 0, 0)),
-            "hero": ({c_hero_shot.name}, (2.4, -5.8, 1.7), (-1.0, 0.0, -0.45), 40.0, (-0.8, 0, 0)),
-            "swarm": ({c_swarm.name}, (5.5, -9.5, 2.6), (-7.0, 7.5, -0.2), 30.0, (-6.0, 7.0, 0.0)),
+            "head_front": ({c_head.name}, (4.3, -1.75, 0.75), (0.45, 0.0, -0.05), 50.0, (0.6, 0, 0)),
+            "head_back": ({c_head.name}, (-2.6, 2.4, 1.3), (-0.2, 0.0, -0.05), 50.0, (0, 0, 0)),
+            "tentacle": ({c_tentacle.name}, (3.7, -3.3, 1.2), (2.05, 0.0, 0.0), 30.0, (2.0, 0, 0)),
+            "far_lod": ({c_far.name}, (1.4, -6.4, 1.9), (-1.75, 0.0, -0.75), 32.0, (-1.6, 0, 0)),
+            "hero": ({c_hero_shot.name}, (1.4, -6.4, 1.9), (-1.75, 0.0, -0.75), 32.0, (-1.6, 0, 0)),
+            "swarm": ({c_swarm.name}, (5.0, -9.5, 2.9), (-9.5, 10.0, -0.4), 30.0, (-9.0, 10.5, 0.0)),
         }
         only = {s.strip() for s in args.only.split(",") if s.strip()}
         tip.hide_render = True  # the tentacle shot shows the claw on the tentacle itself
@@ -239,14 +244,21 @@ def main():
             cam.data.lens = lens
             C._look_at(cam, Vector(cam_target))
             lt = Vector(light_target)
-            key.location = lt + Vector((0.6, -0.4, 16.0 if name == "swarm" else 7.0))
+            # (key height, key cone, key energy, rim energy, rim size): the long shots need a wider pool of light
+            height, cone, key_energy, rim_energy, rim_size = {
+                "swarm": (22.0, 80.0, 110000.0, 2500.0, 10.0),
+                "hero": (9.0, 64.0, 16000.0, 600.0, 5.0),
+                "far_lod": (9.0, 64.0, 16000.0, 600.0, 5.0),
+                "tentacle": (8.0, 56.0, 12000.0, 450.0, 4.0),
+            }.get(name, (7.0, 38.0, 9000.0, 350.0, 3.0))
+            key.location = lt + Vector((0.6, -0.4, height))
             C._look_at(key, lt)
             rim.location = lt + Vector((-4.0, 3.0, 1.5))
             C._look_at(rim, lt)
-            key.data.spot_size = math.radians(75.0 if name == "swarm" else 38.0)
-            key.data.energy = 60000.0 if name == "swarm" else 9000.0
-            rim.data.energy = 1500.0 if name == "swarm" else 350.0
-            rim.data.size = 8.0 if name == "swarm" else 3.0
+            key.data.spot_size = math.radians(cone)
+            key.data.energy = key_energy
+            rim.data.energy = rim_energy
+            rim.data.size = rim_size
             t = time.time()
             C.render_to(scene, os.path.join(preview_dir, f"{name}.png"))
             print("rendered %-20s %.1fs" % (name, time.time() - t))
