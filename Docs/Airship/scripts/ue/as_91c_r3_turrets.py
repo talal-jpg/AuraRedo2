@@ -86,7 +86,7 @@ def as91c_run():
         return
     # review fix: point each Interchange-imported turret at the r3 FBX before as_53's re-import (it uses the stored source)
     for name, path in R3_TURRET.items():
-        want = os.path.join(R3_SRC, name + '.fbx')
+        want = os.path.join(R3_TURRET_SRC, name + '.fbx')     # round 3's files in both export sets (as_9x_r3lib)
         sm = eal.load_asset(path) if eal.does_asset_exist(path) else None
         ad = sm.get_editor_property('asset_import_data') if sm is not None else None
         kind = type(ad).__name__ if ad is not None else None
@@ -132,7 +132,7 @@ def as91c_run():
             srcf = sm.get_editor_property('asset_import_data').get_first_filename()
         except Exception:  # noqa: BLE001
             pass
-        from_r3 = os.path.abspath(srcf or '') == os.path.abspath(os.path.join(R3_SRC, name + '.fbx'))
+        from_r3 = os.path.abspath(srcf or '') == os.path.abspath(os.path.join(R3_TURRET_SRC, name + '.fbx'))
         ok = full and nuv == 2 and mats == [mat] and d <= 0.5 and from_r3
         _o('PASS' if ok else 'FAIL', '%s: full-precision UVs %s, UV channels %d (want 2), slots %s, bounds vs the export %.2f cm, '
            'render vertices %d, source file %s (r3: %s)' % (name, full, nuv, mats, d, sms.get_number_verts(sm, 0), srcf, from_r3))

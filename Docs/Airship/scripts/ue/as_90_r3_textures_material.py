@@ -43,8 +43,9 @@
 #               M_AirshipR3's defaults and MI_AirshipR3_Look, recorded in the report (data.palette_overrides), and as_93
 #               reads it from there (the colours tuned in StartupMap against the approved renders, AS90_PALETTE_TUNED);
 #        in place  when M_AirshipR3 already has this version, the parameter DEFAULTS (palette, scalars) are set in place and
-#               the material recompiles (no expression is deleted); the textures are re-imported only when missing or
-#               AS90_REIMPORT_TEXTURES is True (each re-save adds a 21 MB LFS object).
+#               the material recompiles (no expression is deleted); the textures are re-imported only when missing,
+#               imported from another export set's folder (iteration 2: textures/r3 <-> textures/i2, as_9x_r3lib R3_SET)
+#               or AS90_REIMPORT_TEXTURES is True (each re-save adds a 21 MB LFS object).
 #      A comment box carries the version (AS90_VERSION). If M_AirshipR3 exists with this version it is not rebuilt (v3: its
 #      parameter defaults are set in place); with
 #      another version or edits the script stops (FAIL) and says how to rebuild it (move the .uasset aside with the editor
@@ -180,8 +181,12 @@ def as90_textures(eal, inp):
             if src and os.path.basename(src) != fn:
                 _o90('FAIL', '%s was imported from %s, not %s: not ours, not touched' % (path, src, fn))
                 return None
-            # v3: the PNGs are md5-checked against the staged inputs; an existing texture from that file is kept
-            reimport = AS90_REIMPORT_TEXTURES or not src
+            # v3: the PNGs are md5-checked against the staged inputs; an existing texture from that file is kept.
+            # Iteration 2: one imported from the other export set's folder (textures/r3 vs textures/i2) is re-imported
+            other_set = bool(src) and r3_same_file(src, png) is False
+            if other_set:
+                _o90('INFO', '%s was imported from %s: re-imported from the %s set (%s)' % (path.rsplit('/', 1)[1], src, R3_SET, png))
+            reimport = AS90_REIMPORT_TEXTURES or not src or other_set
         if reimport:
             t = unreal.AssetImportTask()
             for k, v in (('filename', png), ('destination_path', R3_TEXD), ('destination_name', path.rsplit('/', 1)[1]),
