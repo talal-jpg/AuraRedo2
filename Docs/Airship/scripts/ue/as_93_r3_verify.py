@@ -100,7 +100,8 @@ def as93_textures(eal, inp):
         filt_ok = k == 'comic' or 'TRILINEAR' in flt.upper() or ('DEFAULT' in flt.upper() and 'WORLD' not in grp.upper())
         ok = not r3_getp(t, 'srgb') and size == [AS93_TEX_WANT[k]] * 2 and \
             ('MASKS' in comp.upper() if k == 'comic' else ('BC7' in comp.upper() or 'DISPLACEMENT' in comp.upper())) and \
-            'CLAMP' in str(r3_getp(t, 'address_x')).upper() and os.path.basename(src or '') == p.rsplit('/', 1)[1] + '.png' and filt_ok
+            'CLAMP' in str(r3_getp(t, 'address_x')).upper() and os.path.basename(src or '') == p.rsplit('/', 1)[1] + '.png' and filt_ok and \
+            r3_same_file(src or '', os.path.join(R3_TEXSRC, p.rsplit('/', 1)[1] + '.png')) is not False   # iteration 2: this set's folder
         _o('PASS' if ok else 'FAIL', '%s %s sRGB %s %s address %s filter %s group %s from %s' % (
             p.rsplit('/', 1)[1], size, r3_getp(t, 'srgb'), comp, r3_getp(t, 'address_x'), flt, grp, src))
 
@@ -332,7 +333,7 @@ def as93_turrets(eal, inp):
             srcf = sm.get_editor_property('asset_import_data').get_first_filename()
         except Exception:  # noqa: BLE001
             pass
-        from_r3 = os.path.abspath(srcf or '') == os.path.abspath(os.path.join(R3_SRC, name + '.fbx'))
+        from_r3 = os.path.abspath(srcf or '') == os.path.abspath(os.path.join(R3_TURRET_SRC, name + '.fbx'))
         ok = mats == [AS93_PROPS_MAT if keep else R3_MI['props']] and sms.get_num_uv_channels(sm, 0) == 2 and full and not nan and from_r3
         _o('PASS' if ok else 'FAIL', '%s: slots %s%s, UV channels %d, full-precision UVs %s, Nanite %s, source %s (r3 %s)' % (
             name, mats, ' (AS91C_KEEP_PROPS_MATERIAL)' if keep else '', sms.get_num_uv_channels(sm, 0), full, nan, srcf, from_r3))

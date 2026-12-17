@@ -1,0 +1,7 @@
+# The cloud session that made these files cannot reach the Git LFS server, so the exports, textures and previews
+# here are stored as plain git blobs (about 28 MB in total), like SourceArt/Burrower and SourceArt/MechSentinel.
+# Remove these lines to go back to the repo-wide LFS rules.
+*.png -filter -diff -merge binary
+*.jpg -filter -diff -merge binary
+*.fbx -filter -diff -merge binary
+*.blend binary

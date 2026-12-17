@@ -4,7 +4,13 @@
 # Everything here has the R3 / _r3 prefix (the inbox namespace is shared between scripts).
 #   r3_report(name)          a PASS / FAIL / WARN / INFO line collector; r3_finish() writes Saved/Airship/<name>.json and
 #                            prints the RESULT line
-#   r3_inputs()              SourceArt/Airship/r3/r3_unreal_inputs.json, every staged file's md5 checked
+#   r3_inputs()              the export set's inputs json (R3_SET below), every staged file's md5 checked
+#   R3_SET                   which export the scripts read (iteration 2, 2026-12-17, SourceArt/Airship/i2/README.md):
+#                            'i2' = the detail-kit pass (SourceArt/Airship/i2 + textures/i2, i2_unreal_inputs.json),
+#                            'r3' = round 3 (SourceArt/Airship/r3 + textures/r3, r3_unreal_inputs.json). Default: 'i2'
+#                            when its inputs file is in the project. AIRSHIP_SET = 'r3' in the inbox namespace before
+#                            the exec brings round 3 back (not popped: every script of the session reads the same set).
+#                            The two turrets are round 3's files in both sets (R3_TURRET_SRC).
 #   r3_backup(pkgs, tag)     copies the .uasset (+ .uexp / .ubulk) of each existing package to
 #                            Saved/Airship/backup_r3/<stamp>_<tag>/Content/..., with sha256 in backup.json; refuses (returns
 #                            None) when one of them has unsaved changes (the file would not match what the editor holds).
@@ -16,9 +22,16 @@ import hashlib, json, math, os, shutil, time, traceback  # unreal = inbox namesp
 
 R3_W = os.path.abspath(unreal.Paths.project_dir())
 R3_SAVED = os.path.join(os.path.abspath(unreal.Paths.project_saved_dir()), 'Airship')
-R3_SRC = os.path.join(R3_W, 'SourceArt/Airship/r3')
-R3_TEXSRC = os.path.join(R3_W, 'SourceArt/Airship/textures/r3')
-R3_INPUTS = os.path.join(R3_SRC, 'r3_unreal_inputs.json')
+R3_SETS = {'r3': ('r3_unreal_inputs.json', 'SourceArt/Airship/scripts/r3_unreal_inputs.py'),
+           'i2': ('i2_unreal_inputs.json', 'SourceArt/Airship/i2/scripts/i2_stage.py')}
+R3_SET = globals().get('AIRSHIP_SET') or (
+    'i2' if os.path.exists(os.path.join(R3_W, 'SourceArt/Airship/i2', R3_SETS['i2'][0])) else 'r3')
+if R3_SET not in R3_SETS:
+    raise RuntimeError('AIRSHIP_SET %r: want one of %s' % (R3_SET, sorted(R3_SETS)))
+R3_SRC = os.path.join(R3_W, 'SourceArt/Airship', R3_SET)
+R3_TEXSRC = os.path.join(R3_W, 'SourceArt/Airship/textures', R3_SET)
+R3_INPUTS = os.path.join(R3_SRC, R3_SETS[R3_SET][0])
+R3_TURRET_SRC = os.path.join(R3_W, 'SourceArt/Airship/r3')      # the turrets: round 3's files in both sets
 R3_STAIRS = os.path.join(R3_W, 'Docs/Airship/round3/stairs_collision.json')
 R3_D = '/Game/Assets/MyShip/Drivable'
 R3_MATD = R3_D + '/Materials'
@@ -81,6 +94,22 @@ def r3_md5(p):
     return h.hexdigest()
 
 
+def r3_same_file(a, b):
+    """iteration 2: True when the two paths name the same file (an asset's stored source vs a staged file), False when
+    they do not, None when a is empty"""
+    if not a:
+        return None
+    try:
+        if os.path.exists(a) and os.path.exists(b):
+            return os.path.samefile(a, b)
+    except OSError:
+        pass
+
+    def _n(p):
+        return os.path.normcase(os.path.realpath(os.path.abspath(p)))
+    return _n(a) == _n(b)
+
+
 def r3_pkg_file(pkg):
     return os.path.join(R3_W, 'Content', pkg[len('/Game/'):] + '.uasset')
 
@@ -135,18 +164,20 @@ def r3_enum(enum_cls, key):
 
 def r3_inputs(R):
     """the staged inputs; None (with FAIL lines) when a file is missing or not the one r3_unreal_inputs.py staged"""
+    R['data']['export_set'] = R3_SET
     if not os.path.exists(R3_INPUTS):
-        r3_o(R, 'FAIL', '%s missing: run SourceArt/Airship/scripts/r3_unreal_inputs.py (export step) first' % R3_INPUTS)
+        r3_o(R, 'FAIL', '%s missing: run %s (export step) first' % (R3_INPUTS, R3_SETS[R3_SET][1]))
         return None
     with open(R3_INPUTS) as f:
         inp = json.load(f)
+    r3_o(R, 'INFO', 'export set %s (AIRSHIP_SET; i2 = iteration 2, r3 = round 3): %s' % (R3_SET, R3_INPUTS))
     bad = []
     for rel, d in inp['files'].items():
         p = os.path.join(R3_W, 'SourceArt/Airship', rel)
         if not os.path.exists(p) or r3_md5(p) != d['md5']:
             bad.append(rel)
-    r3_o(R, 'PASS' if not bad else 'FAIL', 'staged inputs (%d files) = r3_unreal_inputs.json%s' % (
-        len(inp['files']), '' if not bad else ': missing or changed %s' % bad))
+    r3_o(R, 'PASS' if not bad else 'FAIL', 'staged inputs (%d files) = %s%s' % (
+        len(inp['files']), os.path.basename(R3_INPUTS), '' if not bad else ': missing or changed %s' % bad))
     return None if bad else inp
 
 

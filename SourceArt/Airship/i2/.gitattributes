@@ -1,0 +1,7 @@
+# The cloud session that made iteration 2 cannot reach the Git LFS server, so its exports, source blend, previews and
+# textures are stored as plain git blobs (about 95 MB in total), like SourceArt/MechJetpack, Burrower and MechSentinel.
+# Remove these lines to go back to the repo-wide LFS rules.
+*.png -filter -diff -merge binary
+*.jpg -filter -diff -merge binary
+*.fbx -filter -diff -merge binary
+*.blend -filter -diff -merge binary
