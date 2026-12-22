@@ -59,7 +59,8 @@ def parameter_name(zone, tone):
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Settings: name, default (sentinel head), Burrower value or None for the same, group, what it does. Lengths in cm.
+# Settings: name, default (sentinel head), Burrower value or None for the same, group, what it does. Lengths in cm. Line widths
+# (...Px) count in pixels of a picture 1080 pixels high: a line takes the same share of the screen at every resolution.
 SCALARS = (
     ("LightWrap", 0.40, None, "Light", "how far the light reaches around to the side away from the moon"),
     ("SkyFill", 0.34, None, "Light", "light from the sky: lifts what faces up out of the shadow, whatever the moon does"),
@@ -82,14 +83,14 @@ SCALARS = (
     ("SnowLine", 1.04, 0.80, "Snow", "lower = more snow on top"),
     ("InkDistMax", 1.19, 4.2, "Ink", "cm from a line at which the Ink texture is white: set by the bake, don't tune"),
     ("InkDistNeg", 0.255, 0.9, "Ink", "cm behind a line at which it is black: set by the bake, don't tune"),
-    ("InkPxNear", 4.0, 5.0, "Ink", "width of the drawn lines in pixels, close by"),
-    ("InkPxFar", 1.0, 1.2, "Ink", "and far away"),
+    ("InkPxNear", 4.8, 6.0, "Ink", "width of the drawn lines close by, in pixels at 1080p"),
+    ("InkPxFar", 1.2, 1.45, "Ink", "and far away"),
     ("InkFarStart", 1000.0, 3000.0, "Ink", "distance where the lines start to thin"),
     ("InkFarEnd", 4000.0, 12000.0, "Ink", "and where they are thinnest"),
     ("InkMinHalfWidth", 0.20, 0.95, "Ink", "thinnest half line on the surface: thinner than a texel of the Ink texture it breaks up into dashes"),
     ("InkMaxHalfWidth", 0.42, 1.4, "Ink", "thickest half line on the surface: keeps a far creature from turning black"),
     ("InkOpacity", 1.0, None, "Ink", ""),
-    ("SilWidthPx", 1.3, 1.6, "Ink", "outline of hoses and muscles in pixels"),
+    ("SilWidthPx", 1.6, 1.9, "Ink", "outline of hoses and muscles, in pixels at 1080p"),
     ("SilFadeStart", 1500.0, 6000.0, "Ink", "distance where that outline starts to fade"),
     ("SilFadeEnd", 4000.0, 12000.0, "Ink", "and where it is gone"),
     ("LitMix", 0.35, None, "Look", "share of the level's own light (shadows, muzzle flashes, lanterns)"),
@@ -102,7 +103,7 @@ SCALARS = (
 
 # The outline shell's own material: a slightly larger, inside-out copy of the body, drawn in flat ink.
 SHELL_SCALARS = (
-    ("ShellPx", 4.0, 4.5, "Outline", "width of the outer line in pixels"),
+    ("ShellPx", 4.8, 5.4, "Outline", "width of the outer line, in pixels at 1080p"),
     ("ShellBuilt", 0.45, 1.6, "Outline", "cm the shell was modelled outside the body: set by the build, don't tune"),
     ("ShellMax", 2.2, 9.0, "Outline", "never wider than this (cm)"),
     ("ShellFadeStart", 2500.0, 9000.0, "Outline", "distance where the line starts to thin"),
@@ -114,7 +115,7 @@ TENTACLE_SCALARS = (
     ("Sleeves", 22.0, "Tentacle", "armoured sleeves along the ribbon: one per chain segment"),
     ("SleeveLength", 18.0, "Tentacle", "cm from one sleeve to the next"),
     ("BrushSleeves", 3.0, "Tentacle", "sleeves one repeat of the brush texture covers"),
-    ("TentacleSilPx", 2.8, "Tentacle", "outline in pixels"),
+    ("TentacleSilPx", 4.8, "Tentacle", "width of the outline, in pixels at 1080p"),
     ("TentacleSilFadeStart", 4000.0, "Tentacle", "distance where the outline starts to fade"),
     ("TentacleSilFadeEnd", 9000.0, "Tentacle", "and where it is gone"),
 )
@@ -226,26 +227,30 @@ float snow = smoothstep(SnowLine, SnowLine + 0.03, Paint.a * 2.5 - 1.0) * step(0
 snow = (z == 8.0 || z == 10.0) ? 0.0 : snow;
 c = lerp(c, lerp(SnowShadeColor, SnowLitColor, lit1), snow);
 
-// ink lines: a fixed width in pixels, never wider on the surface than InkMaxHalfWidth, so far away they fade instead of clogging
+// ink lines: a fixed share of the screen, never wider on the surface than InkMaxHalfWidth, so far away they fade instead of
+// clogging. px is what a pixel covers on the surface (cm), unit what it would cover at 1080p
 float px = PixelDepth * 2.0 * TanHalfFov.x / max(ViewSize.x, 1.0);
+float unit = px * ViewSize.y / 1080.0;
 float far = saturate((PixelDepth - InkFarStart) / max(InkFarEnd - InkFarStart, 1.0));
-float w = clamp(0.5 * lerp(InkPxNear, InkPxFar, far) * px, InkMinHalfWidth, InkMaxHalfWidth) * (1.12 - 0.27 * lit2) * (0.80 + 0.40 * strk);
+float w = clamp(0.5 * lerp(InkPxNear, InkPxFar, far) * unit, InkMinHalfWidth, InkMaxHalfWidth) * (1.12 - 0.27 * lit2) * (0.80 + 0.40 * strk);
 float d = Ink.r * (InkDistMax + InkDistNeg) - InkDistNeg;
 float ln = saturate((w - d) / px + 0.5) - saturate((-w - d) / px + 0.5);
 ln = ln * step(Ink.r, 0.985) * (1.0 - 0.85 * core);
 return lerp(c, InkColor, saturate(ln * InkOpacity));"""),
 
     # outline of round, soft parts (hoses, muscles), where the surface turns away from the camera; from M_AirshipR3
-    "InkSilhouette": (F1, [("Zone", F1), ("N", F3), ("V", F3), ("PixelDepth", F1), ("SilWidthPx", F1), ("SilFadeStart", F1), ("SilFadeEnd", F1)], """
+    "InkSilhouette": (F1, [("Zone", F1), ("N", F3), ("V", F3), ("PixelDepth", F1), ("ViewSize", F2), ("SilWidthPx", F1), ("SilFadeStart", F1),
+                           ("SilFadeEnd", F1)], """
 float z = round(Zone);
 float ndv = abs(dot(normalize(N), normalize(V)));
 float q = ndv * ndv;
 float pxd = q / max(fwidth(q), 0.000001);
-float dn = fwidth(ndv);
-float curved = smoothstep(0.01, 0.02, dn) * (1.0 - smoothstep(0.35, 0.60, dn));
+float size = ViewSize.y / 1080.0;
+float dn = fwidth(ndv) * size;
+float curved = smoothstep(0.017, 0.033, dn) * (1.0 - smoothstep(0.60, 1.0, dn));
 float f = 1.0 - smoothstep(SilFadeStart, max(SilFadeEnd, SilFadeStart + 1.0), PixelDepth);
 float round_part = (z == 3.0 || z == 5.0 || z == 9.0) ? 1.0 : 0.0;
-return saturate(SilWidthPx * f + 0.5 - pxd) * curved * round_part * step(0.001, f);"""),
+return saturate(SilWidthPx * size * f + 0.5 - pxd) * curved * round_part * step(0.001, f);"""),
 
     # sentinel swarm: health, hit flash and self-buffs. Returns the painted colour; the glow is a second node
     "InkDamage": (F3, [("Color", F3), ("Health", F1), ("Dark", F1)], "\nreturn Color * lerp(Dark, 1.0, saturate(Health));"),
@@ -331,23 +336,25 @@ c = lerp(c, lerp(SkyRimColor, lite, 0.55), 0.55 * cold * (1.0 - lit2) * SkyRimAm
 float rim = smoothstep(0.76, 0.79, t) * (1.0 - smoothstep(0.88, 0.91, t)) * smoothstep(0.38, 0.44, strk) * (1.0 - claw);
 c = lerp(c, lerp(lite, high, 0.6 * lit1), 0.75 * rim * (0.20 + 0.80 * lit1));
 c = lerp(c, shadow, 0.55 * (1.0 - smoothstep(0.05, 0.12, t)) * (1.0 - claw));
-// ink in the groove between two sleeves, at least about a pixel wide until it is too far away
+// ink in the groove between two sleeves
 float px = PixelDepth * 2.0 * TanHalfFov.x / max(ViewSize.x, 1.0);
+float unit = px * ViewSize.y / 1080.0;
 float d = min(t, 1.0 - t) * SleeveLength;
-float w = clamp(1.1 * px, 0.45, 1.3);
+float w = clamp(1.3 * unit, 0.45, 1.3);
 float ln = (saturate((w - d) / px + 0.5) - saturate((-w - d) / px + 0.5)) * (1.0 - claw);
-// ink outline where the tube turns away
+// ink outline where the tube turns away. It leaves the middle of the tube free, however thin that is on screen
 float ndv = abs(dot(n, v));
 float q = ndv * ndv;
 float fade = 1.0 - smoothstep(SilFadeStart, SilFadeEnd, PixelDepth);
-float sil = saturate(SilWidthPx * fade + 0.5 - q / max(fwidth(q), 0.000001)) * step(0.001, fade);
+float sil = saturate(SilWidthPx * ViewSize.y / 1080.0 * fade + 0.5 - q / max(fwidth(q), 0.000001)) * step(0.001, fade);
+sil = sil * (1.0 - smoothstep(0.42, 0.58, q));
 return lerp(c, InkColor, saturate(max(ln, sil)));"""),
 
     # outline shell: how far to push it out (cm) on top of the ShellBuilt cm it was modelled with
     "InkShellPush": (F1, [("PixelDepth", F1), ("TanHalfFov", F2), ("ViewSize", F2), ("ShellPx", F1), ("ShellBuilt", F1), ("ShellMax", F1),
                           ("ShellFadeStart", F1), ("ShellFadeEnd", F1)], """
-float px = PixelDepth * 2.0 * TanHalfFov.x / max(ViewSize.x, 1.0);
-float want = clamp(ShellPx * px, ShellBuilt, ShellMax);
+float unit = PixelDepth * 2.0 * TanHalfFov.x / max(ViewSize.x, 1.0) * ViewSize.y / 1080.0;
+float want = clamp(ShellPx * unit, ShellBuilt, ShellMax);
 float fade = 1.0 - saturate((PixelDepth - ShellFadeStart) / max(ShellFadeEnd - ShellFadeStart, 1.0));
 return (want - ShellBuilt) * fade;"""),
 }

@@ -268,7 +268,7 @@ void main() {
        ", ".join("vec3(%f, %f, %f)" % c for _, c in K.EYE_BUFF_COLORS), _STATE["EyeBuffTint"], _STATE["EyeBrightness"],
        call("InkSurface", Zone="zone", Ink="ink", Paint="paint", N="N", V="V", L="L", Shadow="Pal[z * 4]", Mid="Pal[z * 4 + 1]", Light="Pal[z * 4 + 2]",
             High="Pal[z * 4 + 3]", PixelDepth="depth", TanHalfFov="tan2", ViewSize="View"),
-       call("InkSilhouette", Zone="zone", N="vn", V="V", PixelDepth="depth"),
+       call("InkSilhouette", Zone="zone", N="vn", V="V", PixelDepth="depth", ViewSize="View"),
        _STATE["DamagedDarkness"], ", ".join("vec3(%f, %f, %f)" % c for _, c in K.BUFF_RIM_COLORS), _STATE["BuffRim"], _STATE["HitFlash"],
        "S[%d]" % SCALAR_INDEX["LitMix"], call("InkLift", C="c"))
 
@@ -409,7 +409,7 @@ class Renderer:
         self.ms.clear(0, 0, 0, 0, depth=1.0)
         for mesh in self.meshes:
             self.prog = mesh["prog"]
-            self._set("View", self.size_px())
+            self._set("View", (float(w), float(h)))
             self._set("Tan", tan)
             self._set("Time", time)
             self._set("Pal", [tuple(c) for zone in K.ZONES for c in K.ZONE_COLORS[zone]])
@@ -443,9 +443,6 @@ class Renderer:
         cover = np.clip(lift[..., 3:], 0.0, 1.0)
         scene = lit[..., :3] * LEVEL_LIGHT.astype(np.float32) + lift[..., :3] * (LIFT_ON_SCREEN / 0.95)
         return scene, cover
-
-    def size_px(self):
-        return (float(self.size[0]), float(self.size[1]))
 
     def picture(self, scene, cover, background):
         """Anti-aliased screen picture over a background given as screen sRGB (colour or image)."""

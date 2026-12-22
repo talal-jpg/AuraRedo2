@@ -34,7 +34,7 @@ BURROWER = BURROWER_DIR + "/SK_Burrower"
 
 # Written into every material as a comment. Raise it when the wiring below changes: code and default values alone are
 # updated in place, but a graph with another wiring has to be built from scratch.
-VERSION = "EnemyInk v1"
+VERSION = "EnemyInk v2"
 # Values that belong to the textures and meshes: always set on the instances, unlike the ones meant for tuning.
 BUILT_VALUES = ("InkDistMax", "InkDistNeg", "ShellBuilt")
 
@@ -372,7 +372,7 @@ def build_outline(g, textures):
     push = g.custom("InkShellPush", PixelDepth=g.math(unreal.MaterialExpressionDotProduct, here, ahead, 4))
     push = g.math(unreal.MaterialExpressionMultiply, g.node(unreal.MaterialExpressionVertexNormalWS, 5), push)
     still = g.node(unreal.MaterialExpressionConstant3Vector, 3, constant=unreal.LinearColor(0.0, 0.0, 0.0, 1.0))
-    g.output(g.switch("SteadyWidth", push, still, "keeps the outline the same width in pixels at any distance. Off is a little faster"), "MP_WORLD_POSITION_OFFSET")
+    g.output(g.switch("SteadyWidth", push, still, "keeps the outline equally thick on screen at any distance. Off is a little faster"), "MP_WORLD_POSITION_OFFSET")
 
 
 def build_tentacle(g, textures):

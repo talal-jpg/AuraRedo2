@@ -21,7 +21,7 @@ The recipe is the mech's, done by script:
    brush strokes, a hard highlight, cold sky light on the side away from the moon.
 4. The bake draws the rest into two textures (`enemy_ink_bake.py`). `*_Ink`: distance to the nearest ink line, worn
    edges, depth of gaps, sky seen from above. `*_Paint`: brush strokes, tone per part, chips or cracks, snow. The lines
-   are stored as distances, so the shader can keep them the same width in pixels at any distance.
+   are stored as distances, so the shader can draw them equally thick at any distance and any screen resolution.
 5. The outer line is a slightly larger copy of the body turned inside out, on its own material slot.
 
 The colour of a part is not in the textures: every triangle carries the number of its colour zone in the second UV set, and
@@ -40,7 +40,7 @@ saves a creature when all of its steps worked. Running it again is safe and keep
 | Assets | What |
 |---|---|
 | `/Game/Assets/Enemies/EnemyInk/M_EnemyInk` | painted surfaces: switches `HasTextures` (off for the far sentinel and the claws) and `SwarmState` (health, hit flash and buffs from the swarm's custom data) |
-| `.../M_EnemyInkEyes`, `.../M_EnemyInkOutline` | lenses; outer line (`SteadyWidth` keeps it the same width in pixels at any distance, off is a little faster) |
+| `.../M_EnemyInkEyes`, `.../M_EnemyInkOutline` | lenses; outer line (`SteadyWidth` keeps it equally thick on screen at any distance, off is a little faster) |
 | `/Game/MechSentinel/Materials/MI_MechSentinel_{Head,Far,Claw,Eyes,Outline}` | the sentinels' instances. `M_MechSentinelTentacle` gets the new graph in place, so `NS_MechSentinelTentacles` needs no change |
 | `/Game/Assets/Enemies/Burrower/MI_Burrower_{Body,Outline}` | the Burrower's. `SK_Burrower` keeps its skeleton, physics asset and settings; its 45 slots become 2 |
 
@@ -57,7 +57,7 @@ The ones to try first:
 |---|---|
 | `BandShadow`, `BandLight` | where shadow, middle and light tone meet |
 | `ShadeLift` | brightness in the dark; `LitMix` is the share that takes the level's own light |
-| `InkPxNear`, `InkPxFar`, `ShellPx` | width in pixels of the drawn lines and of the outer line |
+| `InkPxNear`, `InkPxFar`, `ShellPx` | width of the drawn lines and of the outer line, in pixels at 1080p. They grow with the resolution |
 | `EdgeAmount`, `StrokeAmount`, `ChipAmount`, `SnowAmount` | worn edges, dry strokes, chips, snow |
 | `CrackGlow`, `HeatAmount`, `EyeBrightness` | glowing cracks, red heat in the gaps, lenses |
 | `<Zone>_{Shadow,Mid,Light,High}` | the four tones of a colour zone |
