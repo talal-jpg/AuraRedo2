@@ -55,6 +55,9 @@ Read these first (all in `Docs/Burrower/`):
    The model has about 1.24 M triangles; if the editor or the game struggles, enable Nanite on the skeletal mesh
    (5.8 supports it) and say so in the report. Materials: a simple grey material on every slot is fine for now
    (or keep the generated ones).
+   *Later:* `SourceArt/EnemyInk/ue_enemy_ink.py` replaces the mesh with `SourceArt/Burrower/Burrower_Ink_UE.fbx`: the same
+   model, bones and weights with new UVs, normals and an outline, two slots (`MI_Burrower_Body`, `MI_Burrower_Outline`)
+   and its materials. Skeleton, physics asset, rig and Blueprint stay as they are. See `SourceArt/EnemyInk/README.md`.
 3. **Physics asset** `PA_Burrower`, simple shapes only: capsules along `J0_Head`..`J4_Tail` sized to the body
    (radius about 120-180 cm, see the recipe's Step 1.3), optionally one box on `Rotor`; no bodies on the pipe bones.
    Constraints between neighbours with limited swing/twist (about 20 deg). Set it as SK_Burrower's physics asset.

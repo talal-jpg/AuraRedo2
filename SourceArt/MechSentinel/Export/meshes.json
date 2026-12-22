@@ -1,0 +1,112 @@
+{
+ "SM_MechSentinel_Head": {
+  "min": [
+   -117.05,
+   -60.21,
+   -51.63
+  ],
+  "max": [
+   125.37,
+   60.21,
+   62.05
+  ],
+  "slots": [
+   "MI_MechSentinel_Body",
+   "MI_MechSentinel_Eyes",
+   "MI_MechSentinel_Outline"
+  ],
+  "sockets": {
+   "Tentacle_00": [
+    -100.0,
+    -28.64,
+    5.33
+   ],
+   "Tentacle_01": [
+    -100.0,
+    -11.86,
+    19.94
+   ],
+   "Tentacle_02": [
+    -100.0,
+    11.86,
+    19.94
+   ],
+   "Tentacle_03": [
+    -100.0,
+    28.64,
+    5.33
+   ],
+   "Tentacle_04": [
+    -100.0,
+    28.64,
+    -15.33
+   ],
+   "Tentacle_05": [
+    -100.0,
+    11.86,
+    -29.94
+   ],
+   "Tentacle_06": [
+    -100.0,
+    -11.86,
+    -29.94
+   ],
+   "Tentacle_07": [
+    -100.0,
+    -28.64,
+    -15.33
+   ]
+  }
+ },
+ "SM_MechSentinel_Far": {
+  "min": [
+   -453.16,
+   -112.93,
+   -211.52
+  ],
+  "max": [
+   123.5,
+   119.33,
+   57.02
+  ],
+  "slots": [
+   "MI_MechSentinel_Body",
+   "MI_MechSentinel_Eyes"
+  ],
+  "sockets": {}
+ },
+ "SM_MechSentinel_Tentacle": {
+  "min": [
+   0.0,
+   -8.87,
+   -8.87
+  ],
+  "max": [
+   409.0,
+   8.87,
+   8.87
+  ],
+  "slots": [
+   "MI_MechSentinel_Body",
+   "MI_MechSentinel_Eyes"
+  ],
+  "sockets": {}
+ },
+ "SM_MechSentinel_TentacleTip": {
+  "min": [
+   -0.23,
+   -3.4,
+   -2.57
+  ],
+  "max": [
+   13.21,
+   3.4,
+   3.92
+  ],
+  "slots": [
+   "MI_MechSentinel_Body",
+   "MI_MechSentinel_Outline"
+  ],
+  "sockets": {}
+ }
+}

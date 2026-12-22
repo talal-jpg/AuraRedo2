@@ -1,2 +1,5 @@
-# The Burrower FBX is a plain git blob: the cloud session that made it cannot reach the LFS server.
+# The cloud sessions that made the Burrower's files cannot reach the Git LFS server, so they are plain git blobs. Remove
+# these lines to go back to the repo-wide LFS rules.
 *.fbx -filter -diff -merge binary
+*.png -filter -diff -merge binary
+*.jpg -filter -diff -merge binary
