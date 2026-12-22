@@ -63,14 +63,15 @@ The `MassGameplay` plugin is enabled in `Aura.uproject`, and the Mass modules ar
    **Self Buffs** (`bEnableSelfBuffs`, `ArmorBuff` / `SpeedBuff` / `DamageBuff`, decision interval, chance,
    `MaxSelfBuffsPerFrame`) are on by default with the built-in effects, see
    [Self-buffs](#self-buffs-armor-speed-damage).
-3. **Mesh / material**: run `SourceArt/MechSentinel/ue_import_mech_sentinel.py` in the editor. It imports the low-poly
-   sentinel (`SM_MechSentinel_Head`, `SM_MechSentinel_Far` with baked tentacles, the tentacle and claw tip), creates the
-   tentacle ribbon material and the body / eye materials (they read `PerInstanceCustomData` 0..6, see
-   [section 12](#12-ism-representation-and-the-material)) and assigns them to the mesh slots. For the Niagara tentacles,
-   build `NS_MechSentinelTentacles` with the recipe in [section 15](#15-sentinel-model-and-niagara-ribbon-tentacles)
-   (already built and committed under `Content/MechSentinel/FX`). Materials made before the self-buffs: run
-   `ue_update_mech_sentinel_buff_visuals.py` once, after `git lfs pull` and with Play stopped. It rebuilds both graphs
-   in place with the import script's builders (importing that script as a module runs nothing; call its `main()`).
+3. **Mesh / material**: run `SourceArt/EnemyInk/ue_enemy_ink.py` in the editor, after `git lfs pull` and with Play
+   stopped. It imports the sentinel (`SM_MechSentinel_Head`, `SM_MechSentinel_Far` with baked tentacles, the tentacle and
+   claw tip) and its textures, builds the comic materials (they read `PerInstanceCustomData` 0..6, see
+   [section 12](#12-ism-representation-and-the-material)) and assigns them to the mesh slots. It does the same for the
+   Burrower, which shares the look; `SourceArt/MechSentinel/ue_import_mech_sentinel.py` does the sentinel alone. How the
+   look works and how to tune it: [`SourceArt/EnemyInk/README.md`](SourceArt/EnemyInk/README.md). For the Niagara
+   tentacles, build `NS_MechSentinelTentacles` with the recipe in
+   [section 15](#15-sentinel-model-and-niagara-ribbon-tentacles) (already built and committed under
+   `Content/MechSentinel/FX`).
 4. **Entity config**: create a `MassEntityConfigAsset` (for example `DA_SentinelConfig`) with these traits:
    | Trait | Settings |
    |---|---|
@@ -78,7 +79,7 @@ The `MassGameplay` plugin is enabled in `Aura.uproject`, and the Mass modules ar
    | **Movement (Copy)** | max speed / acceleration |
    | **Avoidance (Copy)** | separation distance / strength, prediction time; `Obstacles`: avoidance of platforms and boxes (cushion, look-ahead, exit speed; the defaults fit the hex platforms) |
    | **Smooth Orientation (Copy)** | turn speed, max pitch, banking |
-   | **Visualization ISM (Copy)** | Mesh `SM_MechSentinel_Head`, LowLODMesh `SM_MechSentinel_Far`, materials, `NumCustomDataFloats = 7`, LOD distances |
+   | **Visualization ISM (Copy)** | Mesh `SM_MechSentinel_Head`, LowLODMesh `SM_MechSentinel_Far`, no material overrides (they would hide the meshes' own materials), `NumCustomDataFloats = 7`, LOD distances |
    | **Mech Sentinel Tentacles (Niagara)** (optional) | Niagara System `NS_MechSentinelTentacles`, budget (`MaxRiggedSentinels`, `MaxDistance`), sway / stiffness |
    | **Replication** (engine trait) | **Bubble Info Class = `MechSentinelClientBubbleInfo`**, **Replicator Class = `MechSentinelReplicator`**. Suggested LOD distances 0 / 2500 / 7000 / 20000, max count per viewer 150 / 300 / 1000, update interval 0.1 / 0.2 / 0.4 / 0.5 |
    If the Replication trait points at other classes, the swarm subsystem logs an error and ignores the config (instead of the engine asserting).
@@ -323,14 +324,18 @@ Also touched:
     {Public,Private}/Actors/MyHexPathSpawner.h/.cpp, MyHexPathSegment.h/.cpp   segment bounds, OnSegmentSpawned (section 10)
     {Public,Private}/Actors/MyHexPlatform.h/.cpp  registers its tiles as an obstacle (section 14)
 
-SourceArt/MechSentinel/            low-poly model source (Blender 5.x, procedural, see section 15)
-    build_mech_sentinel.py         entry point: build, export FBX, verify, save .blend, render previews
-    mech_sentinel_{common,head,tentacle}.py
-    ue_import_mech_sentinel.py     editor script: import the FBX files, create the tentacle material
+SourceArt/MechSentinel/            model source (Blender 5.x, procedural, see section 15)
+    build_mech_sentinel.py         entry point: build, bake the textures, export FBX, verify, save .blend, render clay previews
+    mech_sentinel_{common,head,head_hp,kit,tentacle}.py
+    mech_sentinel_ink.py           gives the four meshes the comic look; render_mech_sentinel_ink.py draws the result
+    ue_import_mech_sentinel.py     editor script: import the sentinel's meshes and materials (calls EnemyInk/ue_enemy_ink.py)
     ue_setup_mech_sentinel_demo.py editor script: demo map, entity config, swarm rules, gameplay effects
     ue_setup_mech_sentinel_startup.py  editor script: StartupMap swarm (External waves on the path lane)
-    ue_update_mech_sentinel_buff_visuals.py  editor script: rebuild the existing body / eye materials in place (buff visuals)
-    Export/*.fbx, Previews/*.png, MechSentinel.blend
+    Export/*.fbx, Textures/*.png, Previews/*, MechSentinel.blend
+
+SourceArt/EnemyInk/                the comic look shared by the sentinels and the Burrower (README.md there)
+    ue_enemy_ink.py                editor script: meshes, textures and materials of both creatures
+    enemy_ink_look.py              colours, settings and shader code
 ```
 
 ---
@@ -916,11 +921,11 @@ Per-instance custom data written by `UMechSentinelVisualDataProcessor`:
 
 | Index | Value | Material idea |
 |---|---|---|
-| 0 | state: 0 Seeking, 1 Attacking, 2 Stunned, 3 Dead | eye colour (red when attacking, flicker when stunned, off when dead) |
-| 1 | health fraction 0..1 | damage tint / sparks |
+| 0 | state: 0 Seeking, 1 Attacking, 2 Stunned, 3 Dead | eyes: brighter when attacking, flicker when stunned, off when dead |
+| 1 | health fraction 0..1 | the whole body gets darker |
 | 2 | hit flash 1 -> 0 in ~0.25 s | white additive flash |
-| 3 | attack glow 1 -> 0 in ~0.4 s; while a self-buff is on, raised to a pulse floor (at most 0.3): damage steady, speed fast flicker, armor slow breathing | emissive pulse / beam |
-| 4 | armor self-buff 0..1 (fades in ~0.33 s toward BuffMask, 0 when dead) | steel blue Fresnel rim on the body, eyes tint blue |
+| 3 | attack glow 1 -> 0 in ~0.4 s; while a self-buff is on, raised to a pulse floor (at most 0.3): damage steady, speed fast flicker, armor slow breathing | eyes glow more |
+| 4 | armor self-buff 0..1 (fades in ~0.33 s toward BuffMask, 0 when dead) | hard-edged blue rim on the body, eyes tint blue |
 | 5 | speed self-buff 0..1 | cyan-white rim, eyes tint cyan-white |
 | 6 | damage self-buff 0..1 | orange rim, eyes tint orange |
 
@@ -928,9 +933,9 @@ Read them with `PerInstanceCustomData` (index 0..6) in the material and enable "
 With 4..6 at 0 (or an ISM with fewer floats: the node's default 0 is read) the materials look exactly as without buffs.
 The tentacles follow the same fades: damage glows, speed is stiffer with less sway, armor makes ribbons and claws 20%
 wider.
-For the reference image's mood: dark metal, emissive red eyes (material slot 1 of the head, `MI_MechSentinel_Eyes`),
-Niagara ribbon tentacles near the camera ([section 15](#15-sentinel-model-and-niagara-ribbon-tentacles)), plus a light
-cone in the level.
+The project's materials (`MI_MechSentinel_*`, made by `SourceArt/EnemyInk/ue_enemy_ink.py`) do all of this in the comic look
+of [`SourceArt/EnemyInk`](SourceArt/EnemyInk/README.md): painted plates with ink lines, glowing red lenses (slot 1 of the
+head), and Niagara ribbon tentacles near the camera ([section 15](#15-sentinel-model-and-niagara-ribbon-tentacles)).
 
 `FMassRepresentationLODFragment_Copy::bForceLowLODMesh` (a project addition) makes the ISM use the low mesh even at
 High / Medium LOD. The tentacle processor sets it on every sentinel that has no ribbons, so those are drawn with the
@@ -1059,11 +1064,12 @@ its place, to work around a UE 5.8.2 bug ([section 9](#9-replication-data-flow))
 
 ### The model (SourceArt/MechSentinel)
 
-![hero](SourceArt/MechSentinel/Previews/hero.png)
+![hero](SourceArt/MechSentinel/Previews/ink_hero.jpg)
 
 The sentinel is built procedurally in Blender (no hand edits, so it can be tweaked and rebuilt). The near head is
 high poly (`mech_sentinel_head_hp.py`) and drawn with Nanite; `mech_sentinel_head.py` is the old low-poly head, kept
-because the socket layout and the far LOD tentacle curves come from it:
+because the socket layout and the far LOD tentacle curves come from it. The picture is drawn from the exported files with
+the materials' shader code (`render_mech_sentinel_ink.py`), it is not a screenshot of the game:
 
 ```
 <python with bpy> SourceArt/MechSentinel/build_mech_sentinel.py --out SourceArt/MechSentinel [--no-render] [--quick]
@@ -1072,31 +1078,38 @@ blender -b -P SourceArt/MechSentinel/build_mech_sentinel.py -- --out SourceArt/M
 
 | Asset | Triangles | What it is |
 |---|---|---|
-| `SM_MechSentinel_Head` | ~520k (Nanite) | 2.42 m long egg-shaped head at the Burrower's level of detail. Armoured carapace over the top: 5 chevron plates with panel lines, raised tiles, bolts, louvred vents, a raked crest and two clamped conduits. Open flanks of synthetic muscle (fibre bundles, a crossing layer, bolted straps, two long pistons) behind an armoured flank plate with glowing gill vents. Mechanical face: sector-capped frame, heavy brow plate, chin plates, 13 ribbed lens barrels with iris rings (the 7 large ones hooded), sensor studs. A cheek casing with sensor eyes on each side, jaw muscles, jointed mandibles with chisel teeth and a piston, a belly keel with corrugated hoses, cables and a ventral sensor, a toothed collar with clamped tentacle ports and cables, and a glowing tail reactor (lenses, vents and reactor in slot 1). Sockets `Tentacle_00..07`, no tentacles. Fits the 70 / 140 cm hit capsule. |
+| `SM_MechSentinel_Head` | ~520k + 114k outline (Nanite) | 2.42 m long egg-shaped head at the Burrower's level of detail. Armoured carapace over the top: 5 chevron plates with panel lines, raised tiles, bolts, louvred vents, a raked crest and two clamped conduits. Open flanks of synthetic muscle (fibre bundles, a crossing layer, bolted straps, two long pistons) behind an armoured flank plate with glowing gill vents. Mechanical face: sector-capped frame, heavy brow plate, chin plates, 13 ribbed lens barrels with iris rings (the 7 large ones hooded), sensor studs. A cheek casing with sensor eyes on each side, jaw muscles, jointed mandibles with chisel teeth and a piston, a belly keel with corrugated hoses, cables and a ventral sensor, a toothed collar with clamped tentacle ports and cables, and a glowing tail reactor (lenses, vents and reactor in slot 1). Sockets `Tentacle_00..07`, no tentacles. Fits the 70 / 140 cm hit capsule. |
 | `SM_MechSentinel_Far` | 2042 | simplified head with 8 baked trailing tentacles (3.8 m): Low LOD and the "no ribbons" fallback |
 | `SM_MechSentinel_Tentacle` | 1182 | one straight tentacle: 22 armoured 18 cm sleeves (3.96 m) + 3-prong claw (look reference for the ribbon material) |
-| `SM_MechSentinel_TentacleTip` | 126 | the claw alone, base at the origin, pointing +X (optional mesh renderer at the ribbon tips) |
+| `SM_MechSentinel_TentacleTip` | 126 + 126 outline | the claw alone, base at the origin, pointing +X (optional mesh renderer at the ribbon tips) |
 
-Material slots: `[0] MI_MechSentinel_Body`, `[1] MI_MechSentinel_Eyes`. Units are meters in Blender and come in as cm;
+Material slots: `[0] MI_MechSentinel_Body`, `[1] MI_MechSentinel_Eyes`, `[2] MI_MechSentinel_Outline` (head; the claw has
+Body and Outline, the far version and the straight tentacle Body and Eyes). The slot names are fixed; the material on
+`Body` is `MI_MechSentinel_Head`, `_Far` or `_Claw`. The outline is a slightly larger copy of the body turned inside out,
+and casts no shadow. UV0 is the texture atlas (`Textures/T_MechSentinel_Head_*`), UV1 holds the colour zone (U) and a
+random value (V) of every part.
+
+Units are meters in Blender and come in as cm;
 the nose points +X and the origin is the head centre (the entity location). The build script re-imports every FBX
 and checks triangle counts, size, slots and sockets, and that the head has no part on one side only and no glowing part
-hidden inside the armour. Besides the colour previews it renders `clay_*` previews (one
-grey material) that show the modelled detail the dark metal hides. `mech_sentinel_kit.py` holds the detail pieces
-(fibre and ribbed tubes, lathes, louvre grilles, pistons, hex bolts, teeth, body-conforming shells).
+hidden inside the armour. It writes sizes, slots and sockets to `Export/meshes.json`, which the import script checks its
+result against. It also renders `clay_*` previews (one grey material) that show the modelled detail.
+`mech_sentinel_kit.py` holds the detail pieces (fibre and ribbed tubes, lathes, louvre grilles, pistons, hex bolts,
+teeth, body-conforming shells).
 
-The head is meant for Nanite: `ue_import_mech_sentinel.py` turns Nanite on for it (and flags the body and eye materials
-as used with Nanite). With Nanite a swarm of high-poly heads should cost close to what the low-poly ones did (not
-measured yet: compare `stat gpu` in a big swarm), and the far LOD, which draws most of a big swarm, is still a plain 2k
-triangle mesh. The heavier mesh changes nothing on the network:
-only the entity snapshot replicates. Without Nanite (a platform or a project setting without it) the engine draws
-the Nanite fallback mesh, which it reduces from the full mesh on import.
+The head is meant for Nanite: the import turns Nanite on for it (and flags its materials as used with Nanite). With
+Nanite a swarm of high-poly heads should cost close to what the low-poly ones did (not measured yet: compare `stat gpu`
+in a big swarm), and the far LOD, which draws most of a big swarm, is still a plain 2k triangle mesh. The heavier mesh
+changes nothing on the network: only the entity snapshot replicates. Without Nanite (a platform or a project setting
+without it) the engine draws the Nanite fallback mesh, which it reduces from the full mesh on import.
 
 **Upgrading a project that already has the low-poly sentinel and 2 m tentacles:**
 
-1. Run `ue_import_mech_sentinel.py` again: it re-imports the four meshes over the old ones (same names, slots and
-   sockets) and turns Nanite on for the head. Existing materials are kept.
-2. `M_MechSentinelTentacle`: set the Multiply right after the U mask from 11 to 22, so the ribbon keeps one sleeve band
-   per 18 cm segment (or delete the material and run the import script again, which builds it with 22).
+1. Run `SourceArt/EnemyInk/ue_enemy_ink.py`: it re-imports the four meshes over the old ones (same names and sockets, and
+   the same slots plus the outline), turns Nanite on for the head, puts the new materials on the slots and removes the old
+   material overrides from `DA_MechSentinelConfig`.
+2. `M_MechSentinelTentacle` keeps its name and its place in the Niagara system, only its graph is new (one sleeve per
+   18 cm segment: `Sleeves` 22, `SleeveLength` 18).
 3. The tentacle trait's `PointsPerTentacle` now defaults to 23 (22 x 18 cm = 3.96 m, twice the old length). An entity
    config that shows 12 there was saved with its own value: set it to 23. The Niagara user parameter is set from code,
    its default in `NS_MechSentinelTentacles` does not matter (23 keeps it in step).
@@ -1186,7 +1199,7 @@ soft as a spring rate. Configs that kept the default pick up 90; a config that s
 
 ### Building NS_MechSentinelTentacles (about 10 minutes in the editor)
 
-`SourceArt/MechSentinel/ue_import_mech_sentinel.py` (Tools > Execute Python Script) imports the four meshes into
+`SourceArt/EnemyInk/ue_enemy_ink.py` (Tools > Execute Python Script) imports the four meshes into
 `/Game/MechSentinel/Meshes` and creates `/Game/MechSentinel/Materials/M_MechSentinelTentacle` (Used with Niagara
 Ribbons and Niagara Mesh Particles). The system itself, `/Game/MechSentinel/FX/NS_MechSentinelTentacles`, was built like
 this (no Scratch Pad needed, only stock modules and dynamic inputs):
@@ -1236,7 +1249,8 @@ this (no Scratch Pad needed, only stock modules and dynamic inputs):
    `Particles.RibbonLinkOrder`, Ribbon Width = `Particles.RibbonWidth`; UV0 distribution *Scaled Uniformly* (U runs
    0 -> 1 from the root; if the sleeve bands taper the wrong way, add a OneMinus on U in the material).
 8. Optional claw tips: add a **Mesh Renderer** with `SM_MechSentinel_TentacleTip`, override material
-   `M_MechSentinelTentacle`, Facing Mode **Velocity**, Renderer Visibility tag 1 bound to `Particles.VisibilityTag`.
+   `M_MechSentinelTentacle` (first slot only: the second one is the claw's outline), Facing Mode **Velocity**, Renderer
+   Visibility tag 1 bound to `Particles.VisibilityTag`.
 9. System properties: no Effect Type (no distance culling: the component sits at the world origin). Save. It should
    compile with no errors, warnings or stack issues.
 10. On the entity config add the **Mech Sentinel Tentacles (Niagara)** trait and set Niagara System to it.

@@ -22,6 +22,7 @@ import bpy
 import numpy as np
 from mathutils import Vector
 
+import enemy_ink_blender as X
 import mech_sentinel_common as C
 import mech_sentinel_head as LP
 import mech_sentinel_kit as K
@@ -774,7 +775,7 @@ def _part_crest(core):
         bp = [P0 + ex * (length * f) + ey * 0.025 + ez * (0.0095 * sgn) for f in (0.08, 0.92) for sgn in (-1, 1)]
         K.bolts_into(bolts, bp, [ey] * 4, r=0.004, h=0.0035)
     ob = K.bevel_mod(mb.obj("TMP_Crest", smooth=False), 0.0018, 1, 30.0)
-    return K.join([ob, bolts.obj("TMP_CrestBolts")], "TMP_Crest")
+    return K.join([_zoned(ob), _zoned(bolts.obj("TMP_CrestBolts"))], "TMP_Crest")
 
 
 def _part_conduits(core):
@@ -882,7 +883,8 @@ def _part_muscles(core):
             bp.append(q + qn * off)
             bn.append(qn)
     K.bolts_into(hard, bp, bn, r=0.0075, h=0.0065)
-    ob = K.join([mb.obj("TMP_Muscles"), hard.obj("TMP_FlankHardware", smooth=False)] + plates, "TMP_MuscleSide")
+    ob = K.join([_zoned(p) for p in [mb.obj("TMP_Muscles"), hard.obj("TMP_FlankHardware", smooth=False)] + plates],
+                "TMP_MuscleSide")
     return K.mirror_y(ob)
 
 
@@ -1200,42 +1202,65 @@ def _part_reactor(core):
 # ---------------------------------------------------------------------------------------------------------------------
 # Near head
 
-def build_head(collection=None):
-    """Near head mesh 'SM_MechSentinel_Head' (no tentacles) with SOCKET_Tentacle_00..07 children, UV0, slots
-    [Body, Eyes]. Object sits at the origin with identity transform."""
-    core = Core()
-    bm = bmesh.new()
-    _merge(bm, _part_core(core))
-    for (xf, xb) in _PLATES:
-        _merge(bm, _part_plate(core, xf, xb))
-        _merge(bm, _part_plate_rivets(core, xf, xb))
-    _merge(bm, _part_closed_bead(core, 0.990, 0.05, 0.03, d=0.002, brow=1.2))  # face frame, heavy brow
-    for x in (-0.810, -0.865, -0.920):                                          # collar ribs
-        _merge(bm, _part_closed_bead(core, x, 0.036, 0.022))
-    _merge(bm, _part_ports())
-    _smooth_and_sharpen(bm)
-    base = C.mesh_object_from_bmesh(HEAD_NAME, bm, None)
-    C.assign_slots(base, with_eyes=True)
+# The look of every part (zones of SourceArt/EnemyInk/enemy_ink_look.py): the first entry the part's name starts with wins,
+# and faces with the eye material are always "glow".
+PART_ZONES = (
+    ("TMP_Core", "dark"), ("TMP_PlateRivets", "bolt"), ("TMP_PlateVents", "steel"), ("TMP_Plate_", "armor"),
+    ("TMP_FaceFrame", "armor2"), ("TMP_CollarRib", "dark"), ("TMP_Ports", "dark"), ("TMP_TileBolts", "bolt"),
+    ("TMP_Tile_", "armor2"), ("TMP_CrestBolts", "bolt"), ("TMP_Crest", "accent"), ("TMP_Conduits", "brass"),
+    ("TMP_Muscles", "muscle"), ("TMP_FlankHardware", "steel"), ("TMP_PauldronTile", "armor2"), ("TMP_Pauldron", "accent"),
+    ("TMP_KeelBolts", "bolt"), ("TMP_Keel", "armor"), ("TMP_BellySoft", "rubber"), ("TMP_Sector", "dark"),
+    ("TMP_Brow", "armor"), ("TMP_Chin", "armor2"), ("TMP_FaceBolts", "bolt"), ("TMP_Eyes", "steel"),
+    ("TMP_CheekDetail", "steel"), ("TMP_Cheek", "armor2"), ("TMP_Mandibles", "bone"), ("TMP_PortRings", "steel"),
+    ("TMP_Cables", "rubber"), ("TMP_Reactor", "steel"),
+)
 
-    detail = []
-    detail += _part_plate_tiles(core)
-    detail.append(_part_crest(core))
-    detail.append(_part_conduits(core))
-    detail.append(_part_muscles(core))
-    detail += _part_belly(core)
-    detail += _part_face(core)
-    detail += _part_cheeks(core)
-    detail.append(_part_mandibles(core))
-    detail += _part_collar_ports(core)
-    detail += _part_reactor(core)
-    obj = K.join([base] + detail, HEAD_NAME)
+
+def _zoned(obj):
+    """Marks the part's faces with its zone, unless they already have one (parts that were joined on the way)."""
+    if obj.data.attributes.get(X.ZONE_ATTRIBUTE):
+        return obj
+    for start, zone in PART_ZONES:
+        if obj.name.startswith(start):
+            return X.stamp(obj, zone, glow_slot=MAT_EYES)
+    raise ValueError(f"no zone for part {obj.name}: add it to PART_ZONES")
+
+
+def _base_part(bm, name):
+    _smooth_and_sharpen(bm)
+    obj = C.mesh_object_from_bmesh(name, bm, None)
+    C.assign_slots(obj, with_eyes=True)
+    return obj
+
+
+def build_head(collection=None):
+    """Near head mesh 'SM_MechSentinel_Head' (no tentacles) with SOCKET_Tentacle_00..07 children, slots [Body, Eyes] and a
+    zone per face; build_mech_sentinel.py adds the UVs. Object sits at the origin with identity transform."""
+    core = Core()
+    parts = [_base_part(_part_core(core), "TMP_Core")]
+    for i, (xf, xb) in enumerate(_PLATES):
+        parts.append(_base_part(_part_plate(core, xf, xb), f"TMP_Plate_{i}"))
+        parts.append(_base_part(_part_plate_rivets(core, xf, xb), f"TMP_PlateRivets_{i}"))
+    parts.append(_base_part(_part_closed_bead(core, 0.990, 0.05, 0.03, d=0.002, brow=1.2), "TMP_FaceFrame"))  # heavy brow
+    for i, x in enumerate((-0.810, -0.865, -0.920)):                                                          # collar ribs
+        parts.append(_base_part(_part_closed_bead(core, x, 0.036, 0.022), f"TMP_CollarRib_{i}"))
+    parts.append(_base_part(_part_ports(), "TMP_Ports"))
+
+    parts += _part_plate_tiles(core)
+    parts += [_part_crest(core), _part_conduits(core), _part_muscles(core)]
+    parts += _part_belly(core)
+    parts += _part_face(core)
+    parts += _part_cheeks(core)
+    parts.append(_part_mandibles(core))
+    parts += _part_collar_ports(core)
+    parts += _part_reactor(core)
+    obj = K.join([_zoned(p) for p in parts], HEAD_NAME)
     obj.data.set_sharp_from_angle(angle=math.radians(SHARP_ANGLE_DEG))
     if collection is not None:
         for c in list(obj.users_collection):
             c.objects.unlink(obj)
         collection.objects.link(obj)
     C.apply_transforms(obj)
-    C.smart_uv(obj, angle_deg=50.0, margin=0.003)
     for i, (loc, d) in enumerate(get_socket_frames()):
         C.add_socket(obj, i, loc, d, collection)
     return obj
