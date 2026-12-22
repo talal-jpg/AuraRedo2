@@ -5,11 +5,11 @@
 # Burrower: an armoured carapace over the top (five chevron plates with panel lines, raised tiles, bolts, louvred
 # vents, a raked crest and two clamped conduits), open flanks of synthetic muscle (fibre bundles, a crossing layer,
 # bolted straps, long hydraulic pistons) behind an armoured flank plate with glowing gill vents, a mechanical face
-# (sector-capped frame, heavy brow plate, chin plates, 13 ribbed lens barrels with hoods and iris rings, sensor
-# studs), cheek casings with sensor eyes, jaw muscles, jointed mandibles with chisel teeth and a piston, a belly keel
-# of vertebrae with corrugated hoses and cables, a ventral sensor, a toothed collar with clamped tentacle ports and
-# cables, and a glowing tail reactor. Built procedurally (deterministic, no randomness): about 520k triangles, meant
-# to be imported with Nanite.
+# (sector-capped frame, heavy brow plate, chin plates, 13 ribbed lens barrels with iris rings, the 7 large ones hooded,
+# sensor studs), a cheek casing with sensor eyes on each side, jaw muscles, jointed mandibles with chisel teeth and a
+# piston, a belly keel of vertebrae with corrugated hoses and cables, a ventral sensor, a toothed collar with clamped
+# tentacle ports and cables, and a glowing tail reactor. Built procedurally (deterministic, no randomness): about 520k
+# triangles, meant to be imported with Nanite.
 #
 # Same contract as the low-poly head (mech_sentinel_head.py): meters, nose = +X, up = +Z, origin = centre of the head
 # body, length about 2.4 m, within 0.65 m of the X axis (hit capsule), material slots [Body, Eyes], sockets
@@ -871,7 +871,8 @@ def _part_muscles(core):
     for xc in (0.63, 0.50):
         p, tx, ta, n = core.frame_x(xc, _DEG(-31.0))
         off = 0.03 + 0.012 * (xf - xc) / (xf - xr)
-        K.grille_into(hard, p + n * (off - 0.012), ta, tx, n, 0.085, 0.1, slats=9, frame=0.009, depth=0.016,
+        # stands on the pauldron's outer face (at off): any lower and the plate hides the slats and the glow
+        K.grille_into(hard, p + n * (off + 0.0005), ta, tx, n, 0.085, 0.1, slats=9, frame=0.009, depth=0.013,
                       tilt=40.0, glow=True)
     bp, bn = [], []
     for x in (xf - 0.025, xr + 0.025):
@@ -931,7 +932,8 @@ def _part_belly(core):
 
 def _part_face(core):
     """Mechanical face: armoured sector caps on the face frame, a heavy brow plate over the top eyes, chin plates, and
-    the eyes as ribbed lens barrels with hoods, iris rings and bolts, plus small sensor studs between them."""
+    the eyes as ribbed lens barrels with iris rings and bolts (hoods on the large ones), plus small sensor studs
+    between them."""
     objs = []
     # sector caps on the face frame bead (bead: width 0.05, height 0.03, brow 1.2)
     caps = K.MB()
@@ -1054,7 +1056,7 @@ def _part_cheeks(core):
             bn.append(qn)
     K.bolts_into(mb, bp, bn, r=0.0065, h=0.006)
     objs.append(mb.obj("TMP_CheekDetail", smooth=False))
-    return objs
+    return [K.mirror_y(ob) for ob in objs]
 
 
 _MANDIBLES = [

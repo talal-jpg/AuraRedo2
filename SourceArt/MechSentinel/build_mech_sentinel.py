@@ -25,6 +25,8 @@ if _HERE not in sys.path:
 import bpy  # noqa: E402  (must come before bmesh / mathutils in the bpy module build)
 import bmesh  # noqa: E402
 from mathutils import Euler, Vector  # noqa: E402
+from mathutils.bvhtree import BVHTree  # noqa: E402
+from mathutils.kdtree import KDTree  # noqa: E402
 
 import mech_sentinel_common as C  # noqa: E402
 import mech_sentinel_head_hp as H  # noqa: E402  (high poly; mech_sentinel_head.py keeps the socket layout it shares)
@@ -71,6 +73,68 @@ def mesh_health(obj):
     bm.free()
     return {"loose_verts": loose, "degenerate_faces": degenerate, "non_manifold_edges": non_manifold,
             "max_radius_m": round(radius, 3)}
+
+
+def _sees_outside(bvh, face, rays=40):
+    """True if at least one ray from the face, spread over its hemisphere, leaves the mesh."""
+    turn = face.normal.to_track_quat('Z', 'Y')
+    start = face.calc_center_median() + face.normal * 2e-4
+    for i in range(rays):
+        z = 1.0 - (i + 0.5) / rays
+        r, a = math.sqrt(1.0 - z * z), i * math.pi * (3.0 - math.sqrt(5.0))
+        if bvh.ray_cast(start, turn @ Vector((math.cos(a) * r, math.sin(a) * r, z)))[0] is None:
+            return True
+    return False
+
+
+def find_part_defects(obj, tolerance=0.05):
+    """Mistakes that size and triangle count don't show: parts on one side only, and glow buried in the armour.
+
+    A part is one connected piece of the mesh. Its partner is a piece of about the same size near the mirrored spot (the
+    hoses and their clamps are not exact mirror images, hence the tolerance)."""
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    bm.verts.index_update()
+    part_of, sizes, centers = [-1] * len(bm.verts), [], []
+    for seed in bm.verts:
+        if part_of[seed.index] >= 0:
+            continue
+        part_of[seed.index] = len(sizes)
+        stack, size, total = [seed], 0, Vector()
+        while stack:
+            v = stack.pop()
+            size += 1
+            total += v.co
+            for edge in v.link_edges:
+                other = edge.other_vert(v)
+                if part_of[other.index] < 0:
+                    part_of[other.index] = len(sizes)
+                    stack.append(other)
+        sizes.append(size)
+        centers.append(total / size)
+
+    tree = KDTree(len(centers))
+    for i, c in enumerate(centers):
+        tree.insert(c, i)
+    tree.balance()
+    lone = [i for i, c in enumerate(centers) if abs(c.y) > tolerance and not any(
+        0.5 <= sizes[j] / sizes[i] <= 2.0 for _, j, _ in tree.find_range((c.x, -c.y, c.z), tolerance))]
+
+    bvh = BVHTree.FromBMesh(bm)
+    eyes_slot = obj.data.materials.find(C.EYES_MATERIAL)
+    glow = {}
+    for face in bm.faces:
+        if face.material_index == eyes_slot:
+            glow.setdefault(part_of[face.verts[0].index], []).append(face)
+    buried = [i for i, faces in glow.items() if not any(_sees_outside(bvh, f) for f in faces)]
+    bm.free()
+
+    problems = []
+    for parts, what in ((lone, "on one side only"), (buried, "glowing but hidden inside the mesh")):
+        if parts:
+            c = centers[max(parts, key=lambda i: sizes[i])]
+            problems.append(f"{len(parts)} part(s) {what}, the largest at ({c.x:.2f}, {c.y:.2f}, {c.z:.2f})")
+    return problems
 
 
 def check_summary(summary, health):
@@ -176,6 +240,8 @@ def main():
             problems = check_summary(summary, health)
             if obj is head and health["max_radius_m"] > HEAD_MAX_RADIUS:
                 problems.append(f"head reaches {health['max_radius_m']} m from the X axis (max {HEAD_MAX_RADIUS})")
+            if obj is head:
+                problems += find_part_defects(head)
             for p in problems:
                 print("    !! " + p)
             failures += problems

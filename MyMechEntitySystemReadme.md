@@ -1072,20 +1072,22 @@ blender -b -P SourceArt/MechSentinel/build_mech_sentinel.py -- --out SourceArt/M
 
 | Asset | Triangles | What it is |
 |---|---|---|
-| `SM_MechSentinel_Head` | ~517k (Nanite) | 2.42 m long egg-shaped head at the Burrower's level of detail. Armoured carapace over the top: 5 chevron plates with panel lines, raised tiles, bolts, louvred vents, a raked crest and two clamped conduits. Open flanks of synthetic muscle (fibre bundles, a crossing layer, bolted straps, two long pistons) behind an armoured flank plate with glowing gill vents. Mechanical face: sector-capped frame, heavy brow plate, chin plates, 13 ribbed lens barrels with hoods and iris rings, sensor studs. Cheek casings with sensor eyes, jaw muscles, jointed mandibles with chisel teeth and a piston, a belly keel with corrugated hoses, cables and a ventral sensor, a toothed collar with clamped tentacle ports and cables, and a glowing tail reactor (lenses, vents and reactor in slot 1). Sockets `Tentacle_00..07`, no tentacles. Fits the 70 / 140 cm hit capsule. |
+| `SM_MechSentinel_Head` | ~520k (Nanite) | 2.42 m long egg-shaped head at the Burrower's level of detail. Armoured carapace over the top: 5 chevron plates with panel lines, raised tiles, bolts, louvred vents, a raked crest and two clamped conduits. Open flanks of synthetic muscle (fibre bundles, a crossing layer, bolted straps, two long pistons) behind an armoured flank plate with glowing gill vents. Mechanical face: sector-capped frame, heavy brow plate, chin plates, 13 ribbed lens barrels with iris rings (the 7 large ones hooded), sensor studs. A cheek casing with sensor eyes on each side, jaw muscles, jointed mandibles with chisel teeth and a piston, a belly keel with corrugated hoses, cables and a ventral sensor, a toothed collar with clamped tentacle ports and cables, and a glowing tail reactor (lenses, vents and reactor in slot 1). Sockets `Tentacle_00..07`, no tentacles. Fits the 70 / 140 cm hit capsule. |
 | `SM_MechSentinel_Far` | 2042 | simplified head with 8 baked trailing tentacles (3.8 m): Low LOD and the "no ribbons" fallback |
 | `SM_MechSentinel_Tentacle` | 1182 | one straight tentacle: 22 armoured 18 cm sleeves (3.96 m) + 3-prong claw (look reference for the ribbon material) |
 | `SM_MechSentinel_TentacleTip` | 126 | the claw alone, base at the origin, pointing +X (optional mesh renderer at the ribbon tips) |
 
 Material slots: `[0] MI_MechSentinel_Body`, `[1] MI_MechSentinel_Eyes`. Units are meters in Blender and come in as cm;
 the nose points +X and the origin is the head centre (the entity location). The build script re-imports every FBX
-and checks triangle counts, size, slots and sockets. Besides the colour previews it renders `clay_*` previews (one
+and checks triangle counts, size, slots and sockets, and that the head has no part on one side only and no glowing part
+hidden inside the armour. Besides the colour previews it renders `clay_*` previews (one
 grey material) that show the modelled detail the dark metal hides. `mech_sentinel_kit.py` holds the detail pieces
 (fibre and ribbed tubes, lathes, louvre grilles, pistons, hex bolts, teeth, body-conforming shells).
 
 The head is meant for Nanite: `ue_import_mech_sentinel.py` turns Nanite on for it (and flags the body and eye materials
-as used with Nanite). With Nanite a swarm of high-poly heads costs about what the low-poly ones did, and the far LOD,
-which draws most of a big swarm, is still a plain 2k triangle mesh. The heavier mesh changes nothing on the network:
+as used with Nanite). With Nanite a swarm of high-poly heads should cost close to what the low-poly ones did (not
+measured yet: compare `stat gpu` in a big swarm), and the far LOD, which draws most of a big swarm, is still a plain 2k
+triangle mesh. The heavier mesh changes nothing on the network:
 only the entity snapshot replicates. Without Nanite (a platform or a project setting without it) the engine draws
 the Nanite fallback mesh, which it reduces from the full mesh on import.
 
