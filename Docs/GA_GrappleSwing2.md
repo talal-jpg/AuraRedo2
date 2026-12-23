@@ -10,6 +10,8 @@ In one sentence: **press** (in the air) to search for an anchor above and ahead 
 
 **Ship hook** (round 2 PR B, `Docs/Airship/round2/SPEC_B.md` B7): with the crosshair on an airship's hull within 120 m, the same press reels you in onto its deck instead of swinging. See section 10.
 
+**Pull-in** (`bPullInLowerTargets`, on by default): with the crosshair on a surface at least 1 m below your feet, the same press pulls you straight down to it instead of swinging, and lets go just short of it. See section 11.
+
 ---
 
 ## 1. Mind map
@@ -368,6 +370,8 @@ All in Class Defaults of `GA_BPGrappleSwing2`.
 
 **Grapple | ShipHook** (section 10): `MaxShipHookDistance` 12000 (0 = off), `bShipHookOwnTeamOnly` true, `ShipReelSpeed` 3000, `ShipReelArriveDistance` 250, `ShipReelMaxTime` 5, `ShipReelLiftFraction` 0.25, `ShipReelLiftMax` 800, `ShipReelTargetHeight` 150, `ShipReelDeckHalfWidth` 300, `ShipReelDeckInset` 300, `ShipReelDeckBoxMargin` 200, `ShipReelLeaveUpSpeed` 200, `ShipHookMaxShipSpeed` 3000, `ShipHookMaxDrift` 600, `ShipHookLatencyAllowance` 0.3, `ShipHookMaxVelocityError` 500.
 
+**Grapple | PullIn** (section 11): `bPullInLowerTargets` true, `PullInMinDepth` 100, `PullInSpeed` 3000, `PullInBrakeDecel` 12000, `PullInLeaveSpeed` 500, `PullInStopGap` 30, `PullInArriveDistance` 60, `PullInTimeSlack` 0.5, `ServerPullTargetTolerance` 50.
+
 **Grapple | Visuals**: `RopeCueTag` GameplayCue.GrappleRope, `bDrawDebug` false.
 
 **Grapple | Swing** (`FGrappleSwing2Tuning`):
@@ -422,6 +426,7 @@ Shift is shared with `GA_Boost`. Boost's `CanActivateAbility` refuses while Fall
 - Fired while looking against the motion, a short press while rising fast backward at a low hook can pull less than a plain attach, and a tap during a slow backward drift keeps some of that drift.
 - Not yet play-tested in a real client/server session (only in the editor). The look-against-the-motion attach is checked only in simulation so far.
 - The ship hook (section 10) is built and compiles but has not run in PIE yet (SPEC_B tests T6.1-T6.4, M7.2).
+- The pull-in (section 11) was written without a compiler or the editor at hand: it has not been built or played yet.
 
 ---
 
@@ -485,3 +490,73 @@ The checks in c that read the ship use this machine's view of it, so client and 
 
 - `UMyTeamLibrary::IsMatchActive`, `GetRules` (`bGrappleShips`), `CanUseShip`; `UMyMatchSettings::DefaultRules`.
 - `AAirshipPawn::GetHull`, `IsAirshipDead`, `NotifyIncomingReel`. The hull's velocity from its physics body (`GetPhysicsLinearVelocity`, `GetPhysicsLinearVelocityAtPoint`).
+
+---
+
+## 11. Pull-in to lower targets
+
+The ask (2026-11-27): only when the target under the cursor is lower than the character, grapple and get pulled in to the surface under the cursor, with a switch in the Blueprint. The height rule picked was "below feet": only surfaces at least 1 m below the feet pull in, so the floor level with the feet still swings as before.
+
+### 11.1 What the player does
+
+In the air (the grapple's usual airborne gate), put the crosshair on a surface at least `PullInMinDepth` (1 m) below your feet, within `MaxGrappleDistance` (40 m), and press the grapple. The hook flies there (the usual `TravelTime`), then the rope pulls you straight at it at `PullInSpeed` (30 m/s), braking over the last few metres to `PullInLeaveSpeed` (5 m/s). It lets go just short of the surface and you drop or land normally from there.
+
+- **Letting go of the button** ends the pull at once and keeps the momentum (no vault). A tap still pulls for `MinSwingTimeAfterAttach` (0.12 s) after the hook arrives.
+- **Jump** lets go too, keeping the momentum (`bJumpReleases`).
+- A crosshair target level with the character or above, or a lower one the pull-in refuses (out of range, the rope blocked, a pawn), runs the usual swing search, exactly as before.
+- The web the hold-to-cruise chain fires at the end of an arc never pulls in, so holding the button keeps swinging even when the crosshair sweeps the ground. Let go and press again to pull in.
+- With the button still held when the pull ends, the ability goes to **Spent** (no re-fire until the button goes up), as after a ship reel.
+- `bPullInLowerTargets` off: the grapple is exactly the one before it.
+
+### 11.2 Switching it on and off
+
+- **Class Defaults** of `GA_BPGrappleSwing2`, Grapple | PullIn: `bPullInLowerTargets`.
+- **At runtime**: the property is BlueprintReadWrite, so the ability's own graph can set it (it runs on the owning client and the server). From anywhere else, `Set Grapple Pull In Enabled (Actor, bEnabled)` sets it on every `GA_GrappleSwing2` the actor's ability system has, on the machine it runs on.
+- The owning client's value decides the search and the server's value its check. A runtime change has to happen on both: switched on only on the client, the server refuses the pull ("pull-in N rejected by the server: bPullInLowerTargets is off on the server" in `LogGrappleSwing2`) and the hook drops.
+
+### 11.3 Search (owning client)
+
+After the ship hook's ray and before the auto-chain's apex wait: one crosshair ray on `GrappleTraceChannel`, `MaxGrappleDistance` long, from level with the character. `EvaluatePullInHit` takes the hit when:
+
+1. it is geometry the rope traces see (`RopeObjectTypes`) and not a pawn;
+2. the hit point is at least `PullInMinDepth` below the feet (capsule centre minus half height, along up);
+3. the hook point (`AnchorSurfaceOffset` off the surface) is within `MaxGrappleDistance`;
+4. the stop point is more than `PullInArriveDistance` + 1 m away;
+5. the rope line of sight is clear and there is simple collision under the hook point (the server's checks).
+
+**Stop point** (`GetPullTarget`): the hook point moved off the surface along its normal by the capsule's extent that way (its radius off a wall, its half height off a floor, `radius + (half height - radius) x |normal . up|` in between) plus `PullInStopGap`. So the capsule stops just short of a wall, or hovers about 40 cm over a floor.
+
+The target data carries `bSurfacePull`, `PullTarget` (the stop point) and `Anchor` (the hook point, which is also the rope cue's `Location`). Like a ship reel it sends no chain count, no look-against-the-motion direction and no floor.
+
+### 11.4 The pull (`FRootMotionSource_GrappleReel2` with `bSurfacePull`, both machines)
+
+The ship reel's source with a fixed anchor (`AnchorStart` = the stop point, `AnchorVelocity` zero), no lift and no deck:
+
+```
+D = |StopPoint - X|
+V = normalize(StopPoint - X) * min(PullInSpeed, sqrt(PullInLeaveSpeed^2 + 2 * PullInBrakeDecel * (D - PullInArriveDistance)))
+V = normalize(StopPoint - X) * PullInLeaveSpeed                    once within PullInArriveDistance
+```
+
+V depends only on the position, so replays after a correction converge. Each move, in this order:
+
+| Order | Reason | Condition | Velocity out |
+|---|---|---|---|
+| a | `Released` / `Forced` | `EndTime` reached: the button went up, or the ability ended | The pull velocity (momentum kept) |
+| b | `JumpReleased` | Jump pressed, after `MinSwingTimeAfterAttach` | The pull velocity |
+| c | `Arrived` | Within `PullInArriveDistance` of the stop point | The pull velocity, at most `PullInLeaveSpeed` |
+| d | `Timeout` | Longer than the pull should take: distance / `PullInSpeed`, plus the braking's extra time, plus `PullInTimeSlack` (something blocked the way) | The same as c |
+
+The time limit is worked out from the target data and the ability's values only, so both machines agree on it. Touching the ground on the way doesn't end the pull: the character slides along the floor toward the stop point (and off a ledge, if the target is lower still) until c or d.
+
+### 11.5 Server
+
+`ServerValidatePull`, after the usual start-location check: `bPullInLowerTargets` on (the server's own value); the surface at least `PullInMinDepth - ServerFloorTolerance` below the feet at `StartLocation`; range within `MaxGrappleDistance + ServerRangeTolerance`; the client's stop point within `ServerPullTargetTolerance` of the one the server works out from the hook point and normal; the rope line of sight; geometry under the hook point. Each rejection logs one line ("pull-in N rejected by the server: why"), then the usual reject path runs. A target data with both `bShipReel` and `bSurfacePull` is refused.
+
+### 11.6 Rope and animation
+
+- `GetGrappleSwing2State` returns the hook point (the surface) during a pull-in on the owner and the server, the distance to it as the rope length, and taut.
+- `GetGrappleSwing2Phase` returns -1 (the pose where the rope pulls) during the hook flight and the whole pull, like a ship reel.
+- `IsGrapplePullingIn(Character)` (BlueprintPure) is true from the hook's arrival until the pull lets go, for a pull or landing roll animation. The flag also travels with the replicated source, but like the other getters it is only promised on the owner and the server.
+- `bDrawDebug`: the pull-in ray is blue when it is taken, orange when refused (the reason goes to the screen and the log like the other search rejects).
+

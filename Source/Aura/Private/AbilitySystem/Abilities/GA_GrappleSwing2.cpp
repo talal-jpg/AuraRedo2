@@ -4,6 +4,7 @@
 #include "AbilitySystem/Abilities/GA_GrappleSwing2.h"
 
 #include "AbilitySystemComponent.h"
+#include "AbilitySystemGlobals.h"
 #include "CollisionQueryParams.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/Engine.h"
@@ -198,6 +199,15 @@ bool FGameplayAbilityTargetData_GrappleSwing2::NetSerialize(FArchive& Ar, UPacka
 		AnchorActor.Reset();
 		TargetHullLocal=FVector::ZeroVector;
 		AnchorVelocity=FVector::ZeroVector;
+	}
+	Ar << bSurfacePull;
+	if (bSurfacePull)
+	{
+		Ar << PullTarget;
+	}
+	else if (Ar.IsLoading())
+	{
+		PullTarget=FVector::ZeroVector;
 	}
 	bOutSuccess=true;
 	return true;
@@ -990,6 +1000,19 @@ FVector FRootMotionSource_GrappleReel2::VelocityAt(const FVector& X, float Time,
 {
 	const FVector A=GetAnchorAt(Time);
 	const float D=FVector::Dist(A,X);
+	if (bSurfacePull)
+	{
+		// Pull-in: straight at the fixed target, braking from ReelSpeed down to LeaveSpeed by the arrive distance, then
+		// LeaveSpeed for the rest of the move (the next move lets go). A function of the position only, like the ship's
+		float Speed=LeaveSpeed;
+		if (D>ArriveDistance)
+		{
+			Speed=BrakeDecel>0.f
+				? FMath::Min(ReelSpeed,FMath::Sqrt(FMath::Square(LeaveSpeed)+2.f*BrakeDecel*(D-ArriveDistance)))
+				: ReelSpeed;
+		}
+		return (A-X).GetSafeNormal()*Speed;
+	}
 	// Close enough: ride along with the ship for the rest of the move, the next move ends the reel
 	if (D<=ArriveDistance)return AnchorVelocity;
 	const FVector Aim=A+Up*FMath::Min(LiftMax,LiftFraction*D);
@@ -1106,8 +1129,9 @@ void FRootMotionSource_GrappleReel2::PrepareRootMotion(float SimulationTime, flo
 		return;
 	}
 	bPrevJump=bJump;
-	// c) At the deck target, on the ship, or over its deck: leave with the ship's velocity and a hop, landing on the lid
-	const FVector Leave=AnchorVelocity+Up*LeaveUpSpeed;
+	// c) At the deck target, on the ship, or over its deck: leave with the ship's velocity and a hop, landing on the lid.
+	// Pull-in (no ship, so only the distance): let go at the leave speed, so the player drops or lands from there
+	const FVector Leave=bSurfacePull ? VNow.GetClampedToMaxSize(LeaveSpeed) : AnchorVelocity+Up*LeaveUpSpeed;
 	if (FVector::Dist(GetAnchorAt(T0),X0)<=ArriveDistance || IsOnShip(Character,MoveComponent,X0,HalfHeight))
 	{
 		Finish(Leave,EGS2EndReason::Arrived,MoveComponent,T1,bJump);
@@ -1153,6 +1177,7 @@ bool FRootMotionSource_GrappleReel2::NetSerialize(FArchive& Ar, UPackageMap* Map
 		Flags|=(bPrevJump ? 1 : 0)<<2;
 		Flags|=(EndTime>=0.f ? 1 : 0)<<3;
 		Flags|=((uint8)EndKind&1)<<4;
+		Flags|=(bSurfacePull ? 1 : 0)<<5;
 	}
 	Ar << Flags;
 	if (Ar.IsLoading())
@@ -1160,6 +1185,7 @@ bool FRootMotionSource_GrappleReel2::NetSerialize(FArchive& Ar, UPackageMap* Map
 		Phase=(EGS2Phase)(Flags&3);
 		bPrevJump=((Flags>>2)&1)!=0;
 		EndKind=(EGS2EndKind)((Flags>>4)&1);
+		bSurfacePull=((Flags>>5)&1)!=0;
 	}
 
 	uint8 Reason=(uint8)EndReason;
@@ -1194,8 +1220,8 @@ UScriptStruct* FRootMotionSource_GrappleReel2::GetScriptStruct() const
 
 FString FRootMotionSource_GrappleReel2::ToSimpleString() const
 {
-	return FString::Printf(TEXT("[ID:%u]FRootMotionSource_GrappleReel2 %s Swing(%u) Phase(%d) Speed(%.0f) ShipSpeed(%.0f) EndTime(%.3f)"),
-		LocalID,*InstanceName.GetPlainNameString(),SwingId,(int32)Phase,ReelVelocity.Size(),AnchorVelocity.Size(),EndTime);
+	return FString::Printf(TEXT("[ID:%u]FRootMotionSource_GrappleReel2 %s Swing(%u) %s Phase(%d) Speed(%.0f) ShipSpeed(%.0f) EndTime(%.3f)"),
+		LocalID,*InstanceName.GetPlainNameString(),SwingId,bSurfacePull ? TEXT("PullIn") : TEXT("Ship"),(int32)Phase,ReelVelocity.Size(),AnchorVelocity.Size(),EndTime);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1262,10 +1288,11 @@ bool UGA_GrappleSwing2::GetGrappleSwing2State(const ACharacter* Character, FVect
 	{
 		if (Source.IsValid() && Source->GetScriptStruct()==FRootMotionSource_GrappleReel2::StaticStruct())
 		{
-			// Ship reel: the rope end follows the moving deck anchor
+			// Ship reel: the rope end follows the moving deck anchor. Pull-in: the hooked surface point, known where the
+			// source was built (the owner and the server, which have its config), the stop point elsewhere
 			const FRootMotionSource_GrappleReel2* Reel=static_cast<const FRootMotionSource_GrappleReel2*>(Source.Get());
 			if (Reel->Phase!=EGS2Phase::Swing)continue;
-			OutAnchor=Reel->GetAnchorAt(Reel->GetTime());
+			OutAnchor=Reel->bSurfacePull && Reel->Tuning.IsValid() ? Reel->RopeEnd : Reel->GetAnchorAt(Reel->GetTime());
 			OutRopeLength=MoveComp->UpdatedComponent ? (float)FVector::Dist(MoveComp->UpdatedComponent->GetComponentLocation(),OutAnchor) : 0.f;
 			bOutTaut=true;
 			return true;
@@ -1293,7 +1320,7 @@ bool UGA_GrappleSwing2::GetGrappleSwing2Phase(const ACharacter* Character, float
 	{
 		if (Source.IsValid() && Source->GetScriptStruct()==FRootMotionSource_GrappleReel2::StaticStruct())
 		{
-			// Ship reel: no arc, the pose where the rope pulls for the whole reel (and the hook flight)
+			// Ship reel or pull-in: no arc, the pose where the rope pulls for the whole reel (and the hook flight)
 			if (static_cast<const FRootMotionSource_GrappleReel2*>(Source.Get())->Phase!=EGS2Phase::Done)
 			{
 				bHookFlying=true;
@@ -1342,6 +1369,38 @@ bool UGA_GrappleSwing2::GetGrappleSwing2Phase(const ACharacter* Character, float
 		return true;
 	}
 	return false;
+}
+
+bool UGA_GrappleSwing2::IsGrapplePullingIn(const ACharacter* Character)
+{
+	const UCharacterMovementComponent* MoveComp=Character ? Character->GetCharacterMovement() : nullptr;
+	if (!MoveComp)return false;
+	for (const TSharedPtr<FRootMotionSource>& Source:MoveComp->CurrentRootMotion.RootMotionSources)
+	{
+		if (!Source.IsValid() || Source->GetScriptStruct()!=FRootMotionSource_GrappleReel2::StaticStruct())continue;
+		const FRootMotionSource_GrappleReel2* Reel=static_cast<const FRootMotionSource_GrappleReel2*>(Source.Get());
+		if (Reel->bSurfacePull && Reel->Phase==EGS2Phase::Swing)return true;
+	}
+	return false;
+}
+
+bool UGA_GrappleSwing2::SetGrapplePullInEnabled(AActor* Actor, bool bEnabled)
+{
+	UAbilitySystemComponent* ASC=UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Actor);
+	if (!ASC)return false;
+	bool bFound=false;
+	FScopedAbilityListLock ScopedAbilityListLock(*ASC);
+	for (FGameplayAbilitySpec& Spec:ASC->GetActivatableAbilities())
+	{
+		if (!Spec.Ability || !Spec.Ability->IsA<UGA_GrappleSwing2>())continue;
+		// Instanced per actor: one instance per spec, made when the ability is given
+		if (UGA_GrappleSwing2* Instance=Cast<UGA_GrappleSwing2>(Spec.GetPrimaryInstance()))
+		{
+			Instance->bPullInLowerTargets=bEnabled;
+			bFound=true;
+		}
+	}
+	return bFound;
 }
 
 bool UGA_GrappleSwing2::IsRopeObjectType(ECollisionChannel Channel) const
@@ -1526,6 +1585,34 @@ bool UGA_GrappleSwing2::FindAnchor(FGS2AnchorCandidate& OutBest) const
 		}
 	}
 
+	// Pull-in: the crosshair on a surface well below the feet reels the character down to it instead of swinging. A
+	// deliberate aim like the ship, so it wins over any swing anchor; a lower surface it refuses falls back to the usual
+	// search. Never for the web the hold-to-cruise chain fires, so holding the button keeps swinging
+	if (bPullInLowerTargets && !bIsAutoChainActivation)
+	{
+		FHitResult PullHit;
+		if (World->LineTraceSingleByChannel(PullHit,RayStart,RayStart+Ctx.ViewDir*MaxGrappleDistance,GrappleTraceChannel,QueryParams))
+		{
+			FGS2AnchorCandidate PullCandidate;
+			const bool bValid=EvaluatePullInHit(PullHit,Ctx,PullCandidate);
+			if (bDrawDebug)
+			{
+				DrawDebugLine(World,RayStart,PullHit.ImpactPoint,bValid ? FColor::Blue : FColor::Orange,false,0.5f,0,1.f);
+			}
+			if (bValid)
+			{
+				if (bDebugLogSearch)
+				{
+					GS2DebugMessage(FString::Printf(TEXT("GrappleSwing2 search: pull-in to %s, %.0f m away"),*PullCandidate.Anchor.ToString(),
+						FVector::Dist(Ctx.Pos,PullCandidate.PullTarget)/100.f));
+					bDebugLogSearch=false;
+				}
+				OutBest=PullCandidate;
+				return true;
+			}
+		}
+	}
+
 	// Auto-chain: wait for the apex so the next web does not drag the release vault down
 	if (bIsAutoChainActivation && (V|Ctx.Up)>ChainAttachMaxRiseSpeed)
 	{
@@ -1697,6 +1784,66 @@ bool UGA_GrappleSwing2::EvaluateHit(const FHitResult& Hit, bool bCrosshair, bool
 	Out.Score=ScoreWeightAim*AimScore+ScoreWeightHeight*HeightScore+ScoreWeightAhead*AheadScore
 		+ScoreWeightElevation*ElevationScore+ScoreWeightLength*LengthScore+ScoreWeightUnderside*UndersideScore
 		+(bCrosshair ? CrosshairBonus : 0.f);
+	Out.bValid=true;
+	return true;
+}
+
+FVector UGA_GrappleSwing2::GetPullTarget(const FVector& Anchor, const FVector& Normal, const FVector& Up) const
+{
+	const ACharacter* Character=GetSwingCharacter();
+	const UCapsuleComponent* Capsule=Character ? Character->GetCapsuleComponent() : nullptr;
+	const float HalfHeight=Capsule ? Capsule->GetScaledCapsuleHalfHeight() : 88.f;
+	const float Radius=Capsule ? Capsule->GetScaledCapsuleRadius() : 34.f;
+	const FVector N=Normal.GetSafeNormal();
+	// The capsule's extent along the normal: its radius off a wall, its half height off a floor, in between on a slope
+	const float Extent=Radius+FMath::Max(HalfHeight-Radius,0.f)*FMath::Abs((float)(N|Up));
+	return Anchor+N*(Extent+FMath::Max(PullInStopGap,0.f));
+}
+
+bool UGA_GrappleSwing2::EvaluatePullInHit(const FHitResult& Hit, const FGS2SearchCtx& Ctx, FGS2AnchorCandidate& Out) const
+{
+	const UPrimitiveComponent* HitComponent=Hit.GetComponent();
+	auto Reject=[&](const FString& Why)
+	{
+		if (bDebugLogSearch)
+		{
+			GS2DebugMessage(FString::Printf(TEXT("GrappleSwing2 pull-in reject: %s | hit %s (%s)"),*Why,*GetNameSafe(Hit.GetActor()),*GetNameSafe(HitComponent)));
+		}
+		return false;
+	};
+	// Only geometry the rope traces can see, as for a swing anchor, so the server's check sees it too
+	if (!HitComponent || !IsRopeObjectType(HitComponent->GetCollisionObjectType()))return Reject(TEXT("object type not in RopeObjectTypes"));
+	if (Hit.GetActor() && Hit.GetActor()->IsA<APawn>())return Reject(TEXT("hit a pawn"));
+
+	const FVector& Up=Ctx.Up;
+	const FVector N=Hit.ImpactNormal.GetSafeNormal();
+	if (N.IsNearlyZero())return Reject(TEXT("no surface normal"));
+	const FVector A=Hit.ImpactPoint+N*AnchorSurfaceOffset;
+
+	// The surface at least PullInMinDepth below the feet: anything higher swings as before
+	const float Depth=(float)((Ctx.Pos-Hit.ImpactPoint)|Up)-Ctx.HalfHeight;
+	if (Depth<PullInMinDepth)return Reject(FString::Printf(TEXT("%.0f below the feet, needs PullInMinDepth %.0f"),Depth,PullInMinDepth));
+
+	const float Dist=FVector::Dist(Ctx.Pos,A);
+	if (Dist>MaxGrappleDistance)return Reject(FString::Printf(TEXT("distance %.0f beyond MaxGrappleDistance %.0f"),Dist,MaxGrappleDistance));
+
+	const FVector Target=GetPullTarget(A,N,Up);
+	if (FVector::Dist(Ctx.Pos,Target)<PullInArriveDistance+100.f)return Reject(TEXT("already at the surface"));
+
+	// Rope line of sight from where it leaves the capsule
+	const FVector RopeStart=Ctx.Pos+Up*Ctx.HalfHeight*Swing.RopeAttachHeightFrac;
+	FHitResult LOSHit;
+	if (TraceStatic(RopeStart,A-(A-RopeStart).GetSafeNormal()*Swing.AnchorLOSInset,LOSHit))return Reject(FString::Printf(TEXT("rope line of sight blocked by %s"),*GetNameSafe(LOSHit.GetActor())));
+
+	// The server's check: the hooked point sits on geometry the static traces can see
+	FHitResult SurfaceHit;
+	if (!TraceStatic(A,A-N*(AnchorSurfaceOffset+ServerLOSAnchorSlack),SurfaceHit))return Reject(TEXT("no simple collision under the hook point (the server would reject it)"));
+
+	Out.Anchor=A;
+	Out.Normal=N;
+	Out.bSurfacePull=true;
+	Out.PullTarget=Target;
+	Out.Score=0.f;
 	Out.bValid=true;
 	return true;
 }
@@ -1879,6 +2026,14 @@ void UGA_GrappleSwing2::TrySearchAndAttach()
 		Data.AgainstMotionDir=FVector::ZeroVector;
 		Data.ChainCount=0;
 	}
+	else if (Candidate.bSurfacePull)
+	{
+		// The same for a pull-in: no arc, so no chain stacks, no look-against-the-motion turn, no floor
+		Data.bSurfacePull=1;
+		Data.PullTarget=Candidate.PullTarget;
+		Data.AgainstMotionDir=FVector::ZeroVector;
+		Data.ChainCount=0;
+	}
 	Data.ClientStartTime=-1.f;
 	if (Character->GetLocalRole()==ROLE_AutonomousProxy)
 	{
@@ -1912,9 +2067,37 @@ TSharedPtr<FRootMotionSource> UGA_GrappleSwing2::MakeReelSource(const FGameplayA
 	Reel->Priority=(uint16)FMath::Clamp(RootMotionPriority,0,65535);
 	Reel->Tuning=SharedTuning;
 	Reel->SwingId=Data.SwingId;
+	Reel->TravelTime=Data.TravelTime;
+	Reel->Phase=EGS2Phase::Travel;
+	Reel->AccumulateMode=ERootMotionAccumulateMode::Additive;
+
+	if (Data.bSurfacePull)
+	{
+		// Pull-in: to the fixed stop point off the surface, braking on the way in, no lift and no deck. Built from the
+		// target data and the ability's values only, so both machines get the same source
+		const float Speed=FMath::Max(PullInSpeed,1.f);
+		const float Leave=FMath::Clamp(PullInLeaveSpeed,0.f,Speed);
+		const float Brake=FMath::Max(PullInBrakeDecel,0.f);
+		Reel->bSurfacePull=true;
+		Reel->AnchorStart=Data.PullTarget;
+		Reel->AnchorVelocity=FVector::ZeroVector;
+		Reel->RopeEnd=Data.Anchor;
+		Reel->ReelSpeed=Speed;
+		Reel->LeaveSpeed=Leave;
+		Reel->BrakeDecel=Brake;
+		Reel->ArriveDistance=FMath::Max(PullInArriveDistance,0.f);
+		Reel->LiftFraction=0.f;
+		Reel->LiftMax=0.f;
+		Reel->LeaveUpSpeed=0.f;
+		// The time the pull should take, braking included, plus the slack: blocked on the way, it lets go then
+		const float Dist=FVector::Dist(Data.StartLocation,Data.PullTarget);
+		const float BrakeExtra=Brake>0.f ? FMath::Square(Speed-Leave)/(2.f*Brake*Speed) : 0.f;
+		Reel->MaxReelTime=Dist/Speed+BrakeExtra+FMath::Max(PullInTimeSlack,0.f);
+		return Reel;
+	}
+
 	Reel->AnchorStart=Data.Anchor;
 	Reel->AnchorVelocity=Data.AnchorVelocity;
-	Reel->TravelTime=Data.TravelTime;
 	Reel->ReelSpeed=FMath::Max(ShipReelSpeed,1.f);
 	Reel->ArriveDistance=FMath::Max(ShipReelArriveDistance,0.f);
 	Reel->MaxReelTime=FMath::Max(ShipReelMaxTime,0.f);
@@ -1922,8 +2105,6 @@ TSharedPtr<FRootMotionSource> UGA_GrappleSwing2::MakeReelSource(const FGameplayA
 	Reel->LiftMax=FMath::Max(ShipReelLiftMax,0.f);
 	Reel->LeaveUpSpeed=ShipReelLeaveUpSpeed;
 	Reel->DeckDropTolerance=FMath::Max(ShipReelDeckBoxMargin,0.f);
-	Reel->Phase=EGS2Phase::Travel;
-	Reel->AccumulateMode=ERootMotionAccumulateMode::Additive;
 
 	// The deck finish reads this machine's ship (the motion doesn't): the deck part the target is on, around its height
 	const AAirshipPawn* Ship=Cast<AAirshipPawn>(Data.AnchorActor.Get());
@@ -1956,9 +2137,9 @@ void UGA_GrappleSwing2::StartSwing(const FGameplayAbilityTargetData_GrappleSwing
 	}
 
 	// Both machines build the source only from the target data and the tuning (a ship reel: and the ability's ship hook
-	// values, plus this machine's view of the ship for the deck finish)
+	// values, plus this machine's view of the ship for the deck finish; a pull-in: and the ability's pull-in values)
 	TSharedPtr<FRootMotionSource> Src;
-	if (Data.bShipReel)
+	if (Data.bShipReel || Data.bSurfacePull)
 	{
 		Src=MakeReelSource(Data);
 		if (!Src.IsValid())return;
@@ -2075,7 +2256,8 @@ bool UGA_GrappleSwing2::ServerValidate(const FGameplayAbilityTargetData_GrappleS
 	if (!Character || !MoveComp)return false;
 	if (Data.SwingId==LastAcceptedSwingId)return false;
 	if (Data.Anchor.ContainsNaN() || Data.StartLocation.ContainsNaN() || Data.AnchorNormal.ContainsNaN() || Data.PreferredSwingDir.ContainsNaN() || Data.AgainstMotionDir.ContainsNaN())return false;
-	if (Data.TargetHullLocal.ContainsNaN() || Data.AnchorVelocity.ContainsNaN())return false;
+	if (Data.TargetHullLocal.ContainsNaN() || Data.AnchorVelocity.ContainsNaN() || Data.PullTarget.ContainsNaN())return false;
+	if (Data.bShipReel && Data.bSurfacePull)return false;
 
 	const FVector Up=-MoveComp->GetGravityDirection();
 	const float HalfHeight=Character->GetCapsuleComponent() ? Character->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 88.f;
@@ -2087,6 +2269,10 @@ bool UGA_GrappleSwing2::ServerValidate(const FGameplayAbilityTargetData_GrappleS
 	if (Data.bShipReel)
 	{
 		return ServerValidateReel(Data);
+	}
+	if (Data.bSurfacePull)
+	{
+		return ServerValidatePull(Data);
 	}
 
 	// Range and height. The client measured from where it predicted the character would be when the hook arrives,
@@ -2185,6 +2371,48 @@ bool UGA_GrappleSwing2::ServerValidateReel(const FGameplayAbilityTargetData_Grap
 	{
 		return Reject(FString::Printf(TEXT("rope line of sight blocked by %s"),*GetNameSafe(Hit.GetActor())));
 	}
+	return true;
+}
+
+bool UGA_GrappleSwing2::ServerValidatePull(const FGameplayAbilityTargetData_GrappleSwing2& Data) const
+{
+	ACharacter* Character=GetSwingCharacter();
+	UCharacterMovementComponent* MoveComp=GetSwingMovement();
+	if (!Character || !MoveComp)return false;
+	auto Reject=[&](const FString& Why)
+	{
+		UE_LOG(LogGrappleSwing2,Log,TEXT("GrappleSwing2 pull-in %u rejected by the server: %s"),Data.SwingId,*Why);
+		return false;
+	};
+	if (!bPullInLowerTargets)return Reject(TEXT("bPullInLowerTargets is off on the server"));
+
+	const FVector Up=-MoveComp->GetGravityDirection();
+	const float HalfHeight=Character->GetCapsuleComponent() ? Character->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 88.f;
+	const FVector Normal=Data.AnchorNormal.GetSafeNormal();
+	if (Normal.IsNearlyZero())return Reject(TEXT("no surface normal"));
+
+	// Below the feet where the client pressed (the client measured from the same location, in the same frame)
+	const FVector Surface=Data.Anchor-Normal*AnchorSurfaceOffset;
+	const float Depth=(float)((Data.StartLocation-Surface)|Up)-HalfHeight;
+	if (Depth<PullInMinDepth-ServerFloorTolerance)return Reject(FString::Printf(TEXT("%.0f below the feet"),Depth));
+
+	const float Range=FVector::Dist(Data.Anchor,Data.StartLocation);
+	if (Range>MaxGrappleDistance+ServerRangeTolerance)return Reject(FString::Printf(TEXT("range %.0f"),Range));
+
+	// The stop point is the one this machine works out from the surface
+	const float TargetError=FVector::Dist(GetPullTarget(Data.Anchor,Normal,Up),Data.PullTarget);
+	if (TargetError>ServerPullTargetTolerance)return Reject(FString::Printf(TEXT("stop point %.0f off the server's"),TargetError));
+
+	// Rope line of sight
+	const FVector RopeStart=Data.StartLocation+Up*HalfHeight*Swing.RopeAttachHeightFrac;
+	FHitResult Hit;
+	if (TraceStatic(RopeStart,Data.Anchor-(Data.Anchor-RopeStart).GetSafeNormal()*Swing.AnchorLOSInset,Hit))
+	{
+		return Reject(FString::Printf(TEXT("rope line of sight blocked by %s"),*GetNameSafe(Hit.GetActor())));
+	}
+
+	// The hooked point sits on real geometry
+	if (!TraceStatic(Data.Anchor,Data.Anchor-Normal*(AnchorSurfaceOffset+ServerLOSAnchorSlack),Hit))return Reject(TEXT("no geometry under the hook point"));
 	return true;
 }
 
@@ -2324,7 +2552,8 @@ void UGA_GrappleSwing2::OnServerReleasePayload()
 	TSharedPtr<FRootMotionSource> Holder;
 	if (FRootMotionSource_GrappleReel2* Reel=FindReelSource(Holder))
 	{
-		// Ship reel: the same rules as the swing's below (the client only sends one when the ability ends)
+		// Ship reel or pull-in: the same rules as the swing's below (for a ship reel the client only sends one when the
+		// ability ends, for a pull-in also when the button goes up)
 		if (Reel->SwingId!=(uint16)FMath::RoundToInt(Payload.Y))return;
 		const float ClientEndTime=Payload.X/1000.f;
 		float EndTime=FMath::Clamp(ClientEndTime,Reel->GetTime(),Reel->GetTime()+MaxReleaseLead);
@@ -2396,8 +2625,14 @@ void UGA_GrappleSwing2::InputReleased(const FGameplayAbilitySpecHandle Handle, c
 	case EGS2AbilityState::Hooked:
 		{
 			TSharedPtr<FRootMotionSource> Holder;
-			if (FindReelSource(Holder))
+			if (FRootMotionSource_GrappleReel2* Reel=FindReelSource(Holder))
 			{
+				if (Reel->bSurfacePull)
+				{
+					// Pull-in: letting go ends it and keeps the momentum. A tap still pulls for MinSwingTimeAfterAttach
+					const float MinEnd=(Reel->Phase==EGS2Phase::Travel ? Reel->TravelTime : Reel->AttachTime)+Swing.MinSwingTimeAfterAttach;
+					RequestEnd(*Reel,FMath::Max(Reel->GetTime(),MinEnd),EGS2EndKind::Release);
+				}
 				// A ship reel runs to the deck on its own (a tap is enough): only remember that the button is up, so the
 				// ability ends when the reel does. Jump still lets go
 				State=EGS2AbilityState::Releasing;

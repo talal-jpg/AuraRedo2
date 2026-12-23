@@ -41,7 +41,7 @@ enum class EGS2EndReason : uint8
 	Timeout,
 	TooClose,
 	Snapped,
-	// Ship reel only: reached the deck target, landed on the ship or is over its deck
+	// Reel only: reached the target (ship hook: also landed on the ship or over its deck)
 	Arrived
 };
 
@@ -85,6 +85,11 @@ struct FGS2AnchorCandidate
 	TWeakObjectPtr<AAirshipPawn> Ship;
 	FVector TargetHullLocal=FVector::ZeroVector;
 	FVector AnchorVelocity=FVector::ZeroVector;
+
+	// Pull-in: reel straight down to a surface below the feet instead of swinging (Anchor is the hooked surface point,
+	// PullTarget where the capsule stops off it)
+	bool bSurfacePull=false;
+	FVector PullTarget=FVector::ZeroVector;
 };
 
 struct FGS2SearchCtx
@@ -443,6 +448,14 @@ struct AURA_API FGameplayAbilityTargetData_GrappleSwing2 : public FGameplayAbili
 	UPROPERTY()
 	FVector AnchorVelocity=FVector::ZeroVector;
 
+	// Pull-in to a surface below the feet: reel to PullTarget instead of swinging. Anchor stays the hooked surface point
+	// (the rope cue's end). PullTarget is the capsule's stop point off that surface, only sent when this is set.
+	UPROPERTY()
+	uint8 bSurfacePull=0;
+
+	UPROPERTY()
+	FVector PullTarget=FVector::ZeroVector;
+
 	virtual UScriptStruct* GetScriptStruct() const override { return FGameplayAbilityTargetData_GrappleSwing2::StaticStruct(); }
 	virtual bool HasOrigin() const override { return true; }
 	virtual FTransform GetOrigin() const override { return FTransform(StartLocation); }
@@ -573,7 +586,9 @@ struct TStructOpsTypeTraits<FRootMotionSource_GrappleSwing2> : public TStructOps
 
 /**
  * Ship hook reel (SPEC_B B7.3), run by the CharacterMovementComponent each move like the swing, so it is predicted,
- * replayed and corrected the same way.
+ * replayed and corrected the same way. The pull-in to a surface below the feet uses it too (bSurfacePull): a fixed
+ * target off the surface (AnchorVelocity zero), no lift, braking from ReelSpeed down to LeaveSpeed at ArriveDistance,
+ * and it lets go there with that speed so the player drops or lands normally.
  *
  * The anchor moves at a constant velocity, A(t) = AnchorStart + AnchorVelocity * t on the source clock, so the owning
  * client and the server compute the same point at every move without seeing the ship at the same time. The velocity is
@@ -602,6 +617,9 @@ struct AURA_API FRootMotionSource_GrappleReel2 : public FRootMotionSource
 
 	FVector AnchorVelocity=FVector::ZeroVector;
 
+	// Pull-in to a surface below the feet instead of a ship deck (one flag bit)
+	bool bSurfacePull=false;
+
 	// Config, built from the target data and the ability on each machine, never serialized
 
 	TSharedPtr<const FGrappleSwing2Tuning> Tuning;
@@ -609,6 +627,15 @@ struct AURA_API FRootMotionSource_GrappleReel2 : public FRootMotionSource
 	float TravelTime=0.1f;
 
 	float ReelSpeed=3000.f;
+
+	// Pull-in: the speed it brakes down to by ArriveDistance and lets go with (cm/s)
+	float LeaveSpeed=0.f;
+
+	// Pull-in: braking on the way in (cm/s^2), 0 = none
+	float BrakeDecel=0.f;
+
+	// Pull-in: the hooked surface point, where the rope ends (the target is the capsule's stop point off it)
+	FVector RopeEnd=FVector::ZeroVector;
 
 	float ArriveDistance=250.f;
 
@@ -689,6 +716,11 @@ struct TStructOpsTypeTraits<FRootMotionSource_GrappleReel2> : public TStructOpsT
  * settings' DefaultRules with no match running) and, by default, only the own team's ships and free ships. The server
  * checks the reel against its own view of the ship and tells the ship while it runs (AAirshipPawn::NotifyIncomingReel),
  * so a lane ship holds its speed and heading until the player is aboard.
+ *
+ * Pull-in (bPullInLowerTargets): the crosshair on a surface at least PullInMinDepth below the feet, within
+ * MaxGrappleDistance, reels the player straight to it instead (the reel source with bSurfacePull), stopping just short of
+ * the surface and letting go there. Letting go of the button or jumping ends it early and keeps the momentum. A target
+ * level with the character or above swings as before. Off: the grapple exactly as before.
  *
  * Blueprint setup: InputTag, add to StartupAbilities, a looping GameplayCue notify for RopeCueTag (Location = anchor,
  * EffectCauser = character, RawMagnitude = hook flight time). Add a "grappling" tag to ActivationOwnedTags and
@@ -909,6 +941,46 @@ public:
 	UPROPERTY(EditDefaultsOnly, Category = "Grapple|ShipHook")
 	float ShipHookMaxVelocityError=500.f;
 
+	// Pull-in (lower targets): with the crosshair on a surface at least PullInMinDepth below the feet, a press reels the
+	// character straight to it instead of swinging. Off: the grapple as before. The owning client's value decides the
+	// search and the server's value its check, so a change at runtime has to happen on both: in this ability's own graph
+	// (it runs on both), or with SetGrapplePullInEnabled called on the server and on the owning client.
+	// Never for the web the hold-to-cruise chain fires at the end of an arc: holding the button keeps swinging.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Grapple|PullIn")
+	bool bPullInLowerTargets=true;
+
+	// How far below the feet (cm) the aimed surface has to be for a pull-in; anything higher swings
+	UPROPERTY(EditDefaultsOnly, Category = "Grapple|PullIn", meta = (ClampMin = "0"))
+	float PullInMinDepth=100.f;
+
+	// Reel speed (cm/s)
+	UPROPERTY(EditDefaultsOnly, Category = "Grapple|PullIn", meta = (ClampMin = "1"))
+	float PullInSpeed=3000.f;
+
+	// Braking on the way in (cm/s^2), down to PullInLeaveSpeed by PullInArriveDistance. 0 = full speed to the end
+	UPROPERTY(EditDefaultsOnly, Category = "Grapple|PullIn", meta = (ClampMin = "0"))
+	float PullInBrakeDecel=12000.f;
+
+	// Speed it lets go with at the stop point (cm/s); gravity takes over from there
+	UPROPERTY(EditDefaultsOnly, Category = "Grapple|PullIn", meta = (ClampMin = "0"))
+	float PullInLeaveSpeed=500.f;
+
+	// The capsule stops this far (cm) off the surface: its radius off a wall, its half height off a floor, plus this
+	UPROPERTY(EditDefaultsOnly, Category = "Grapple|PullIn", meta = (ClampMin = "0"))
+	float PullInStopGap=30.f;
+
+	// The pull lets go this close (cm) to the stop point
+	UPROPERTY(EditDefaultsOnly, Category = "Grapple|PullIn", meta = (ClampMin = "0"))
+	float PullInArriveDistance=60.f;
+
+	// Time (s) on top of what the pull should take before it lets go anyway, when something blocks the way
+	UPROPERTY(EditDefaultsOnly, Category = "Grapple|PullIn", meta = (ClampMin = "0"))
+	float PullInTimeSlack=0.5f;
+
+	// Server: how far (cm) the client's stop point may be from the one the server works out from the surface
+	UPROPERTY(EditDefaultsOnly, Category = "Grapple|PullIn", meta = (ClampMin = "0"))
+	float ServerPullTargetTolerance=50.f;
+
 	// Visuals
 
 	// Looping cue while hooked. Location = anchor, Normal = anchor surface normal, RawMagnitude = hook flight time,
@@ -924,18 +996,30 @@ public:
 	FGrappleSwing2Tuning Swing;
 
 	// Read-only swing state for animation or UI, works on the owner and the server. During a ship reel: the moving deck
-	// anchor (the rope end follows the ship), the distance to it, taut
+	// anchor (the rope end follows the ship), the distance to it, taut. During a pull-in: the hooked surface point, the
+	// distance to it, taut
 	UFUNCTION(BlueprintPure, Category = "Grapple")
 	static bool GetGrappleSwing2State(const ACharacter* Character, FVector& OutAnchor, float& OutRopeLength, bool& bOutTaut);
 
 	// Where the character is in the swing, from the angle to the anchor along its direction of motion:
 	// -1 where the rope caught (and while the hook is still flying), 0 straight below the anchor, 1 where the auto release
 	// lets go (the arc end angle, or earlier when the swing runs out of speed). Negative while heading toward the bottom
-	// and positive once past it, so steering keeps it right. False when there is no swing. A ship reel has no arc: -1
-	// (the pose where the rope pulls) for its whole length.
+	// and positive once past it, so steering keeps it right. False when there is no swing. A ship reel or a pull-in has
+	// no arc: -1 (the pose where the rope pulls) for its whole length.
 	// Works on the owner and the server, like GetGrappleSwing2State
 	UFUNCTION(BlueprintPure, Category = "Grapple")
 	static bool GetGrappleSwing2Phase(const ACharacter* Character, float& OutPhase);
+
+	// True while the character is being pulled in to a lower surface (after the hook arrives, until it lets go), for a
+	// pull-in or landing roll animation. Works on the owner and the server, like GetGrappleSwing2State
+	UFUNCTION(BlueprintPure, Category = "Grapple")
+	static bool IsGrapplePullingIn(const ACharacter* Character);
+
+	// Turns the pull-in (bPullInLowerTargets) on or off for every GA_GrappleSwing2 the actor's ability system has, on this
+	// machine. Call it on the server and on the owning client: the client's value decides the search, the server's value
+	// its check. False when the actor has no GA_GrappleSwing2 yet (the ability not given).
+	UFUNCTION(BlueprintCallable, Category = "Grapple", meta = (DefaultToSelf = "Actor"))
+	static bool SetGrapplePullInEnabled(AActor* Actor, bool bEnabled);
 
 	virtual bool CanActivateAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo* ActorInfo, const FGameplayTagContainer* SourceTags = nullptr, const FGameplayTagContainer* TargetTags = nullptr, FGameplayTagContainer* OptionalRelevantTags = nullptr) const override;
 
@@ -990,6 +1074,13 @@ private:
 	// The static rope traces, past the ship and every actor attached to it (its turrets' hit boxes are WorldDynamic)
 	bool TraceStaticPastShip(const FVector& Start, const FVector& End, const AActor* Ship, FHitResult& OutHit) const;
 	bool ServerValidateReel(const FGameplayAbilityTargetData_GrappleSwing2& Data) const;
+
+	// Pull-in (lower targets)
+	// Crosshair hit on a surface at least PullInMinDepth below the feet: geometry the rope sees, in range, the rope clear
+	bool EvaluatePullInHit(const FHitResult& Hit, const FGS2SearchCtx& Ctx, FGS2AnchorCandidate& Out) const;
+	// Where the capsule stops: off the hooked point along the surface normal by the capsule's extent that way plus PullInStopGap
+	FVector GetPullTarget(const FVector& Anchor, const FVector& Normal, const FVector& Up) const;
+	bool ServerValidatePull(const FGameplayAbilityTargetData_GrappleSwing2& Data) const;
 	// Server: the client's source time now for a reel that starts at ClientStartTime
 	float GetServerReelTime(float ClientStartTime) const;
 	TSharedPtr<FRootMotionSource> MakeReelSource(const FGameplayAbilityTargetData_GrappleSwing2& Data) const;
