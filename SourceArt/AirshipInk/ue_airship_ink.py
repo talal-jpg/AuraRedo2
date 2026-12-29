@@ -221,7 +221,8 @@ def main(look=None):
         if touched:
             unreal.log_error("AirshipInk: the ship's meshes are NOT saved. Restart the editor without saving to drop the half-finished changes.")
         return False
-    log("done, the ship wears %s. Open StartupMap and look at it from the ice, from the deck and from far away." % (look or "the look MI_AirshipInk_Look points to"))
+    log("done, the ship wears %s. Open StartupMap and look at it from the ice, from the deck and from far away."
+        % unreal.load_asset(CURRENT).get_editor_property("parent").get_name())
     return True
 
 
