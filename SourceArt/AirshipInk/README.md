@@ -35,7 +35,8 @@ stopped:
 
 It imports the pages, builds the material and puts it on the hull, its details, the moving parts, the props and the turrets. It copies
 the assets it changes to `Saved/AirshipInk/backup_<time>` first, and stops without changing anything if the second round of details
-is not in the project. Running it again is safe and keeps the values you changed in the instances.
+is not in the project. Running it again is safe and keeps the values you changed in the instances. Importing the ship itself again
+puts the old materials back on it, so run this script once more after that.
 
 | In `/Game/Assets/MyShip/Drivable/Materials` | What |
 |---|---|
@@ -48,8 +49,8 @@ The old look stays in the project. `LOOK = "today"` at the top of the script put
 
 **State:** the script runs through against a stand-in for the editor, and the material's code compiles as HLSL (glslang). It has not
 run in Unreal yet. After the first run compare `stat gpu` with the old material and look at the ship in StartupMap from the ice,
-from the deck and from far away. `Docs/Airship/scripts/ue/as_93_r3_verify.py` expects the old materials on the ship, so it reports them as
-missing afterwards.
+from the deck and from far away. The ship's own checks in `Docs/Airship/scripts/ue` (`as_93_r3_verify.py`, `as_96_r3_pie_mp.py`) accept
+the old and the new look, as long as the whole ship wears the same one.
 
 ## Tune it
 
