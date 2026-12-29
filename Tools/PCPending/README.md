@@ -41,13 +41,15 @@ than 9 GB of memory is free. It never closes an editor that it did not start.
    | `burrower` | #26 | hose bodies and joints into PA_Burrower, CR_Burrower rebuilt from it, drop test, hoses move like before |
    | `airship_look` | #32 | second round of plates, pipes and rivets: textures, material, meshes, hull detail |
    | `airship_rig` | #27 | rig bodies and joints into PA_Airship, CR_Airship rebuilt from it and measured |
+   | `airship_ink` | #30 | the ship's new paint: textures, material, on the hull, its details, moving parts, props and turrets. Again after every `airship_look`, which puts the old materials back |
    | `ink` | #30 | high-poly sentinel, comic look of the sentinels and the Burrower, 23 points per tentacle |
    | `jetpack` | #32 | jetpack meshes, textures, materials, foot sockets on the mech |
    | `jetpack_bp` | #32 | the packs on BP_MyCharMech (skipped when AuraRedo3 has its own changes in that Blueprint) |
 
    A job is committed and pushed when all its checks pass. When one fails, its files are put back (the changed ones are
-   kept in `_PendingRun/failed`) and the next job starts.
-5. Runs the play-tests that exist in `Docs/`, a short test of everything together, and takes pictures of the new looks.
+   kept in `_PendingRun/failed`) and the next job starts. `airship_ink` needs `airship_look`, `jetpack_bp` needs `jetpack`.
+5. Runs the play-tests that exist in `Docs/`, a short test of everything together, and takes pictures of the new looks in the
+   light of StartupMap, for which they are made.
 6. Writes the report, pushes it to `Docs/PCPending/runs/`, and releases the lock.
 
 Everything goes to the branch `claude/project-thread-7wq1l2`. `redo3` is never pushed to and no pull request is merged.
@@ -56,6 +58,8 @@ Everything goes to the branch `claude/project-thread-7wq1l2`. `redo3` is never p
 
 * Disk: about 6 GB free with an existing work copy, 14 GB for a new one. When it is short, the run stops before it starts and
   lists what takes the space (`_PendingRun/local/disk.txt`). It deletes nothing.
+* The disk may hang somewhere else than at `/mnt/new_partition`, for example after a new system. The script finds it by itself
+  once it is open in the Files app; put the script into any folder then. `--check` names the disks that are not open.
 * The airship job needs `Saved/Airship/part_bounds.json`, a measurement that is not in the repository. It is taken from
   `_AirshipWork`; when it is gone, Blender measures the rig file again.
 * A pull request that does not compile can get a small fix without touching its branch: put a patch in

@@ -31,6 +31,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -68,6 +69,7 @@ CFG = {
     'wait_hours': 12.0,                       # how long to wait for your own Unreal to close / the lock to be free
     'build_jobs': 4,
     'time_factor': 1.0,                       # multiplies every time limit
+    'mounts': '/proc/mounts',                 # where the disks of this PC hang
     'poll': 0.3, 'tick': 1.0,                 # seconds between looks (the offline test makes them small)
     'idle_s': 10,                             # shader compilers quiet this long = ready
     'play_poll': 30.0,
@@ -77,6 +79,7 @@ CFG = {
 UE_NAMES = ('UnrealEditor', 'UnrealBuildTool', 'CrashReportClientEditor', 'CrashReportClient')
 HELPER_H = 'Source/Aura/Public/PendingEditorHelper.h'
 HELPER_CPP = 'Source/Aura/Private/PendingEditorHelper.cpp'
+DISK = '/mnt/new_partition'       # where the scripts in the repo expect the disk
 SCRIPT_DIRS = ('Docs/Airship/scripts', 'Docs/Burrower/scripts', 'Docs/BeamSplash/scripts')
 COPY_NAMES = re.compile(r'(?:_AirshipWork|_BurrowerWork|_BeamSplashWork)(?![A-Za-z0-9_])')
 LFS_HEAD = b'version https://git-lfs.github.com/spec/v1'
@@ -147,6 +150,25 @@ def free_gb(path):
     while path and not os.path.exists(path):
         path = os.path.dirname(path)
     return shutil.disk_usage(path or '/').free / GB
+
+
+def has_projects(cfg, root=None):
+    return any(os.path.isdir(os.path.join(root or cfg['root'], n)) for n in [cfg['main_copy']] + cfg['copies'])
+
+
+def find_disk(cfg):
+    """The disk with the projects can hang somewhere else than before (a new system, or opened in the Files app): the settings
+    are changed to that place then. Returns a line about it, or ''."""
+    old, name = os.path.split(cfg['root'])
+    if has_projects(cfg):
+        return ''
+    for new in [l.split(' ')[1].replace('\\040', ' ') for l in read(cfg['mounts']).split('\n') if l.startswith('/')] + [os.path.expanduser('~')]:
+        if has_projects(cfg, os.path.join(new, name)):
+            def there(v):
+                return [there(x) for x in v] if isinstance(v, list) else os.path.join(new, v[len(old) + 1:]) if str(v).startswith(old + '/') else v
+            cfg.update((k, there(v)) for k, v in list(cfg.items()))
+            return 'The disk with the projects hangs at %s now, not at %s: I use it there' % (new, old)
+    return ''
 
 
 def ram_gb():
@@ -241,7 +263,7 @@ def desktop_env(cfg):
 
 
 # ---------------------------------------------------------------------------------------------------- texts
-JOB_ORDER = ['burrower', 'airship_look', 'airship_rig', 'ink', 'jetpack', 'jetpack_bp']
+JOB_ORDER = ['burrower', 'airship_look', 'airship_rig', 'airship_ink', 'ink', 'jetpack', 'jetpack_bp']
 RETRY = ('airship_look',)        # its size checks can fail while textures still load, so a second try is worth it
 
 HELPER_H_TEXT = '''// Made by Tools/PCPending/run_pending.py for one run, removed at its end. Never commit it.
@@ -315,17 +337,18 @@ PEND_KEEP += [unreal.load_asset('/Game/Assets/MyShip/Drivable/SK_Airship'), unre
 print('INFO: %d ship assets loaded' % len([a for a in PEND_KEEP if a]))
 '''
 
-ENEMY_INK = r'''
+INK = r'''
 import importlib.util, os, sys, unreal
-def pend_ink():
-    p = os.path.join(os.path.abspath(unreal.Paths.project_dir()), 'SourceArt/EnemyInk/ue_enemy_ink.py')
-    spec = importlib.util.spec_from_file_location('ue_enemy_ink', p)       # not run as a script: main() is called below
+def pend_ink(name, folder, **k):
+    p = os.path.join(os.path.abspath(unreal.Paths.project_dir()), 'SourceArt', folder, name + '.py')
+    spec = importlib.util.spec_from_file_location(name, p)       # not run as a script: main() is called below
     m = importlib.util.module_from_spec(spec)
-    sys.modules['ue_enemy_ink'] = m
+    sys.modules[name] = m
     spec.loader.exec_module(m)
-    print('RESULT: %s' % ('PASS' if m.main(sentinel=True, burrower=True) else 'FAIL, the reason is in the log'))
-pend_ink()
+    print('RESULT: %s' % ('PASS' if m.main(**k) else 'FAIL, the reason is in the log'))
 '''
+ENEMY_INK = INK + "pend_ink('ue_enemy_ink', 'EnemyInk', sentinel=True, burrower=True)\n"
+SHIP_INK = INK + "pend_ink('ue_airship_ink', 'AirshipInk')\n"
 
 TENTACLES = r'''
 import unreal
@@ -577,22 +600,35 @@ pend_count()
 
 PHOTO_SET = r'''
 import math, os, unreal
+def pend_moon(actors):
+    """where the brightest directional light of the map shines from, as a yaw; None when there is none"""
+    best = None
+    for a in actors:
+        c = a.get_component_by_class(unreal.DirectionalLightComponent) if isinstance(a, unreal.DirectionalLight) else None
+        if c and c.is_visible() and (best is None or c.get_editor_property('intensity') > best[0]):
+            f = a.get_actor_forward_vector()
+            best = (c.get_editor_property('intensity'), math.degrees(math.atan2(-f.y, -f.x)))
+    return best[1] if best else None
 def pend_photo_set():
     eas = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
     w = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_editor_world()
-    for a in list(eas.get_all_level_actors()):
+    there = list(eas.get_all_level_actors())
+    moon = pend_moon(there)
+    for a in there:
         if a.get_actor_label().startswith('TEMP_PEND_'):
             eas.destroy_actor(a)
-    lo, hi, x = None, None, 0.0
+    up = 60000.0          # 600 m above the map: nothing is in the way, and the map's own moon, sky and colour grading light it
+    lo, hi, x, placed = None, None, 0.0, []
     for i, p in enumerate(PH['assets']):
         o = unreal.load_asset(p)
         if o is None:
             print('FAIL: %s is not there' % p)
             return
-        a = eas.spawn_actor_from_object(o, unreal.Vector(0.0, 0.0, PH.get('height', 0.0)), unreal.Rotator(0.0, 0.0, PH.get('turn', 0.0)))
+        a = eas.spawn_actor_from_object(o, unreal.Vector(0.0, 0.0, up), unreal.Rotator(0.0, 0.0, 0.0))
         a.set_actor_label('TEMP_PEND_%d' % i)
+        placed.append(a)
         c, e = a.get_actor_bounds(False)
-        a.set_actor_location(unreal.Vector(0.0, x + e.y - c.y if i else 0.0, 2.0 * PH.get('height', 0.0) - (c.z - e.z) if not PH.get('keep_z') else PH.get('height', 0.0)), False, True)
+        a.set_actor_location(unreal.Vector(0.0, x + e.y - c.y if i else 0.0, 2.0 * up - (c.z - e.z)), False, True)
         c, e = a.get_actor_bounds(False)
         x = c.y + e.y * 1.25
         lo = [min(l, v) for l, v in zip(lo or [1e12] * 3, (c.x - e.x, c.y - e.y, c.z - e.z))]
@@ -603,15 +639,31 @@ def pend_photo_set():
     fov, yaw, pitch = PH.get('fov', 40.0), math.radians(PH.get('yaw', 30.0)), math.radians(PH.get('pitch', 12.0))
     d = 0.62 * size / math.tan(math.radians(fov) / 2.0) + 50.0
     frm = unreal.Vector(at.x + d * math.cos(yaw) * math.cos(pitch), at.y + d * math.sin(yaw) * math.cos(pitch), at.z + d * math.sin(pitch))
+    # everything turns together until the moon stands this far to the side of the camera: 35 = light from the front, 150 = from behind
+    turn = 0.0 if moon is None else moon - PH.get('side', 35.0) - PH.get('yaw', 30.0)
+    def spin(v):
+        c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+        return unreal.Vector(v.x * c - v.y * s, v.x * s + v.y * c, v.z)
+    for a in placed:
+        a.set_actor_location_and_rotation(spin(a.get_actor_location()), unreal.Rotator(0.0, 0.0, turn), False, True)
+    at, frm = spin(at), spin(frm)
     cap = eas.spawn_actor_from_class(unreal.SceneCapture2D, frm, unreal.MathLibrary.find_look_at_rotation(frm, at))
     cap.set_actor_label('TEMP_PEND_camera')
     rt = unreal.RenderingLibrary.create_render_target2d(w, 1600, 900, unreal.TextureRenderTargetFormat.RTF_RGBA8)
     cc = cap.capture_component2d
     for k, v in (('texture_target', rt), ('capture_source', unreal.SceneCaptureSource.SCS_FINAL_COLOR_LDR), ('always_persist_rendering_state', True), ('fov_angle', float(fov))):
         cc.set_editor_property(k, v)
+    try:                  # a capture leaves Lumen out unless it is told to use it
+        pp = cc.get_editor_property('post_process_settings')
+        for k, v in (('override_dynamic_global_illumination_method', True), ('dynamic_global_illumination_method', unreal.DynamicGlobalIlluminationMethod.LUMEN),
+                     ('override_reflection_method', True), ('reflection_method', unreal.ReflectionMethod.LUMEN)):
+            pp.set_editor_property(k, v)
+        cc.set_editor_property('post_process_settings', pp)
+    except Exception as e:
+        print('INFO: pictures without Lumen: %r' % e)
     cc.capture_scene()
     globals()['PEND_CAM'] = (w, cc, rt)
-    print('PASS: set up %s' % PH['name'])
+    print('PASS: set up %s, the moon at yaw %s' % (PH['name'], moon))
 pend_photo_set()
 '''
 PHOTO_TAKE = r'''
@@ -630,14 +682,17 @@ PHOTOS = [
     ('mech_back', {'assets': [PEND_MECH], 'yaw': 200.0, 'pitch': 12.0, 'zoom': 0.75, 'focus': (0.5, 0.5, 0.6)}),
     ('mech_front', {'assets': [PEND_MECH], 'yaw': 25.0, 'pitch': 8.0}),
     ('mech_feet', {'assets': [PEND_MECH], 'yaw': 215.0, 'pitch': 14.0, 'zoom': 0.35, 'focus': (0.5, 0.5, 0.12)}),
-    ('sentinel', {'assets': [PEND_SM + 'Head', PEND_SM + 'Far'], 'height': 300.0, 'yaw': 25.0}),
-    ('sentinel_close', {'assets': [PEND_SM + 'Head'], 'height': 300.0, 'yaw': 10.0, 'pitch': 5.0, 'zoom': 0.6}),
-    ('burrower', {'assets': ['/Game/Assets/Enemies/Burrower/SK_Burrower'], 'height': 200.0, 'yaw': 40.0, 'pitch': 18.0}),
-    ('burrower_head', {'assets': ['/Game/Assets/Enemies/Burrower/SK_Burrower'], 'height': 200.0, 'yaw': 25.0, 'zoom': 0.4, 'focus': (0.92, 0.5, 0.5)}),
-    ('airship_side', {'assets': [PEND_SHIP], 'height': 3000.0, 'yaw': 90.0, 'pitch': 6.0}),
-    ('airship_front', {'assets': [PEND_SHIP], 'height': 3000.0, 'yaw': 35.0, 'pitch': 14.0}),
-    ('airship_plates', {'assets': [PEND_SHIP], 'height': 3000.0, 'yaw': 80.0, 'pitch': 4.0, 'zoom': 0.3, 'focus': (0.45, 0.5, 0.4)}),
-    ('airship_deck', {'assets': [PEND_SHIP], 'height': 3000.0, 'yaw': 150.0, 'pitch': 35.0, 'zoom': 0.6}),
+    ('sentinel', {'assets': [PEND_SM + 'Head', PEND_SM + 'Far'], 'yaw': 25.0}),
+    ('sentinel_close', {'assets': [PEND_SM + 'Head'], 'yaw': 10.0, 'pitch': 5.0, 'zoom': 0.6}),
+    ('burrower', {'assets': ['/Game/Assets/Enemies/Burrower/SK_Burrower'], 'yaw': 40.0, 'pitch': 18.0}),
+    ('burrower_head', {'assets': ['/Game/Assets/Enemies/Burrower/SK_Burrower'], 'yaw': 25.0, 'zoom': 0.4, 'focus': (0.92, 0.5, 0.5)}),
+    ('airship_side', {'assets': [PEND_SHIP], 'yaw': 90.0, 'pitch': 6.0}),
+    ('airship_front', {'assets': [PEND_SHIP], 'yaw': 35.0, 'pitch': 14.0}),
+    ('airship_plates', {'assets': [PEND_SHIP], 'yaw': 80.0, 'pitch': 4.0, 'zoom': 0.3, 'focus': (0.45, 0.5, 0.4)}),
+    ('airship_deck', {'assets': [PEND_SHIP], 'yaw': 150.0, 'pitch': 35.0, 'zoom': 0.6}),
+    ('airship_below', {'assets': [PEND_SHIP], 'yaw': 60.0, 'pitch': -22.0}),
+    ('airship_shade', {'assets': [PEND_SHIP], 'yaw': 90.0, 'pitch': 6.0, 'side': 150.0}),
+    ('airship_far', {'assets': [PEND_SHIP], 'yaw': 60.0, 'pitch': 5.0, 'zoom': 6.0}),
 ]
 
 # .... the play-tests that other threads wrote, in the order in which they tell most
@@ -648,7 +703,7 @@ _BWT = dict(map=_START, listen=True, result='Saved/Burrower/pie_result.json', st
 _BSP = dict(map='/Game/MechSentinel/Demo/L_MechSentinelDemo', status=_BS + 'bs_status.py', done='done True', stop=_BS + 'bs_stop.py', minutes=25)
 PLAYS = [
     dict(key='smoke', title='All together: Blueprints, caves, network, a ship', map=_START, listen=True, fn='play_smoke'),
-    dict(key='photos', title='Pictures of the new looks', map='', fn='play_photos'),
+    dict(key='photos', title='Pictures of the new looks', map=_START, fn='play_photos'),
     dict(_BWT, key='burrower', title='Burrower: chase, hoses, damage, death, respawn', arm=_BW + 'bw_pie_test.py'),
     dict(key='airship_solo', title='Airship alone: guns, turrets, stairs, flying', map=_SHIP, arm=_AS + 'as_95_r3_pie_solo.py', armed=('RESULT: ARMED',),
          sets={'AS59_ONLY': (), 'AS59_SCHEME': 3, 'AS59_AIM_SCHEME': 0, 'AS59_DRIFT_SCHEMES': (3, 1, 0), 'AS95_ONLY': ()}, status=_AS + 'as_59s_status.py',
@@ -683,6 +738,8 @@ HANDS = {
     '28': ['L_MechSentinelDemo with `log LogGunShoot Verbose` and `log LogMySplashDamage Verbose`: bounced bullets do less damage each time (28, 19.6, 13.7).'],
     '29': ['Fly a ship along the path in StartupMap: the path grows ahead of it (the log says "grows the path").'],
     '30': ['The look of the sentinels and the Burrower from near and far in StartupMap, the frame time with a full swarm, how the longer tentacles move.',
+           'The ship in its new paint in StartupMap: from the ice, from the deck and from far away, and `stat gpu` next to it. Two more looks are in the project: '
+           'pick another Parent in `MI_AirshipInk_Look`. `LOOK = "today"` in `SourceArt/AirshipInk/ue_airship_ink.py` puts the old paint back.',
            '`mech.Swarm.NetBudgetLog 1` with a client: compare with `net.DisableBandwithThrottling 1`.'],
     '31': ['Run and fly through a cave (one comes after 3 to 6 pieces of path): both tracks reach the other end, camera and grapple work inside.'],
     '32': ['The jetpacks on the mech: size, place, look. The flames still sit where the old pack had them: hang them on the sockets `Nozzle_L`, `Nozzle_R` and `Nozzle`.',
@@ -701,6 +758,7 @@ class Run:
     def __init__(self, cfg, args=None):
         self.cfg = cfg
         self.args = args
+        self.moved = find_disk(cfg)
         self.root = cfg['root']
         self.dir = cfg['run_dir'] or os.path.join(self.root, '_PendingRun')
         self.main = os.path.join(self.root, cfg['main_copy'])
@@ -825,7 +883,8 @@ class Run:
     # .... outside programs
     def run(self, args, cwd=None, timeout=600, env=None, log=None, soft=False):
         """runs a program to its end; returns (exit code, output). Exit code 124 = took too long."""
-        path = log or self.path('logs', 'cmd_%d_%d.tmp' % (os.getpid(), next(self.count)))
+        logs = self.path('logs') if os.path.isdir(self.dir) else tempfile.gettempdir()      # --check makes no folder of its own
+        path = log or os.path.join(logs, 'pending_cmd_%d_%d.tmp' % (os.getpid(), next(self.count)))
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, 'wb') as f:
             try:
@@ -984,12 +1043,18 @@ class Run:
         L.append('This script: %s' % hashlib.sha1(b'blob %d\0' % len(raw) + raw).hexdigest()[:10])
         L.append('PC on for %s; free memory %.1f GB; free disk on %s: %.1f GB, on the home disk: %.1f GB'
                  % (dur(time.time() - boot_time()), ram_gb(), self.root, free_gb(self.root), free_gb(os.path.expanduser('~'))))
+        if self.moved:
+            L.append(self.moved)
         if ram_gb() < c['min_ram_gb']:
             L.append('  the editor starts when %.0f GB of memory are free: closing the browser helps' % c['min_ram_gb'])
         if free_gb(os.path.expanduser('~')) < 2:
             L.append('  the home disk is almost full: Unreal keeps its shader cache there')
         ed = os.path.join(c['engine'], 'Engine/Binaries/Linux/UnrealEditor')
-        for p, what in ((self.root, 'the projects folder'), (ed, 'the Unreal editor'), (self.build_sh(), 'the Unreal build script')):
+        if not has_projects(c):
+            bad.append('the project is not in %s%s' % (self.root, self.closed_disks()))
+        elif not os.access(self.root, os.W_OK):
+            bad.append('%s belongs to another user of this PC: nothing can be written there' % self.root)
+        for p, what in ((ed, 'the Unreal editor'), (self.build_sh(), 'the Unreal build script')):
             if not os.path.exists(p):
                 bad.append('%s is missing: %s' % (what, p))
         for t, need in (('git', 1), ('git-lfs', 1), ('systemd-inhibit', 0), ('systemd-run', 0), ('xwininfo', 0), ('import', 0)):
@@ -1027,6 +1092,12 @@ class Run:
         else:
             L.append('Pushing from this PC: ' + ('works' if prc == 0 else 'does NOT work, the results would stay on the PC: %s' % pout.strip()[-200:]))
         return L, bad
+
+    def closed_disks(self):
+        """names the disks of this PC that hang nowhere: the project may be on one of them"""
+        rows = [l.split(' ') for l in self.run(['lsblk', '-rnpo', 'NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT'], timeout=10)[1].split('\n')]
+        shut = [' '.join(x for x in r[:4] if x) for r in rows if len(r) == 5 and not r[4] and r[2] not in ('', 'swap', 'crypto_LUKS', 'LVM2_member')]
+        return '. These disks are not open: %s. Click the one with the project in the Files app once' % ', '.join(shut) if shut else ''
 
     def disk_list(self, timeout=300, total=1800):
         """what takes the space, for a person to choose from; nothing is deleted by this script"""
@@ -1301,6 +1372,7 @@ class Run:
     def localize(self):
         """the scripts name the work copies of the threads that wrote them: point them at this copy (never committed)"""
         name = os.path.basename(self.wc)
+        disk = [(a, b) for a, b in ((DISK + '/UnrealProjects', self.root), (DISK + '/5.8', self.cfg['engine']), (DISK, os.path.dirname(self.root))) if a != b]
         done = []
         for rel in self.git('ls-files', '-z', '--', *SCRIPT_DIRS).split('\0'):
             p = os.path.join(self.wc, rel)
@@ -1312,6 +1384,8 @@ class Run:
                 continue
             t = raw.decode('utf-8', 'surrogateescape')
             n = COPY_NAMES.sub(name, t)
+            for a, b in disk:
+                n = n.replace(a + '/', b + '/')
             if n != t:
                 done.append(rel)
                 self.st['localized'] = done
@@ -1814,16 +1888,20 @@ class Run:
             raise EditorGone('the editor did not start: %s' % e)
         if 'alive' not in out:
             raise EditorGone('the editor answered: ' + out[:200])
-        # shaders: the first start of a new build compiles for long
-        end, quiet = time.time() + self.limit(5400 if first else 1800), 0
         self.now('waiting for the editor to finish compiling shaders')
-        while time.time() < end and quiet < self.cfg['idle_s']:
+        done = self.shaders(5400 if first else 1800, self.cfg['idle_s'])         # the first start of a new build compiles for long
+        self.st['warm'] = True
+        self.log('editor ready after %s%s' % (dur(time.time() - t), '' if done else ' (still compiling shaders)'))
+
+    def shaders(self, limit, ticks):
+        """waits until no shader compiler ran for this many looks; False when they still run at the end"""
+        end, quiet = time.time() + self.limit(limit), 0
+        while time.time() < end and quiet < ticks:
             self.check(soft=False)
             self.ed_ok()
             quiet = 0 if procs(('ShaderCompileWorker',)) else quiet + 1
             time.sleep(self.cfg['tick'])
-        self.st['warm'] = True
-        self.log('editor ready after %s%s' % (dur(time.time() - t), '' if quiet else ' (still compiling shaders)'))
+        return quiet >= ticks
 
     def ed_ok(self):
         for n in sorted(self.crashes() - self.crash0):
@@ -1972,6 +2050,18 @@ class Run:
             self.cur.setdefault('hints', []).append('%s: %s' % (title, bad))
         return out
 
+    def logged(self, title, code, timeout, words, need=()):
+        """a step whose script reports in the editor's log: those lines go into the report folder, its errors into the status"""
+        pos = self.ulog()[1]
+        try:
+            self.step(title, code=code, timeout=timeout, need=need)
+        except StepFailed as e:
+            time.sleep(2 * self.cfg['tick'])              # the editor writes its log a moment later
+            why = re.findall(r'LogPython: Error: (.*)', self.ulog(pos)[0])
+            raise type(e)('%s%s' % (e, ' (%s)' % ' | '.join(w.strip()[:300] for w in why[:3]) if why else ''))
+        finally:
+            self.keep(title + ': log', '\n'.join(l for l in self.ulog(pos)[0].split('\n') if any(w in l for w in words)))
+
     def keep(self, title, text, ext='txt'):
         """puts an output into the report folder"""
         self.n_keep = getattr(self, 'n_keep', 0) + 1
@@ -2013,8 +2103,9 @@ class Run:
         if n:
             self.log('undone %s (%s): %d files put back, their changed versions are in %s' % (job['key'], why, n, self.path('failed')))
 
-    def job(self, key, title, fn, marker, allow, inputs, msg):
-        """runs one editor job. All its checks pass: commit and push. One fails: everything it changed is put back."""
+    def job(self, key, title, fn, marker, allow, inputs, msg, after=None, follow=False):
+        """runs one editor job. All its checks pass: commit and push. One fails: everything it changed is put back.
+        after: only when that other job is done; follow: and again each time that one ran again"""
         J = self.st['jobs'].setdefault(key, {})
         J.update(title=title, order=JOB_ORDER.index(key))
         only = getattr(self.args, 'only', None)
@@ -2023,7 +2114,13 @@ class Run:
         if not self.exists(marker):
             J.update(status='skipped', note='its pull request is not in the build')
             return False
-        sig = hashlib.sha1(' '.join(self.git_look(self.wc, 'rev-parse', '-q', '--verify', 'HEAD:' + p)[1].strip() for p in inputs).encode()).hexdigest()
+        first = self.st['jobs'].get(after) or {}
+        if after and first.get('status') != 'done':
+            if J.get('status') != 'done':
+                J.update(status='skipped', note='it builds on "%s", which is not done' % first.get('title', after))
+            return False
+        sig = hashlib.sha1((' '.join(self.git_look(self.wc, 'rev-parse', '-q', '--verify', 'HEAD:' + p)[1].strip() for p in inputs)
+                            + ' %s' % (first.get('at') if follow else '')).encode()).hexdigest()
         if J.get('status') == 'done' and J.get('sig') == sig and key not in (getattr(self.args, 'redo', None) or []):
             self.log('%s: already done' % title)
             return False
@@ -2038,7 +2135,7 @@ class Run:
             try:
                 fn()
                 done = self.finish_job(key, title, allow, msg)
-                J.update(status='done', sig=sig, note=done, took=int(time.time() - t))
+                J.update(status='done', sig=sig, note=done, took=int(time.time() - t), at='%.2f' % time.time())
                 self.save()
                 return True
             except Stopped:
@@ -2190,26 +2287,20 @@ class Run:
             self.step('Ship, new rig: physics settings', U + 'as_15a_rig_physics_dump.py', sets={'AS15A_TAG': 'after'}, timeout=300, need=('RESULT:',))
             self.step('Ship: the rig moves right', U + 'as_13_cr_eval.py', timeout=900, need=('RESULT:',))
 
-    # .... comic look of the enemies (pull request 30)
+    # .... comic look of the ship and of the enemies (pull request 30)
+    def job_airship_ink(self):
+        with self.editor():
+            self.logged('Ship: comic look', SHIP_INK, 2400, ('AirshipInk', 'LogPython: Error', 'LogMaterial: '), ('RESULT: PASS',))
+
     def job_ink(self):
         with self.editor():
-            pos = self.ulog()[1]
-            try:
-                self.step('Enemies: comic look on the sentinels and the Burrower', code=ENEMY_INK, timeout=2400, need=('RESULT: PASS',))
-            finally:
-                t = self.ulog(pos)[0]
-                self.keep('Enemies comic look log', '\n'.join(l for l in t.split('\n') if 'EnemyInk' in l or 'LogPython: Error' in l or 'LogMaterial: ' in l))
+            self.logged('Enemies: comic look on the sentinels and the Burrower', ENEMY_INK, 2400, ('EnemyInk', 'LogPython: Error', 'LogMaterial: '), ('RESULT: PASS',))
             self.step('Enemies: 23 points per tentacle', code=TENTACLES, timeout=120)
 
     # .... the mech's jetpacks (pull request 32)
     def job_jetpack(self):
         with self.editor():
-            pos = self.ulog()[1]
-            try:
-                self.step('Jetpacks: meshes, textures, materials, foot sockets', code=JETPACK_IMPORT, timeout=1200)
-            finally:
-                t = self.ulog(pos)[0]
-                self.keep('Jetpacks import log', '\n'.join(l for l in t.split('\n') if 'Jetpack' in l or 'M_MasterMech' in l or 'LogPython: ' in l))
+            self.logged('Jetpacks: meshes, textures, materials, foot sockets', JETPACK_IMPORT, 1200, ('Jetpack', 'M_MasterMech', 'LogPython: '))
 
     def job_jetpack_bp(self):
         rel = 'Content/Level/MechChar/BP_MyCharMech.uasset'
@@ -2217,7 +2308,7 @@ class Run:
         if os.path.exists(a):
             head = self.git_look(self.wc, 'show', 'HEAD:' + rel)[1]
             m = re.search(r'oid sha256:([0-9a-f]{64})', head)
-            if m and sha256(a) != m.group(1) and self.st['jobs'].get('jetpack_bp', {}).get('status') != 'done':
+            if m and sha256(a) != m.group(1):
                 raise Skip('you have your own changes in BP_MyCharMech in %s, so I did not touch it: the packs are imported, hanging them '
                                  'on the mech is left for the version you want to keep' % self.cfg['main_copy'])
         with self.editor():
@@ -2235,14 +2326,16 @@ class Run:
                  [S], ['Docs/Airship/scripts/ue/as_12_control_rig.py', 'Docs/Airship/scripts/ue/as_15_pa_rig_bodies.py',
                        'Docs/Airship/scripts/ue/as_rig_bodies.py', 'Docs/Airship/scripts/ue/as_15a_rig_physics_dump.py'],
                  'Airship: rig bodies and joints in PA_Airship, CR_Airship imports them')
+        self.job('airship_ink', 'Comic look for the airship (#30)', self.job_airship_ink, 'SourceArt/AirshipInk/ue_airship_ink.py',
+                 [S], ['SourceArt/AirshipInk', 'SourceArt/EnemyInk/ue_ink.py'], 'Airship: comic look, yellow and rust painted like the mech',
+                 after='airship_look', follow=True)          # the ship import puts the old materials back on
         self.job('ink', 'Comic look for the sentinels and the Burrower (#30)', self.job_ink, 'SourceArt/EnemyInk/ue_enemy_ink.py',
                  [E + 'EnemyInk/', E + 'Burrower/', 'Content/MechSentinel/'], ['SourceArt/EnemyInk', 'SourceArt/MechSentinel', 'SourceArt/Burrower'],
                  'Enemies: high-poly sentinel and comic look for the sentinels and the Burrower')
         self.job('jetpack', 'Jetpack meshes and foot sockets (#32)', self.job_jetpack, 'SourceArt/MechJetpack/ue_import_mech_jetpack.py',
                  [L + 'JetPack/', 'Content/Assets/Characters/Mech/'], ['SourceArt/MechJetpack'], 'Mech: import the back and foot jetpacks')
-        if self.st['jobs'].get('jetpack', {}).get('status') == 'done':
-            self.job('jetpack_bp', 'Jetpacks on BP_MyCharMech (#32)', self.job_jetpack_bp, 'SourceArt/MechJetpack/ue_import_mech_jetpack.py',
-                     [L + 'BP_MyCharMech.uasset'], ['SourceArt/MechJetpack'], 'BP_MyCharMech: new back pack and the two foot jets')
+        self.job('jetpack_bp', 'Jetpacks on BP_MyCharMech (#32)', self.job_jetpack_bp, 'SourceArt/MechJetpack/ue_import_mech_jetpack.py',
+                 [L + 'BP_MyCharMech.uasset'], ['SourceArt/MechJetpack'], 'BP_MyCharMech: new back pack and the two foot jets', after='jetpack')
         if self.exists('Docs/Airship/scripts/ue/as_93_r3_verify.py') and 'done' in [self.st['jobs'].get(k, {}).get('status') for k in ('airship_look', 'airship_rig')]:
             self.verify_airship()
 
@@ -2491,7 +2584,7 @@ class Run:
         return json.loads(m.group(1)) if m else {'error': out.strip()[-300:]}
 
     def play_photos(self, p):
-        """pictures of the new looks, for the report and for your phone. The map is never saved."""
+        """pictures of the new looks in the light of StartupMap, for which they are made. The map is never saved."""
         to = self.path('photos', self.stamp)
         os.makedirs(to, exist_ok=True)
         got, bad = [], []
@@ -2502,6 +2595,7 @@ class Run:
             if self.judge(out):
                 bad.append('%s: %s' % (name, self.judge(out)))
                 continue
+            self.shaders(900, 4)                                    # a material that is drawn for the first time compiles first
             self.sleep(12 * self.cfg['tick'], soft=False)           # textures stream in, exposure settles
             out = self.ask(PHOTO_TAKE, 300)
             if self.judge(out):
@@ -2570,6 +2664,8 @@ class Run:
         how, text = 'Failed', ''
         try:
             self.set_phase('Looking at the PC')
+            if self.moved:
+                self.note(self.moved)
             missing = [t for t in ('git', 'git-lfs') if not shutil.which(t)]
             if missing or not os.path.exists(self.build_sh()):
                 raise Blocked('missing on this PC: %s' % ', '.join(missing or [self.build_sh()]))
@@ -2758,6 +2854,8 @@ def main(argv):
     if a.config:
         cfg.update(read_json(a.config) or sys.exit('cannot read ' + a.config))
     run = Run(cfg, a)
+    if (a.start or a.run) and not has_projects(cfg):      # the disk is not there: say so, and make no folders where it belongs
+        return cmd_check(run)
     if a.start:
         return cmd_start(run, a, argv)
     if a.status:
