@@ -1,0 +1,4 @@
+# The cloud session that generated these files cannot reach the Git LFS server, so they are plain git blobs. Remove these
+# lines to go back to the repo-wide LFS rules.
+*.png -filter -diff -merge binary
+*.jpg -filter -diff -merge binary

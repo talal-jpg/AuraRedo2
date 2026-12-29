@@ -91,3 +91,4 @@ python SourceArt/EnemyInk/enemy_ink_bake.py                                # T_E
 | `enemy_ink_blender.py` | reads and writes Blender meshes, builds the outline shell |
 | `enemy_ink_preview.py` | draws the exported files with the materials' shader code (OpenGL) |
 | `ue_enemy_ink.py` | the editor script |
+| `ue_ink.py` | what the editor script shares with the airship's (`../AirshipInk/ue_airship_ink.py`): backups, textures, materials |
