@@ -35,14 +35,35 @@ FMechSentinelReplicatedData FMechSentinelReplicatedData::FromEntity(const FTrans
 void FMechSentinelReplicatedData::SetRotation(const FQuat& Rotation)
 {
 	const FRotator Rotator = Rotation.Rotator();
-	Yaw = FRotator::CompressAxisToShort(Rotator.Yaw);
-	Pitch = FRotator::CompressAxisToShort(Rotator.Pitch);
-	Roll = FRotator::CompressAxisToShort(Rotator.Roll);
+	Yaw = FRotator::CompressAxisToByte(Rotator.Yaw);
+	Pitch = FRotator::CompressAxisToByte(Rotator.Pitch);
+	Roll = FRotator::CompressAxisToByte(Rotator.Roll);
 }
 
 FQuat FMechSentinelReplicatedData::GetRotation() const
 {
-	return FRotator(FRotator::DecompressAxisFromShort(Pitch), FRotator::DecompressAxisFromShort(Yaw), FRotator::DecompressAxisFromShort(Roll)).Quaternion();
+	return FRotator(FRotator::DecompressAxisFromByte(Pitch), FRotator::DecompressAxisFromByte(Yaw), FRotator::DecompressAxisFromByte(Roll)).Quaternion();
+}
+
+FVector FMechSentinelReplicatedData::PredictPosition(const float SecondsSinceSample) const
+{
+	return FVector(Position) + FVector(Velocity) * FMath::Clamp(SecondsSinceSample, 0.f, MaxExtrapolationTime);
+}
+
+bool FMechSentinelReplicatedData::DriftsFrom(const FMechSentinelReplicatedData& Sent, const float SecondsSinceSent, const float MaxPositionError,
+	const float MaxRotationError) const
+{
+	if (FVector::DistSquared(FVector(Position), Sent.PredictPosition(SecondsSinceSent)) > FMath::Square(MaxPositionError))
+	{
+		return true;
+	}
+
+	// Clients ease toward the last rotation they got (no angular extrapolation).
+	if (Yaw == Sent.Yaw && Pitch == Sent.Pitch && Roll == Sent.Roll)
+	{
+		return false;
+	}
+	return FMath::RadiansToDegrees(GetRotation().AngularDistance(Sent.GetRotation())) > MaxRotationError;
 }
 
 bool FMechSentinelReplicatedData::DiffersFrom(const FMechSentinelReplicatedData& Other) const

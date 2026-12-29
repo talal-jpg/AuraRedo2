@@ -8,6 +8,10 @@
 # Numbers also go to Saved/Burrower/import_report.json. Re-runnable: see EXISTING below.
 # Before running: `free -g` (needs a few GB free), editor not in PIE.
 #
+# Superseded for the look: SourceArt/EnemyInk/ue_enemy_ink.py now puts SourceArt/Burrower/Burrower_Ink_UE.fbx (same model,
+# bones and weights; 2 material slots, textures, outline) on SK_Burrower. This script is still the way to make the skeletal
+# mesh and its skeleton from nothing; run ue_enemy_ink.py after it. EXISTING = 'reimport' or 'recreate' would undo the look.
+#
 # ROUTE NOTES (read from the 5.8 source, 2026-11-21)
 # * UAssetToolsImpl::ImportAssetsInternal (Developer/AssetTools/Private/AssetTools.cpp ~3566) uses Interchange when
 #   UInterchangeManager::IsInterchangeImportEnabled() (CVar Interchange.FeatureFlags.Import.Enable, switched on by the

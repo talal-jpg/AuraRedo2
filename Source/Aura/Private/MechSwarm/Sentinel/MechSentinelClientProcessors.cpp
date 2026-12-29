@@ -12,6 +12,7 @@
 #include "MechSwarm/MassCopies/MassMovementFragments_Copy.h"
 #include "MechSwarm/MassCopies/MassRepresentationFragments_Copy.h"
 #include "MechSwarm/MassCopies/MassRepresentationProcessors_Copy.h"
+#include "MechSwarm/Replication/MechSentinelReplicatedAgent.h"
 #include "MechSwarm/Sentinel/MechSentinelFragments.h"
 
 namespace MechSwarm::ClientPrivate
@@ -20,8 +21,11 @@ namespace MechSwarm::ClientPrivate
 	constexpr float HitFlashFadeSpeed = 4.f;
 	constexpr float AttackGlowFadeSpeed = 2.5f;
 
-	/** Never extrapolate further than this past the last replicated sample (s). */
-	constexpr float MaxExtrapolationTime = 0.3f;
+	/**
+	 * Never extrapolate further than this past the last replicated sample (s). Shared with the server, which predicts the
+	 * same to decide when a sentinel needs a new sample (dead reckoning).
+	 */
+	constexpr float MaxExtrapolationTime = FMechSentinelReplicatedData::MaxExtrapolationTime;
 
 	/** Exponential smoothing rates (1/s). Higher = tighter. */
 	constexpr float PositionSharpness = 10.f;

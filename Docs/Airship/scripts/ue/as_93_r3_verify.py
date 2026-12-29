@@ -48,6 +48,16 @@ def as93_keep_props(report):
 
 
 AS93_PROPS_MAT = R3_MATD + '/M_AirshipProps'
+# The ink look (SourceArt/AirshipInk/ue_airship_ink.py) puts its own instances on the same slots: each counts as the round 3 one
+# it stands in for, and as93_worn checks that the whole ship wears the same look
+AS93_INK = dict((R3_MATD + '/MI_AirshipInk_' + n, R3_MI[k]) for k, n in (('hull', 'Hull'), ('moving', 'Moving'), ('hulldetail', 'Detail'), ('props', 'Props')))
+AS93_SLOTS = []
+
+
+def as93_slot(m):
+    p = r3_pkg(m.get_editor_property('material_interface'))
+    AS93_SLOTS.append(p)
+    return AS93_INK.get(p, p)
 
 
 def _o(tag, msg):
@@ -248,7 +258,7 @@ def as93_sk(eal, inp):
     want_ss = [r3_screen_size(rad, 30.0), r3_screen_size(rad, 80.0)]
     _o('PASS' if len(ss) == 3 and abs(ss[1] - want_ss[0]) < 0.01 and abs(ss[2] - want_ss[1]) < 0.01 else 'WARN',
        'screen sizes %s (30 m / 80 m at FOV 85 = %s for the bounds radius %.0f cm; WARN = tuned by hand?)' % (ss, [round(x, 3) for x in want_ss], rad))
-    got = [(nm, r3_pkg(m.get_editor_property('material_interface'))) for nm, m in zip(r3_slot_names(sk.materials), sk.materials)]
+    got = [(nm, as93_slot(m)) for nm, m in zip(r3_slot_names(sk.materials), sk.materials)]
     keep = as93_keep_props('as_91_r3_reimport')
 
     def _want(nm):
@@ -278,7 +288,7 @@ def as93_hull_detail(eal, inp):
     _o('PASS' if 'PERCENT_TRIANGLES' in fb[0].upper() and abs(float(fb[1] or 0) - 1.0) < 1e-6 else 'FAIL',
        'SM_AirshipR3_HullDetail Nanite fallback %s %s (want PercentTriangles 1.0: the full LOD0 without Nanite)' % fb)
     n = sms.get_lod_count(sm)
-    mats = [r3_pkg(m.get_editor_property('material_interface')) for m in sm.get_editor_property('static_materials')]
+    mats = [as93_slot(m) for m in sm.get_editor_property('static_materials')]
     bb = sm.get_bounding_box()
     wb = inp['hull_detail']['bounds_ue_cm']
     d = max(max(abs([bb.min.x, bb.min.y, bb.min.z][i] - wb['min_cm'][i]), abs([bb.max.x, bb.max.y, bb.max.z][i] - wb['max_cm'][i])) for i in range(3))
@@ -323,7 +333,7 @@ def as93_turrets(eal, inp):
     sms = unreal.get_editor_subsystem(unreal.StaticMeshEditorSubsystem)
     for name, p in R3_TURRET.items():
         sm = eal.load_asset(p)
-        mats = [r3_pkg(m.get_editor_property('material_interface')) for m in sm.get_editor_property('static_materials')]
+        mats = [as93_slot(m) for m in sm.get_editor_property('static_materials')]
         full = bool(r3_getp(sms.get_lod_build_settings(sm, 0), 'use_full_precision_u_vs'))
         nan = bool(sms.get_nanite_settings(sm).get_editor_property('enabled'))
         keep = as93_keep_props('as_91c_r3_turrets')
@@ -336,6 +346,13 @@ def as93_turrets(eal, inp):
         ok = mats == [AS93_PROPS_MAT if keep else R3_MI['props']] and sms.get_num_uv_channels(sm, 0) == 2 and full and not nan and from_r3
         _o('PASS' if ok else 'FAIL', '%s: slots %s%s, UV channels %d, full-precision UVs %s, Nanite %s, source %s (r3 %s)' % (
             name, mats, ' (AS91C_KEEP_PROPS_MATERIAL)' if keep else '', sms.get_num_uv_channels(sm, 0), full, nan, srcf, from_r3))
+
+
+def as93_worn(eal, inp):
+    ink = [p in AS93_INK for p in AS93_SLOTS]
+    look = 'the round 3 look' if not any(ink) else 'the ink look (SourceArt/AirshipInk)' if all(ink) else 'a mix of the round 3 look and the ink look'
+    _o('FAIL' if any(ink) and not all(ink) else 'PASS', 'the slots of the ship, its hull detail and the turrets wear %s: %s' % (
+        look, [str(p).rsplit('/', 1)[-1] for p in AS93_SLOTS]))
 
 
 def as93_pa(eal):
@@ -371,7 +388,7 @@ def as93_run():
     inp = r3_inputs(AS93_R)
     if inp is None:
         return
-    for f in (as93_textures, as93_material, as93_sk, as93_hull_detail, as93_turrets):
+    for f in (as93_textures, as93_material, as93_sk, as93_hull_detail, as93_turrets, as93_worn):
         try:
             f(eal, inp)
         except Exception:  # noqa: BLE001

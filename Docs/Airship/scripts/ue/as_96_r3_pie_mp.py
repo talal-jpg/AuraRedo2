@@ -52,6 +52,9 @@ AS96_SK = AS96_D + '/SK_Airship'
 AS96_HD = AS96_D + '/SM_AirshipR3_HullDetail'
 AS96_MI = {'hull': AS96_D + '/Materials/MI_AirshipR3_Hull', 'props': AS96_D + '/Materials/MI_AirshipR3_Props',
            'moving': AS96_D + '/Materials/MI_AirshipR3_Moving', 'hulldetail': AS96_D + '/Materials/MI_AirshipR3_HullDetail'}
+# the ink look (SourceArt/AirshipInk/ue_airship_ink.py) puts its own instances on the same slots
+AS96_MI_INK = {'hull': AS96_D + '/Materials/MI_AirshipInk_Hull', 'props': AS96_D + '/Materials/MI_AirshipInk_Props',
+               'moving': AS96_D + '/Materials/MI_AirshipInk_Moving', 'hulldetail': AS96_D + '/Materials/MI_AirshipInk_Detail'}
 AS96_TURRET_SM = [AS96_D + '/Turret/SM_AirshipTurret_Base', AS96_D + '/Turret/SM_AirshipTurret_Gun']
 # hull-space (cm) points of the stairs walk (as as_95, Docs/Airship/round3/stairs_collision.json)
 ST_Y = -63.0
@@ -514,8 +517,9 @@ class R96(R60):
             self.err('sk_slots')
             sk_slots = None
         summ['sk_asset_slots'] = sk_slots
-        if sk_slots is not None and sorted(sk_slots) != sorted([AS96_MI['hull'], AS96_MI['props'], AS96_MI['moving']]):
-            probs.append('SK_Airship slots %s are not the three R3 MIs' % sk_slots)
+        look = AS96_MI_INK if AS96_MI_INK['hull'] in (sk_slots or []) else AS96_MI        # what the hull wears, the whole ship has to
+        if sk_slots is not None and sorted(sk_slots) != sorted([look['hull'], look['props'], look['moving']]):
+            probs.append('SK_Airship slots %s are not the three MIs of the R3 look or of the ink look' % sk_slots)
 
         def mat_ok(m, want):
             return m[0] == want or m[1] == want
@@ -558,7 +562,7 @@ class R96(R60):
                         or not m.get('visible'):
                     probs.append('%s %s Mesh: %s' % (key, side, m))
                 if hd is None or hd.get('mesh') != AS96_HD or not hd.get('visible') or hd.get('hidden_in_game') or \
-                        [x[0] if x[1] is None else x[1] for x in hd.get('mats') or []] != [AS96_MI['hulldetail']] or hd.get('parent') != 'Mesh':
+                        [x[0] if x[1] is None else x[1] for x in hd.get('mats') or []] != [look['hulldetail']] or hd.get('parent') != 'Mesh':
                     probs.append('%s %s HullDetail: %s' % (key, side, hd))
                 summ['%s_%s' % (key, side)] = {'mesh': {k: m.get(k) for k in ('mesh', 'num_lods', 'forced_lod', 'mats', 'bounds_r', 'uro', 'anim_tick')} if m else None,
                                                'hulldetail': {k: hd.get(k) for k in ('mesh', 'mats', 'visible', 'parent', 'socket', 'hull_loc', 'rel_rot', 'force_disable_nanite')} if hd else None,
@@ -567,7 +571,7 @@ class R96(R60):
                 cmp_sets('%s.turret%d' % (key, i), T.get('server'), T.get('client'), places=False)
                 for side in ('server', 'client'):
                     tm = [(n, v) for n, v in (T.get(side) or {}).items() if v.get('mesh') in AS96_TURRET_SM]
-                    bad = [(n, v.get('mats')) for n, v in tm if not v.get('mats') or not all(mat_ok(x, AS96_MI['props']) for x in v['mats']) or not v.get('visible')]
+                    bad = [(n, v.get('mats')) for n, v in tm if not v.get('mats') or not all(mat_ok(x, look['props']) for x in v['mats']) or not v.get('visible')]
                     if len(tm) < 2 or bad:
                         probs.append('%s turret %d %s: meshes %s, wrong %s' % (key, i, side, [(n, v.get('mesh')) for n, v in tm], bad))
                     summ['%s_turret%d_%s' % (key, i, side)] = [(n, v.get('mesh').split('/')[-1], [x[0].split('/')[-1] if x[0] else None for x in v.get('mats') or []]) for n, v in tm]
@@ -663,8 +667,8 @@ class R96(R60):
                    'copy, at the start of the look views and after them: every Static / Skeletal mesh component with the same mesh, materials, '
                    'visibility, LOD count / forced LOD, update-rate optimisation, attachment, hull-space place (1 cm; turrets: not compared, their '
                    'guns turn with the aim) and bounds (10 cm: the rotor bodies spin with each machine\'s own animation time); SK_Airship with '
-                   '3 LODs on the R3 slots %s, HullDetail = SM_AirshipR3_HullDetail on MI_AirshipR3_HullDetail under Mesh, both turret meshes on '
-                   'MI_AirshipR3_Props, nothing on an engine material. Problems: %s / %s; summary %s' % (
+                   '3 LODs on the slots %s, HullDetail = SM_AirshipR3_HullDetail under Mesh and both turret meshes, on the MIs of the same '
+                   'look, nothing on an engine material. Problems: %s / %s; summary %s' % (
                        summ.get('sk_asset_slots'), probs[:12] or 'none', probs2[:6] or 'none', summ), {'problems': probs, 'problems_end': probs2, 'summary': summ})
         P = R.get('probes') or {}
         bad = dict((k, v) for k, v in P.items() if v.get('d_cm') is None or v['d_cm'] > 1.0 or v['server'].get('bone') != v['client'].get('bone'))

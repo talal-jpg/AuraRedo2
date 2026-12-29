@@ -16,8 +16,8 @@ EYES_MATERIAL = "MI_MechSentinel_Eyes"
 SOCKET_PREFIX = "SOCKET_Tentacle_"
 NUM_TENTACLES = 8
 
-# Must match FMechSentinelTentacleParams defaults on the C++ side (12 points, 18 cm segments).
-TENTACLE_SEGMENTS = 11
+# Must match FMechSentinelTentacleDesc defaults on the C++ side (23 points, 18 cm segments: 3.96 m).
+TENTACLE_SEGMENTS = 22
 TENTACLE_SEGMENT_LENGTH = 0.18
 TENTACLE_ROOT_DIAMETER = 0.18
 TENTACLE_SHAFT_END_DIAMETER = 0.035
@@ -75,7 +75,24 @@ def get_eyes_material():
         bsdf.inputs["Base Color"].default_value = (0.0, 0.0, 0.0, 1.0)
         bsdf.inputs["Roughness"].default_value = 0.25
         bsdf.inputs["Emission Color"].default_value = (1.0, 0.03, 0.01, 1.0)
-        bsdf.inputs["Emission Strength"].default_value = 6.0
+        # Brighter where the lens faces the camera, deep red toward its rim: reads as a glowing dome, not a flat disc.
+        nodes, links = mat.node_tree.nodes, mat.node_tree.links
+        facing = nodes.new("ShaderNodeLayerWeight")
+        facing.inputs["Blend"].default_value = 0.5
+        invert = nodes.new("ShaderNodeMath")
+        invert.operation = 'SUBTRACT'
+        invert.inputs[0].default_value = 1.0
+        links.new(facing.outputs["Facing"], invert.inputs[1])
+        power = nodes.new("ShaderNodeMath")
+        power.operation = 'POWER'
+        power.inputs[1].default_value = 2.0
+        links.new(invert.outputs[0], power.inputs[0])
+        strength = nodes.new("ShaderNodeMath")
+        strength.operation = 'MULTIPLY_ADD'
+        strength.inputs[1].default_value = 4.5
+        strength.inputs[2].default_value = 0.8
+        links.new(power.outputs[0], strength.inputs[0])
+        links.new(strength.outputs[0], bsdf.inputs["Emission Strength"])
     return mat
 
 
